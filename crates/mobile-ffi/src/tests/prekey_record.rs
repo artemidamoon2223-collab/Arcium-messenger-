@@ -201,10 +201,10 @@ fn a_malformed_prekey_record_is_refused() {
 }
 
 /// The secrets of a record wipe themselves when dropped. x25519-dalek 3
-/// gives `StaticSecret` a `Drop` that zeroizes the key when its `zeroize`
-/// feature is on, and implements the `ZeroizeOnDrop` marker only then; so
-/// this pins the marker on every secret, drop glue, and that the packed
-/// record is a wiping buffer. That the drop really wipes is read from the
+/// always gives `StaticSecret` a `Drop`, which zeroizes the key only with its
+/// `zeroize` feature, and implements the `ZeroizeOnDrop` marker only then; so
+/// the marker on every secret is what pins the wipe (the drop-glue check
+/// alone would hold without it), and the packed record is a wiping buffer. That the drop really wipes is read from the
 /// dependency's source, not observed.
 #[test]
 fn the_record_secrets_are_wiping_types() {

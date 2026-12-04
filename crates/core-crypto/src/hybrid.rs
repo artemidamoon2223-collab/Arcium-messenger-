@@ -372,9 +372,9 @@ mod tests {
         let received = hybrid_decaps(&sk, &hybrid_encaps(&pk).unwrap().0).unwrap();
         is_wiping(&received);
         // H-7: the X25519 secret is held as `StaticSecret`, not a plain array.
-        // x25519-dalek 3 gives it a `Drop` that zeroizes the key when its
-        // `zeroize` feature is on, and implements the `ZeroizeOnDrop` marker
-        // only then, so pin both: the marker (the feature is on) and a `Drop`.
+        // x25519-dalek 3 always gives it a `Drop`, which zeroizes the key only
+        // with its `zeroize` feature, and implements the `ZeroizeOnDrop`
+        // marker only then: the marker bound is what pins the wipe.
         fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) -> bool {
             std::mem::needs_drop::<T>()
         }

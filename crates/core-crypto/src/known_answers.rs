@@ -3,7 +3,9 @@
 //! stored on phones and relays were made by earlier versions of x25519-dalek
 //! and ed25519-dalek; these pin that an upgrade computes the same bytes from
 //! the same secrets (the same public keys, shared secrets and signatures),
-//! and that `verify_strict`, which X3DH uses, still accepts valid signatures.
+//! that `verify_strict`, which X3DH uses, still accepts valid signatures, and
+//! that it refuses a malleable one: ed25519-dalek is now shared with arti, so
+//! a feature arti turned on (`legacy_compatibility`) would reach X3DH too.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -25,6 +27,18 @@ fn x25519_matches_rfc7748_section_5_2() {
     assert_eq!(
         scalar.diffie_hellman(&u).to_bytes(),
         hex::<32>("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+    );
+}
+
+#[test]
+fn x25519_matches_rfc7748_section_5_2_second_vector() {
+    // RFC 7748 §5.2, the second vector: the input's top bit is set and must be
+    // ignored.
+    let scalar = StaticSecret::from(hex::<32>("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"));
+    let u = PublicKey::from(hex::<32>("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493"));
+    assert_eq!(
+        scalar.diffie_hellman(&u).to_bytes(),
+        hex::<32>("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")
     );
 }
 
@@ -72,6 +86,30 @@ fn ed25519_matches_rfc8032_test_2() {
         &[0x72],
         "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
     );
+}
+
+#[test]
+fn verify_strict_refuses_a_malleable_signature() {
+    // RFC 8032 test 1 with s replaced by s + l (l, the group order): the same
+    // point equation holds, so only the canonical-scalar check refuses it.
+    // With ed25519-dalek's `legacy_compatibility` feature that check is off.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+    let public = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let mut sig = hex::<64>(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    );
+    let mut carry = 0u16;
+    for (i, l) in L.iter().enumerate() {
+        let sum = sig[32 + i] as u16 + *l as u16 + carry;
+        sig[32 + i] = sum as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0, "s + l fits in 32 bytes");
+    let key = VerifyingKey::from_bytes(&public).expect("valid public key");
+    assert!(key.verify_strict(b"", &Signature::from_bytes(&sig)).is_err(), "s + l must be refused");
 }
 
 #[test]

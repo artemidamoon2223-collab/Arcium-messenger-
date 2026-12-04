@@ -22,10 +22,11 @@ answers `ask` for the known forms of those calls:
     names a branch in a field (`-f`/`-F`/`--field`/`--raw-field branch=`, not
     with `--input`, which sends fields as the query string) or in a curl JSON
     body, and none is main or master (GitHub writes to the default branch when
-    none is given; a branch read from a file or a variable counts as main); a
-    non-GET call on `git/refs` naming `refs/heads/main|master` or whose ref is
-    not seen (`--input`, `ref=@file`, a variable); a non-GET call on
-    `branches/main|master/protection` or `/rulesets`.
+    none is given; a branch read from a file or a variable, or gh's `{branch}`
+    placeholder, counts as main); a non-GET call on `git/refs` naming
+    `refs/heads/main|master|{branch}` or whose ref is not seen (`--input`,
+    `ref=@file`, a variable); a non-GET call on
+    `branches/main|master|{branch}/protection` or `/rulesets`.
   - A backslash-newline joins lines before any Bash rule is applied.
   - MCP file writes with no branch given also ask.
 
@@ -74,136 +75,199 @@ BASH_RULES = [
     (re.compile(r"\btest:devnet\b"), "deploy"),
     (re.compile(r"api\.(?:devnet|mainnet-beta)\.solana\.com"), "deploy"),
 ]
-# GitHub REST calls, checked per simple command: the command is split into
-# words as a shell would (shlex: quotes kept together, ; & | and newlines
-# outside quotes end a simple command; with unbalanced quotes, every such
-# character ends one), so a branch named in one command does not excuse
-# another. Only the endpoint argument (the first word after `api` that is not
-# an option or its value; for other tools, a word naming api.github.com) is
-# matched against the paths below, so a body text that mentions a path does
-# not ask.
+# GitHub REST calls, checked per simple command. The command is split with
+# shlex (quotes keep a word together; ; & | and newlines outside quotes end a
+# simple command; the & of >& and <& stays a redirection), and again line by
+# line, so a stray quote elsewhere (say, an apostrophe in a heredoc) cannot
+# hide a call; a line that shlex cannot split is split on spaces, and then
+# every word counts as the endpoint. A gh api call is read the way gh reads
+# its flags: its endpoint is the first argument that is not an option, an
+# option's value or a redirection, and only the endpoint (for other tools, a
+# word naming api.github.com) is matched against the paths below, so a body
+# text that mentions a path does not ask.
 SEGMENT = re.compile(r"[;&|\n]")
 SEPARATORS = set(";&|\n")
 KEYWORDS = ("/contents/", "auto_merge", "AutoMerge", "git/refs", "/protection", "rulesets")
-GH_VALUE_OPTIONS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "-H", "--header", "--input",
-                    "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
-GH_FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field"}
-CURL_BODY = re.compile(r"-[A-Za-z]*[dF].*|--data(?:-raw|-binary|-urlencode|-ascii)?(?:=.*)?|--json(?:=.*)?|--form(?:=.*)?")
+GH_SHORT_VALUE = set("XfFHpqt")  # gh api short options that take a value
+GH_LONG_VALUE = {"--method", "--field", "--raw-field", "--header", "--input", "--jq", "--template",
+                 "--hostname", "--cache", "--preview"}
+GH_SHORT_NAMES = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header",
+                  "-p": "--preview", "-q": "--jq", "-t": "--template"}
+REDIRECT = re.compile(r"\d*(?:>>?|<)&?")
+CURL_DATA = ("-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json")
 SHORT_METHOD = re.compile(r"-[A-Za-z]*X=?(.*)")
 JSON_BRANCH = re.compile(r"\"branch\"\s*:\s*\"([^\"]*)\"")
 MAIN_NAMES = {"main", "master", "heads/main", "heads/master", "refs/heads/main", "refs/heads/master"}
-HIDDEN = re.compile(r"^@|[$`]")  # a value read from a file or a variable is not seen
-HEADS_MAIN = re.compile(r"\brefs/heads/(?:main|master)\b")
-PROTECTION = re.compile(r"\bbranches/(?:main|master)/protection\b|/rulesets\b")
+# A value gh or the shell fills in later ({branch} is the checkout's branch),
+# or reads from a file or a variable, is not seen.
+HIDDEN = re.compile(r"^@|[$`{]")
+HEADS_MAIN = re.compile(r"\brefs/heads/(?:main|master|\{branch\})(?![\w./-])")
+PROTECTION = re.compile(r"\bbranches/(?:main|master|\{branch\})/protection\b|/rulesets\b")
 UNKNOWN = object()
 
 
-def simple_commands(command):
-    """Word lists of the simple commands in `command`."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+def split_words(text):
+    """Simple commands of `text` as (words, exact); exact is False if shlex failed."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
         words = list(lexer)
     except ValueError:
-        return [[w.strip("'\"") for w in part.split()] for part in SEGMENT.split(command)]
+        return [(part.split(), False) for part in SEGMENT.split(text)]
     parts, current = [], []
     for word in words:
-        if word and set(word) <= SEPARATORS:
-            parts.append(current)
+        if word == "&" and current and current[-1].endswith((">", "<")):
+            current[-1] += "&"  # 2>&1: a redirection, not a separator
+        elif word and set(word) <= SEPARATORS:
+            parts.append((current, True))
             current = []
         else:
             current.append(word)
-    parts.append(current)
+    parts.append((current, True))
     return parts
 
 
-def method_of(words, curl):
-    """The HTTP method of a gh api or curl call, as gh and curl choose it."""
-    for i, word in enumerate(words):
-        nxt = words[i + 1] if i + 1 < len(words) else ""
-        short = SHORT_METHOD.fullmatch(word)
-        if short:
-            return (short.group(1) or nxt).upper()
-        if word in ("--method", "--request"):
-            return nxt.upper()
-        if word.startswith(("--method=", "--request=")):
-            return word.split("=", 1)[1].upper()
-        if curl and (word in ("-T", "--upload-file") or word.startswith("--upload-file=")):
-            return "PUT"
-    if curl:
-        return "POST" if any(CURL_BODY.fullmatch(w) for w in words) else "GET"
-    sends = any(w in GH_FIELD_OPTIONS or w == "--input" or w.startswith(("--field=", "--raw-field=", "--input="))
-                or (len(w) > 2 and w[:2] in ("-f", "-F")) for w in words)
+def simple_commands(command):
+    """Every simple command in `command`, split as a whole and line by line."""
+    parts = split_words(command)
+    if "\n" in command:
+        for line in command.split("\n"):
+            parts += split_words(line)
+    return parts
+
+
+def gh_call(words):
+    """(options, endpoint) of `gh ... api ...` in `words`, or None."""
+    start = next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] == "gh"), None)
+    if start is None or "api" not in words[start + 1:]:
+        return None
+    rest = words[words.index("api", start + 1) + 1:]
+    options, positional, i = [], [], 0
+    while i < len(rest):
+        word = rest[i]
+        if REDIRECT.fullmatch(word):
+            i += 2  # the redirection and its target
+            continue
+        if REDIRECT.match(word) and not word.startswith("-"):
+            i += 1
+            continue
+        if word.startswith("--") and len(word) > 2:
+            name, eq, value = word.partition("=")
+            if not eq and name in GH_LONG_VALUE:
+                value = rest[i + 1] if i + 1 < len(rest) else ""
+                i += 1
+            options.append((name, value if (eq or name in GH_LONG_VALUE) else None))
+        elif word.startswith("-") and len(word) > 1:
+            for k in range(1, len(word)):  # a cluster such as -iX PUT or -XPUT
+                letter = "-" + word[k]
+                if word[k] in GH_SHORT_VALUE:
+                    value = word[k + 1:]
+                    value = value[1:] if value.startswith("=") else value
+                    if not value:
+                        value = rest[i + 1] if i + 1 < len(rest) else ""
+                        i += 1
+                    options.append((GH_SHORT_NAMES[letter], value))
+                    break
+                options.append((letter, None))
+        else:
+            positional.append(word)
+        i += 1
+    return options, (positional[0] if positional else "")
+
+
+def gh_method(options):
+    """The HTTP method gh uses: --method, else POST with fields or --input, else GET."""
+    given = [v for n, v in options if n == "--method"]
+    if given:
+        return given[-1].upper()
+    sends = any(n in ("--field", "--raw-field", "--input") for n, _ in options)
     return "POST" if sends else "GET"
 
 
-def branches_of(words, curl):
-    """The branches a contents write names in its body; UNKNOWN if unseen."""
-    found = []
-    if curl:
-        for word in words:
-            if word.startswith("@") or word.startswith(("-d@", "--data=@", "--data-binary=@")):
-                return UNKNOWN
-            found += JSON_BRANCH.findall(word)
-        return UNKNOWN if any(HIDDEN.search(b) for b in found) else found
-    if "--input" in words or any(w.startswith("--input=") for w in words):
+def gh_branches(options):
+    """Branches a gh contents write names in its fields; UNKNOWN if not seen."""
+    if any(n == "--input" for n, _ in options):
         return UNKNOWN  # gh then sends the fields as the query string
-    for i, word in enumerate(words):
-        value = None
-        if word in GH_FIELD_OPTIONS and i + 1 < len(words):
-            value = words[i + 1]
-        elif word.startswith(("--field=", "--raw-field=")):
-            value = word.split("=", 1)[1]
-        elif len(word) > 2 and word[:2] in ("-f", "-F"):
-            value = word[2:]
-        if value is not None and value.startswith("branch="):
+    found = []
+    for name, value in options:
+        if name in ("--field", "--raw-field") and value.startswith("branch="):
             if HIDDEN.search(value[7:]):
                 return UNKNOWN
             found.append(value[7:])
     return found
 
 
-def gh_endpoint(words):
-    """The endpoint argument of `gh ... api ...`, or None if not a gh api call."""
+def curl_method(words):
+    """The HTTP method curl uses: -X/--request, -T is PUT, else POST with data."""
     for i, word in enumerate(words):
-        if word.rsplit("/", 1)[-1] == "gh" and "api" in words[i + 1:]:
-            rest = words[words.index("api", i + 1) + 1:]
-            j = 0
-            while j < len(rest):
-                if rest[j] in GH_VALUE_OPTIONS:
-                    j += 2
-                elif rest[j].startswith("-"):
-                    j += 1
-                else:
-                    return rest[j]
-            return ""
-    return None
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        short = SHORT_METHOD.fullmatch(word)
+        if short:
+            return (short.group(1) or nxt).upper()
+        if word == "--request":
+            return nxt.upper()
+        if word.startswith("--request="):
+            return word.split("=", 1)[1].upper()
+        if word in ("-T", "--upload-file") or word.startswith("--upload-file="):
+            return "PUT"
+    return "POST" if curl_data(words) else "GET"
+
+
+def curl_data(words):
+    """The values of curl's data options."""
+    values = []
+    for i, word in enumerate(words):
+        if word in CURL_DATA:
+            values.append(words[i + 1] if i + 1 < len(words) else "")
+        elif word.startswith(tuple(d + "=" for d in CURL_DATA if d.startswith("--"))):
+            values.append(word.split("=", 1)[1])
+        elif word.startswith("-d") and len(word) > 2:
+            values.append(word[2:])
+    return values
+
+
+def curl_branches(words):
+    """Branches a curl contents write names in its JSON data; UNKNOWN if not seen."""
+    found = []
+    for value in curl_data(words):
+        if value.startswith("@"):
+            return UNKNOWN
+        found += JSON_BRANCH.findall(value)
+    return UNKNOWN if any(HIDDEN.search(b) for b in found) else found
 
 
 def rest_kind(command):
     """The kind of a known GitHub REST write to main in `command`, or None."""
     if not any(key in command for key in KEYWORDS):
         return None
-    for words in simple_commands(command):
-        endpoint = gh_endpoint(words)
-        curl = endpoint is None
-        if curl:
+    for words, exact in simple_commands(command):
+        call = gh_call(words)
+        if call is not None:
+            options, endpoint = call
+            if not exact:
+                endpoint = " ".join(words)
+            method = gh_method(options)
+            branches = gh_branches(options) if "/contents/" in endpoint else []
+            ref_seen = not any(n == "--input" for n, _ in options) and not any(
+                n in ("--field", "--raw-field") and v.startswith("ref=") and HIDDEN.search(v[4:])
+                for n, v in options)
+        else:
             endpoint = " ".join(w for w in words if "api.github.com" in w)
             if not endpoint:
                 continue
-        method = method_of(words, curl)
+            method = curl_method(words)
+            branches = curl_branches(words) if "/contents/" in endpoint else []
+            ref_seen = not any(v.startswith("@") for v in curl_data(words))
         if re.search(r"/auto_merge\b", endpoint) or (
                 endpoint.rstrip("/").endswith("graphql") and any("enablePullRequestAutoMerge" in w for w in words)):
             return "merge"
         if "/contents/" in endpoint and method != "GET":
-            branches = branches_of(words, curl)
             if branches is UNKNOWN or not branches or any(b in MAIN_NAMES for b in branches):
                 return "merge"
-        if "git/refs" in endpoint and method != "GET" and any(
-                HEADS_MAIN.search(w) or w.startswith("--input") or (w.startswith("ref=") and HIDDEN.search(w[4:]))
-                for w in words):
+        if "git/refs" in endpoint and method != "GET" and (
+                not ref_seen or any(HEADS_MAIN.search(w) for w in words)):
             return "merge"
         if PROTECTION.search(endpoint) and method != "GET":
             return "protect"
@@ -346,6 +410,19 @@ def self_test():
         ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f branch=heads/main -f message=x"}}, "merge"),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/git/refs --input ref.json"}}, "merge"),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/git/refs -F ref=@ref.txt -f sha=abc"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cat > body.md <<'EOF'\nHere's the fix\nEOF\ngh api -X PUT repos/o/r/contents/README.md -f message=x\ncat > n.md <<'EOF'\nThat's all\nEOF"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cat > a.md <<EOF\nIt's done\nEOF\ngh api -X PUT repos/o/r/pulls/12/ccr/auto_merge\necho don't"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cat > a.md <<EOF\nIt's done\nEOF\ngh api -X DELETE repos/o/r/branches/main/protection"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cat > a.md <<EOF\nIt's done\nEOF\ngh api -X PUT -f message='fix typo' repos/o/r/contents/a.md"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -F branch={branch} -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT 'repos/{owner}/{repo}/branches/{branch}/protection' --input p.json"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -iX PUT repos/o/r/pulls/12/ccr/auto_merge"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -Xput repos/o/r/contents/a.md -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT 2>&1 repos/o/r/contents/a.md -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f message=x > out.json 2>&1"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -X PUT https://api.github.com/repos/o/r/contents/a -d '{\"message\":\"x\"}' -H 'X: \"branch\":\"fix/x\"'"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f branch=fix/x -f message=\"it's done\" 2>&1 | tee log"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT -f message='fix it's typo' repos/o/r/contents/a.md"}}, "merge"),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/12 --jq .auto_merge"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/issues/5/comments -f body='see /rulesets and /auto_merge and /contents/x'"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api 'repos/o/r/commits/abc/check-runs?per_page=100&page=2'"}}, None),

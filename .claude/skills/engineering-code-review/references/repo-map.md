@@ -50,7 +50,6 @@ citing them; they drift.
 | `crates/` | Rust core: crypto, storage, transport, protocol, FFI, relay |
 | `arcium-psi/` | Anchor program, Arcis circuit, TypeScript tests — separate workspace |
 | `android/` | Kotlin/Compose app and Gradle build; the UniFFI bindings are generated into its build directory, not committed |
-| `vendor/` | Vendored crates patched into the root workspace through `[patch.crates-io]` and excluded from its members (`tor-dirmgr`; why and when to remove it: `vendor/README.md`) |
 | `docs/` | Findings tracker, specifications, the 2026-06 deep review, operating guides |
 | `.github/` | Workflows, their helper scripts, and the composite UniFFI bridge action |
 | `.devcontainer/` | Codespaces setup (no Android SDK/NDK) |

@@ -99,11 +99,19 @@ diff actually triggers"). Confirm the checks that ran are green.
 
 ## 7. Merge mechanics
 
-How to carry out a merge that has already been instructed:
+How to carry out a merge that has already been instructed. GitHub is reached
+with `gh api` (REST; the `mcp__github__*` tools are retired and GraphQL is
+refused); `{owner}`, `{repo}`, `{n}` and `{sha}` below stand for the literal
+values:
 
-1. Fresh-read the PR state; record the exact head SHA. If it differs from the
-   expected SHA, stop and report.
-2. Fresh-read the check state on that exact SHA. Unless every check run
+1. Fresh-read the PR state (`gh api repos/{owner}/{repo}/pulls/{n}`: `head.sha`,
+   `draft`, `mergeable_state`); record the exact head SHA. If it differs from
+   the expected SHA, stop and report. A draft cannot be merged: mark it ready
+   with `gh api -X POST repos/{owner}/{repo}/pulls/{n}/ccr/ready_for_review`
+   (a route of the session's proxy, not of GitHub's REST API).
+2. Fresh-read the check state on that exact SHA
+   (`gh api 'repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100'`;
+   a `-f` field without `-X GET` would make it a POST). Unless every check run
    reported on that SHA is success, stop and report. No check runs at all is
    not success. If the pull request has a merge conflict, stop and report:
    GitHub starts no CI run for it. A head just updated may have no runs yet
@@ -115,16 +123,18 @@ How to carry out a merge that has already been instructed:
    tools; do not infer it (`CLAUDE.md`, «Постоянные ограничения»).
 3. If GitHub refuses the merge because the head is behind its base, or
    reports the PR as behind, update the head by a merge of the base and
-   nothing else: `mcp__github__update_pull_request_branch` with
-   `expectedHeadSha` set to the SHA of step 1 (the merge happens on GitHub,
-   so nothing else can get in). Never rebase or force-push. If a conflict
+   nothing else: `gh api -X PUT repos/{owner}/{repo}/pulls/{n}/update-branch
+   -f expected_head_sha={sha}` with the SHA of step 1 (the merge happens on
+   GitHub, so nothing else can get in). Never rebase or force-push. If a conflict
    stops it, stop and report: resolving it is a new change for the owner.
    Then wait until every check run on the new head is success and go back
    to step 1 with the new head SHA as the expected SHA. The instruction
    covers the updated head only because that merge is the whole update.
-4. Merge with a normal merge commit, pinned to the head SHA of step 1
-   (`expectedHeadSha`). No squash, no rebase, no auto-merge, no
-   admin bypass. Keep the branch.
+4. Merge with a normal merge commit, pinned to the head SHA of step 1:
+   `gh api -X PUT repos/{owner}/{repo}/pulls/{n}/merge -f merge_method=merge
+   -f sha={sha}` (GitHub refuses it if the head is no longer that SHA).
+   No squash, no rebase, no auto-merge, no admin bypass. Keep the branch.
+   `.claude/hooks/guard.py` asks the owner before this call.
 5. Fresh-read afterwards, verifying against a freshly fetched tree rather than
    the merge response.
 

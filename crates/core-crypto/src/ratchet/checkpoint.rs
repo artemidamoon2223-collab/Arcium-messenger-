@@ -489,13 +489,13 @@ fn read_32(b: &[u8], off: usize) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::ratchet::{Header, RatchetError, HEADER_SIZE, NONCE_SIZE};
-    use rand_core::OsRng;
+    use crate::rng::os_rng;
 
     const AD: &[u8] = b"checkpoint-test-ad";
 
     fn pair() -> (DoubleRatchet, DoubleRatchet) {
         let root = [9u8; 32];
-        let bob_spk = StaticSecret::random_from_rng(OsRng);
+        let bob_spk = StaticSecret::random_from_rng(&mut os_rng());
         let alice = DoubleRatchet::init_alice(&root, PublicKey::from(&bob_spk));
         let bob = DoubleRatchet::init_bob(&root, bob_spk);
         (alice, bob)

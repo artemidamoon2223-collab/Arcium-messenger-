@@ -296,15 +296,15 @@ pub(crate) fn decode_session_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
+    use core_crypto::rng::os_rng;
     use x25519_dalek::{PublicKey, StaticSecret};
 
     pub(crate) fn identity() -> [u8; 32] {
-        PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes()
+        PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes()
     }
 
     fn initiator_session(our: &[u8; 32], peer: &[u8; 32]) -> Session {
-        let spk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        let spk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
         Session {
             ratchet: DoubleRatchet::init_alice(&[3u8; 32], spk),
             ad: SessionRole::Initiator.expected_ad(our, peer).to_vec(),
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn responder_ad_order_is_accepted_and_initiator_order_is_not() {
         let (our, peer) = (identity(), identity());
-        let spk = StaticSecret::random_from_rng(OsRng);
+        let spk = StaticSecret::random_from_rng(&mut os_rng());
         let s = Session {
             ratchet: DoubleRatchet::init_bob(&[4u8; 32], spk),
             ad: SessionRole::Responder.expected_ad(&our, &peer).to_vec(),

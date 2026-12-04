@@ -9,7 +9,7 @@ use crate::durable::SideWriteError;
 use crate::Session;
 use core_crypto::ratchet::DoubleRatchet;
 use core_crypto::ratchet::RatchetError;
-use rand_core::OsRng;
+use core_crypto::rng::os_rng;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -43,11 +43,11 @@ struct Pair {
 /// Matching initiator/responder sessions with the X3DH AD layout. The
 /// root key is fixed: these tests exercise persistence, not X3DH.
 fn pair() -> Pair {
-    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
-    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
     let mut ad = alice_pk.to_vec();
     ad.extend_from_slice(&bob_pk);
-    let spk = StaticSecret::random_from_rng(OsRng);
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
     let root = [9u8; 32];
     Pair {
         alice: Session {

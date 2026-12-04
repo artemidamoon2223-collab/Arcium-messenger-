@@ -114,13 +114,13 @@ impl SessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
+    use core_crypto::rng::os_rng;
     use x25519_dalek::{PublicKey, StaticSecret};
 
     /// A session belonging to the peer whose identity key is all `peer` bytes.
     fn session_with_peer(peer: u8) -> Session {
         let root_key = [0u8; 32];
-        let their_sk = StaticSecret::random_from_rng(OsRng);
+        let their_sk = StaticSecret::random_from_rng(&mut os_rng());
         Session {
             ratchet: DoubleRatchet::init_alice(&root_key, PublicKey::from(&their_sk)),
             ad: b"test-ad".to_vec(),

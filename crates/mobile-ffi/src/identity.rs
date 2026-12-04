@@ -43,8 +43,8 @@ impl Identity {
     #[uniffi::constructor]
     pub fn generate() -> Arc<Self> {
         Arc::new(Self {
-            signing_key: SigningKey::generate(&mut OsRng),
-            dh_key: StaticSecret::random_from_rng(OsRng),
+            signing_key: SigningKey::generate(&mut core_crypto::rng::os_rng()),
+            dh_key: StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()),
         })
     }
 

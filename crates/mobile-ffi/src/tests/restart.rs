@@ -334,7 +334,7 @@ fn a_forged_restart_replaces_nothing() {
     let bundle = unpack_prekey_bundle(&bundle).unwrap();
     let forged = pack_initiator_handshake(
         &PublicKey::from(key(&bob)),
-        &PublicKey::from(&StaticSecret::random_from_rng(OsRng)),
+        &PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),
         &spk_id(bundle.signed_prekey_pk.as_bytes()),
         bundle.one_time_prekey_id,
     );

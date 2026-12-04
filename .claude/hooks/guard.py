@@ -12,23 +12,30 @@ answers `ask` for the known forms of those calls:
   - Bash: `gh ... pr merge`, `gh api` calls with `/merge`, `/merges`,
     `mergePullRequest` or `git/refs/heads/main|master`, any command naming
     api.github.com with one of those, `git ... push` naming main or master;
-  - Bash, in one simple command that is a `gh api` call or names
-    api.github.com: auto-merge (`auto_merge`, `enablePullRequestAutoMerge`);
-    a PUT or DELETE on `/contents/` unless every branch it names is neither
-    main nor master (GitHub writes to the default branch when none is given);
-    a non-GET call on `git/refs` naming `refs/heads/main|master`; a non-GET
-    call on `branches/main|master/protection` or `/rulesets`;
     `solana ... airdrop`, `solana ... program deploy|upgrade|close`,
     `anchor ... deploy|upgrade`, `arcium ... deploy`, a devnet or mainnet
     cluster (`--provider.cluster`, `-u`/`--url devnet|mainnet`), `test:devnet`,
     and any command naming api.devnet.solana.com or api.mainnet-beta.solana.com.
+  - Bash, in one simple command that is a `gh api` call or names
+    api.github.com, by its endpoint: `/auto_merge` (and GraphQL
+    `enablePullRequestAutoMerge`); any non-GET call on `/contents/` unless it
+    names a branch in a field (`-f`/`-F`/`--field`/`--raw-field branch=`, not
+    with `--input`, which sends fields as the query string) or in a curl JSON
+    body, and none is main or master (GitHub writes to the default branch when
+    none is given; a branch read from a file or a variable counts as main); a
+    non-GET call on `git/refs` naming `refs/heads/main|master` or whose ref is
+    not seen (`--input`, `ref=@file`, a variable); a non-GET call on
+    `branches/main|master/protection` or `/rulesets`.
+  - A backslash-newline joins lines before any Bash rule is applied.
   - MCP file writes with no branch given also ask.
 
 The platform has retired the `mcp__github__*` tools, so GitHub is reached
 with `gh api`; their names stay here and in `.claude/settings.json` in case
 they come back. A `gh api` call is a GET unless `-X`/`--method` says
-otherwise or a field (`-f`, `-F`, `--field`, `--raw-field`, `--input`) makes
-it a POST; for curl, `-X`/`--request`, or a POST when it sends data.
+otherwise (`-X PUT`, `-XPUT`, `-X=PUT`, `--method PUT`, `--method=PUT`) or a
+field (`-f`, `-F`, `--field`, `--raw-field`, `--input`) makes it a POST; for
+curl, `-X` (also joined, as in `-sX`), `--request`, `-T` (PUT), or a POST when
+it sends data.
 
 It is a denylist of known forms, not a sandbox: a command built another way
 (a script, an alias, `eval`, a bare `git push` while on main) is not seen, and
@@ -45,6 +52,7 @@ Usage: guard.py               read the hook JSON on stdin
 
 import json
 import re
+import shlex
 import sys
 
 MERGE_TOOLS = {"mcp__github__merge_pull_request", "mcp__github__enable_pr_auto_merge"}
@@ -66,38 +74,138 @@ BASH_RULES = [
     (re.compile(r"\btest:devnet\b"), "deploy"),
     (re.compile(r"api\.(?:devnet|mainnet-beta)\.solana\.com"), "deploy"),
 ]
-# GitHub REST calls checked per simple command (split on ; & | and newlines,
-# as ARGS above does), so a branch named in one command does not excuse
-# another.
+# GitHub REST calls, checked per simple command: the command is split into
+# words as a shell would (shlex: quotes kept together, ; & | and newlines
+# outside quotes end a simple command; with unbalanced quotes, every such
+# character ends one), so a branch named in one command does not excuse
+# another. Only the endpoint argument (the first word after `api` that is not
+# an option or its value; for other tools, a word naming api.github.com) is
+# matched against the paths below, so a body text that mentions a path does
+# not ask.
 SEGMENT = re.compile(r"[;&|\n]")
-GH_API = re.compile(START + r"(?:\S*/)?gh\b" + ARGS + r"\bapi\b")
-METHOD = re.compile(r"(?:^|\s)(?:-X\s*|--method[\s=]+|--request[\s=]+)['\"]?([A-Za-z]+)")
-SENDS_BODY = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field|--input|-d|--data(?:-raw|-binary|-urlencode)?|--json)(?:[\s=]|$)")
-BRANCH = re.compile(r"\bbranch['\"]?\s*[=:]\s*['\"]?([\w./-]+)")
-MAIN_NAMES = {"main", "master", "refs/heads/main", "refs/heads/master"}
-AUTO_MERGE = re.compile(r"\bauto_merge\b|enablePullRequestAutoMerge")
-CONTENTS = re.compile(r"/contents/")
-GIT_REFS = re.compile(r"\bgit/refs\b")
+SEPARATORS = set(";&|\n")
+KEYWORDS = ("/contents/", "auto_merge", "AutoMerge", "git/refs", "/protection", "rulesets")
+GH_VALUE_OPTIONS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "-H", "--header", "--input",
+                    "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
+GH_FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field"}
+CURL_BODY = re.compile(r"-[A-Za-z]*[dF].*|--data(?:-raw|-binary|-urlencode|-ascii)?(?:=.*)?|--json(?:=.*)?|--form(?:=.*)?")
+SHORT_METHOD = re.compile(r"-[A-Za-z]*X=?(.*)")
+JSON_BRANCH = re.compile(r"\"branch\"\s*:\s*\"([^\"]*)\"")
+MAIN_NAMES = {"main", "master", "heads/main", "heads/master", "refs/heads/main", "refs/heads/master"}
+HIDDEN = re.compile(r"^@|[$`]")  # a value read from a file or a variable is not seen
 HEADS_MAIN = re.compile(r"\brefs/heads/(?:main|master)\b")
 PROTECTION = re.compile(r"\bbranches/(?:main|master)/protection\b|/rulesets\b")
+UNKNOWN = object()
+
+
+def simple_commands(command):
+    """Word lists of the simple commands in `command`."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return [[w.strip("'\"") for w in part.split()] for part in SEGMENT.split(command)]
+    parts, current = [], []
+    for word in words:
+        if word and set(word) <= SEPARATORS:
+            parts.append(current)
+            current = []
+        else:
+            current.append(word)
+    parts.append(current)
+    return parts
+
+
+def method_of(words, curl):
+    """The HTTP method of a gh api or curl call, as gh and curl choose it."""
+    for i, word in enumerate(words):
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        short = SHORT_METHOD.fullmatch(word)
+        if short:
+            return (short.group(1) or nxt).upper()
+        if word in ("--method", "--request"):
+            return nxt.upper()
+        if word.startswith(("--method=", "--request=")):
+            return word.split("=", 1)[1].upper()
+        if curl and (word in ("-T", "--upload-file") or word.startswith("--upload-file=")):
+            return "PUT"
+    if curl:
+        return "POST" if any(CURL_BODY.fullmatch(w) for w in words) else "GET"
+    sends = any(w in GH_FIELD_OPTIONS or w == "--input" or w.startswith(("--field=", "--raw-field=", "--input="))
+                or (len(w) > 2 and w[:2] in ("-f", "-F")) for w in words)
+    return "POST" if sends else "GET"
+
+
+def branches_of(words, curl):
+    """The branches a contents write names in its body; UNKNOWN if unseen."""
+    found = []
+    if curl:
+        for word in words:
+            if word.startswith("@") or word.startswith(("-d@", "--data=@", "--data-binary=@")):
+                return UNKNOWN
+            found += JSON_BRANCH.findall(word)
+        return UNKNOWN if any(HIDDEN.search(b) for b in found) else found
+    if "--input" in words or any(w.startswith("--input=") for w in words):
+        return UNKNOWN  # gh then sends the fields as the query string
+    for i, word in enumerate(words):
+        value = None
+        if word in GH_FIELD_OPTIONS and i + 1 < len(words):
+            value = words[i + 1]
+        elif word.startswith(("--field=", "--raw-field=")):
+            value = word.split("=", 1)[1]
+        elif len(word) > 2 and word[:2] in ("-f", "-F"):
+            value = word[2:]
+        if value is not None and value.startswith("branch="):
+            if HIDDEN.search(value[7:]):
+                return UNKNOWN
+            found.append(value[7:])
+    return found
+
+
+def gh_endpoint(words):
+    """The endpoint argument of `gh ... api ...`, or None if not a gh api call."""
+    for i, word in enumerate(words):
+        if word.rsplit("/", 1)[-1] == "gh" and "api" in words[i + 1:]:
+            rest = words[words.index("api", i + 1) + 1:]
+            j = 0
+            while j < len(rest):
+                if rest[j] in GH_VALUE_OPTIONS:
+                    j += 2
+                elif rest[j].startswith("-"):
+                    j += 1
+                else:
+                    return rest[j]
+            return ""
+    return None
 
 
 def rest_kind(command):
     """The kind of a known GitHub REST write to main in `command`, or None."""
-    for segment in SEGMENT.split(command):
-        if not (GH_API.search(segment) or "api.github.com" in segment):
-            continue
-        given = METHOD.search(segment)
-        method = given.group(1).upper() if given else ("POST" if SENDS_BODY.search(segment) else "GET")
-        if AUTO_MERGE.search(segment):
+    if not any(key in command for key in KEYWORDS):
+        return None
+    for words in simple_commands(command):
+        endpoint = gh_endpoint(words)
+        curl = endpoint is None
+        if curl:
+            endpoint = " ".join(w for w in words if "api.github.com" in w)
+            if not endpoint:
+                continue
+        method = method_of(words, curl)
+        if re.search(r"/auto_merge\b", endpoint) or (
+                endpoint.rstrip("/").endswith("graphql") and any("enablePullRequestAutoMerge" in w for w in words)):
             return "merge"
-        if CONTENTS.search(segment) and method in ("PUT", "DELETE"):
-            branches = BRANCH.findall(segment)
-            if not branches or any(b in MAIN_NAMES for b in branches):
+        if "/contents/" in endpoint and method != "GET":
+            branches = branches_of(words, curl)
+            if branches is UNKNOWN or not branches or any(b in MAIN_NAMES for b in branches):
                 return "merge"
-        if GIT_REFS.search(segment) and method != "GET" and HEADS_MAIN.search(segment):
+        if "git/refs" in endpoint and method != "GET" and any(
+                HEADS_MAIN.search(w) or w.startswith("--input") or (w.startswith("ref=") and HIDDEN.search(w[4:]))
+                for w in words):
             return "merge"
-        if PROTECTION.search(segment) and method != "GET":
+        if PROTECTION.search(endpoint) and method != "GET":
             return "protect"
     return None
 
@@ -122,6 +230,7 @@ def decide(event):
         return "merge" if branch in ("", "main", "master", "refs/heads/main", "refs/heads/master") else None
     if tool == "Bash":
         command = (event.get("tool_input") or {}).get("command", "")
+        command = re.sub(r"\\\r?\n", " ", command)  # a backslash-newline continues the line
         for pattern, kind in BASH_RULES:
             if pattern.search(command):
                 return kind
@@ -211,6 +320,35 @@ def self_test():
         ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/pulls/12/update-branch -f expected_head_sha=abc"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api -X POST repos/o/r/pulls/12/ccr/ready_for_review"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls -f title=x -f head=fix/x -f base=main"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT \\\nrepos/o/r/pulls/12/ccr/auto_merge"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api \\\n-X PUT \\\nrepos/o/r/contents/README.md \\\n-f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT \\\nrepos/o/r/branches/main/protection --input p.json"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api \\\n-X PUT repos/o/r/pulls/12/merge -f merge_method=merge -f sha=abc"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -f message='docs: a & b' -X PUT repos/o/r/contents/a.md"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X=DELETE repos/o/r/branches/main/protection"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api --method=PUT repos/o/r/contents/a.md -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api \"-XPUT\" repos/o/r/contents/a.md -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X=DELETE repos/o/r/contents/a.md -f message=x -f sha=abc"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -sX DELETE https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl --request DELETE https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -sX PUT https://api.github.com/repos/o/r/contents/a -d @body.json"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -T a.json https://api.github.com/repos/o/r/contents/a"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f branch=fix/x --input body.json"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f message='fix branch=fix/x' -f content=eA=="}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -X PUT 'https://api.github.com/repos/o/r/contents/a?branch=fix/x' -d @body.json"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -F branch=@b.txt -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md --field=branch=main -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -fbranch=fix/x -f message=x"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -X PUT https://api.github.com/repos/o/r/contents/a -d '{\"branch\":\"fix/x\",\"message\":\"m\"}'"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a -f branch=fix/x -f message=x && gh api -X PUT repos/o/r/contents/b -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X=GET repos/o/r/branches/main/protection"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f branch=$B -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT repos/o/r/contents/a.md -f branch=heads/main -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/git/refs --input ref.json"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/git/refs -F ref=@ref.txt -f sha=abc"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/12 --jq .auto_merge"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/issues/5/comments -f body='see /rulesets and /auto_merge and /contents/x'"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api 'repos/o/r/commits/abc/check-runs?per_page=100&page=2'"}}, None),
     ]
     failures = [f"{c} -> {decide(c)!r}, expected {e!r}" for c, e in cases if decide(c) != e]
     for failure in failures:

@@ -329,7 +329,7 @@ not to the relay.
 
 A relay whose host is an onion name (`*.onion`, in a V2 connection string or,
 in development, a V1 `host:port`) is reached only through the Tor client
-embedded in the app (arti 0.48, `core-transport`; `mobile-ffi`
+embedded in the app (arti 0.49, `core-transport`; `mobile-ffi`
 `network::tor`), never directly: the name is never handed to this device's
 resolver, and no TCP connection is made to it. A relay at any other host is
 reached directly, as before. Nothing switches between the two: the address
@@ -371,7 +371,7 @@ unchanged: TLS 1.3 to the pinned key, HELLO, AUTH (section 3).
   isolation group of its own. Traffic that must not be linked to the
   device's mailbox would need another group.
 - **An update the Tor network requires.** When the Tor network lists as
-  required a protocol this version of arti lacks, arti 0.48 ends the whole
+  required a protocol this version of arti lacks, arti (0.48 and 0.49) ends the whole
   process once (`std::process::exit(1)`), from a running client; it has saved
   the requirement in its directory cache before that. Every later start then
   fails at once (`core_transport::TransportError::NeedsUpdate`): connections

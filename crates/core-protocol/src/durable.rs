@@ -1114,7 +1114,7 @@ mod golden;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
+    use core_crypto::rng::os_rng;
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::{Arc, Barrier};
@@ -1215,11 +1215,11 @@ mod tests {
     /// Two matching sessions with the AD layout X3DH produces. The root key
     /// is fixed because these tests exercise persistence, not X3DH.
     fn pair() -> Pair {
-        let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
-        let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+        let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+        let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
         let mut ad = alice_pk.to_vec();
         ad.extend_from_slice(&bob_pk);
-        let spk = StaticSecret::random_from_rng(OsRng);
+        let spk = StaticSecret::random_from_rng(&mut os_rng());
         let root = [5u8; 32];
         Pair {
             alice: Session {
@@ -1241,7 +1241,7 @@ mod tests {
     fn rival_initiator(p: &Pair) -> Session {
         let mut ad = p.alice_pk.to_vec();
         ad.extend_from_slice(&p.bob_pk);
-        let spk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        let spk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
         Session {
             ratchet: DoubleRatchet::init_alice(&[6u8; 32], spk),
             ad,
@@ -1345,7 +1345,7 @@ mod tests {
             p.alice_pk,
         )
         .unwrap();
-        let other = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+        let other = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
         assert!(matches!(
             DurableSession::load(&mut s1(&mut db), &binding(other, p.bob_pk)),
             Err(OpenError::Invalid(
@@ -1553,13 +1553,13 @@ mod tests {
             Err(CommitError::Conflict(Conflict::StoredRecordInvalid(_)))
         ));
 
-        let other_us = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+        let other_us = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
         let mut ad = other_us.to_vec();
         ad.extend_from_slice(&p.bob_pk);
         let foreign = Session {
             ratchet: DoubleRatchet::init_alice(
                 &[1; 32],
-                PublicKey::from(&StaticSecret::random_from_rng(OsRng)),
+                PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())),
             ),
             ad,
             peer_identity_pk: p.bob_pk,
@@ -1575,7 +1575,7 @@ mod tests {
         let mut ad = p.bob_pk.to_vec();
         ad.extend_from_slice(&p.alice_pk);
         let responder = Session {
-            ratchet: DoubleRatchet::init_bob(&[1; 32], StaticSecret::random_from_rng(OsRng)),
+            ratchet: DoubleRatchet::init_bob(&[1; 32], StaticSecret::random_from_rng(&mut os_rng())),
             ad,
             peer_identity_pk: p.bob_pk,
         };

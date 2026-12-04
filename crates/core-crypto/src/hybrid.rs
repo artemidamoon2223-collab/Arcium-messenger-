@@ -9,6 +9,7 @@ use ml_kem::{
     KeyExport, MlKem768, Seed,
 };
 use rand_core::{OsRng, RngCore};
+use crate::rng::os_rng;
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
@@ -49,7 +50,7 @@ const X25519_LEN: usize = 32;
 
 pub fn hybrid_keygen() -> (HybridPublicKey, HybridSecretKey) {
     // X25519 key pair
-    let x25519_sk = StaticSecret::random_from_rng(OsRng);
+    let x25519_sk = StaticSecret::random_from_rng(&mut os_rng());
     let x25519_pk = PublicKey::from(&x25519_sk);
 
     // ML-KEM: generate random 64-byte seed via rand_core 0.6 OsRng
@@ -79,7 +80,7 @@ pub fn hybrid_keygen() -> (HybridPublicKey, HybridSecretKey) {
 /// rather than panicking — mirroring `hybrid_decaps`.
 pub fn hybrid_encaps(pk: &HybridPublicKey) -> Result<(Vec<u8>, Zeroizing<[u8; 64]>), HybridError> {
     // X25519 ephemeral encapsulation
-    let eph_sk = StaticSecret::random_from_rng(OsRng);
+    let eph_sk = StaticSecret::random_from_rng(&mut os_rng());
     let eph_pk = PublicKey::from(&eph_sk);
     let x25519_ss = eph_sk.diffie_hellman(&PublicKey::from(pk.x25519));
 
@@ -371,10 +372,10 @@ mod tests {
         let received = hybrid_decaps(&sk, &hybrid_encaps(&pk).unwrap().0).unwrap();
         is_wiping(&received);
         // H-7: the X25519 secret is held as `StaticSecret`, not a plain array.
-        // x25519-dalek marks it `#[zeroize(drop)]`, which generates a `Drop`
-        // that calls `zeroize` but not the `ZeroizeOnDrop` marker, so pin both
-        // halves: it implements `Zeroize` (the feature is on) and has a `Drop`.
-        fn wipes_on_drop<T: zeroize::Zeroize>(_: &T) -> bool {
+        // x25519-dalek 3 gives it a `Drop` that zeroizes the key when its
+        // `zeroize` feature is on, and implements the `ZeroizeOnDrop` marker
+        // only then, so pin both: the marker (the feature is on) and a `Drop`.
+        fn wipes_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) -> bool {
             std::mem::needs_drop::<T>()
         }
         assert!(wipes_on_drop(&sk.x25519));

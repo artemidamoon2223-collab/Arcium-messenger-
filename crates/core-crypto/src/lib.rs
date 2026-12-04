@@ -7,14 +7,18 @@ pub mod hybrid;
 pub mod ratchet;
 pub mod refusal_mac;
 pub mod rescue;
+pub mod rng;
 pub mod session_handle;
 pub mod spk_id;
 pub mod x3dh;
 
 #[cfg(test)]
+mod known_answers;
+
+#[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signature, Signer, SigningKey};
-    use rand_core::OsRng;
+    use crate::rng::os_rng;
     use x25519_dalek::{PublicKey, StaticSecret};
 
     use crate::ratchet::DoubleRatchet;
@@ -35,12 +39,12 @@ mod tests {
         StaticSecret, // one_time_prekey_sk
         PublicKey,    // one_time_prekey_pk
     ) {
-        let identity_sk = StaticSecret::random_from_rng(OsRng);
+        let identity_sk = StaticSecret::random_from_rng(&mut os_rng());
         let identity_pk = PublicKey::from(&identity_sk);
 
-        let signing_sk = SigningKey::generate(&mut OsRng);
+        let signing_sk = SigningKey::generate(&mut os_rng());
 
-        let signed_prekey_sk = StaticSecret::random_from_rng(OsRng);
+        let signed_prekey_sk = StaticSecret::random_from_rng(&mut os_rng());
         let signed_prekey_pk = PublicKey::from(&signed_prekey_sk);
         // v1 signs the 116-byte signed-prekey object, not the raw 32-byte key.
         let sig = signing_sk.sign(&signed_prekey_object_v1(
@@ -49,7 +53,7 @@ mod tests {
             &signed_prekey_pk,
         ));
 
-        let otpk_sk = StaticSecret::random_from_rng(OsRng);
+        let otpk_sk = StaticSecret::random_from_rng(&mut os_rng());
         let otpk_pk = PublicKey::from(&otpk_sk);
 
         (
@@ -71,7 +75,7 @@ mod tests {
     fn basic_alice_to_bob() {
         let (b_id_sk, b_id_pk, b_sign_sk, b_spk_sk, b_spk_pk, b_spk_sig, _, _) = make_bob();
 
-        let a_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a_id_pk = PublicKey::from(&a_id_sk);
 
         let bundle = PrekeyBundle {
@@ -101,7 +105,7 @@ mod tests {
     #[test]
     fn bidirectional_no_otpk() {
         let (b_id_sk, b_id_pk, b_sign_sk, b_spk_sk, b_spk_pk, b_spk_sig, _, _) = make_bob();
-        let a_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a_id_pk = PublicKey::from(&a_id_sk);
 
         let bundle = PrekeyBundle {
@@ -133,7 +137,7 @@ mod tests {
     fn with_one_time_prekey() {
         let (b_id_sk, b_id_pk, b_sign_sk, b_spk_sk, b_spk_pk, b_spk_sig, otpk_sk, otpk_pk) =
             make_bob();
-        let a_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a_id_pk = PublicKey::from(&a_id_sk);
 
         let bundle = PrekeyBundle {
@@ -162,7 +166,7 @@ mod tests {
     #[test]
     fn bad_signature_rejected() {
         let (_, b_id_pk, b_sign_sk, _, b_spk_pk, _, _, _) = make_bob();
-        let a_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a_id_pk = PublicKey::from(&a_id_sk);
 
         // Sign something else to produce a wrong signature for b_spk_pk.
@@ -197,11 +201,11 @@ mod tests {
             one_time_prekey_id: None,
         };
 
-        let a1_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a1_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a1_id_pk = PublicKey::from(&a1_id_sk);
         let s1 = x3dh_initiate(&a1_id_sk, a1_id_pk, &bundle).unwrap();
 
-        let a2_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a2_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a2_id_pk = PublicKey::from(&a2_id_sk);
         let s2 = x3dh_initiate(&a2_id_sk, a2_id_pk, &bundle).unwrap();
 
@@ -236,7 +240,7 @@ mod tests {
     /// Helper: produce a shared root key and matching ratchet states via X3DH.
     fn ratchet_pair() -> (DoubleRatchet, DoubleRatchet) {
         let (b_id_sk, b_id_pk, b_sign_sk, b_spk_sk, b_spk_pk, b_spk_sig, _, _) = make_bob();
-        let a_id_sk = StaticSecret::random_from_rng(OsRng);
+        let a_id_sk = StaticSecret::random_from_rng(&mut os_rng());
         let a_id_pk = PublicKey::from(&a_id_sk);
 
         let bundle = PrekeyBundle {

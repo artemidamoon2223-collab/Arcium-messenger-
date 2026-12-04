@@ -2,7 +2,7 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use hkdf::Hkdf;
-use rand_core::OsRng;
+use crate::rng::os_rng;
 use sha2::Sha256;
 use thiserror::Error;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
@@ -136,7 +136,7 @@ pub fn x3dh_initiate(
 ) -> Result<AliceSession, X3dhError> {
     verify_signed_prekey_v1(bob)?;
 
-    let ephemeral_sk = StaticSecret::random_from_rng(OsRng);
+    let ephemeral_sk = StaticSecret::random_from_rng(&mut os_rng());
     let ephemeral_pk = PublicKey::from(&ephemeral_sk);
 
     let dh1 = our_identity_sk.diffie_hellman(&bob.signed_prekey_pk);
@@ -261,10 +261,10 @@ mod v1_signed_prekey_tests {
     }
 
     fn material() -> Material {
-        let identity_sk = StaticSecret::random_from_rng(OsRng);
+        let identity_sk = StaticSecret::random_from_rng(&mut os_rng());
         let identity_pk = PublicKey::from(&identity_sk);
-        let signing_sk = SigningKey::generate(&mut OsRng);
-        let signed_prekey_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        let signing_sk = SigningKey::generate(&mut os_rng());
+        let signed_prekey_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
         Material {
             identity_pk,
             signing_sk,
@@ -316,7 +316,7 @@ mod v1_signed_prekey_tests {
     fn valid_signature_is_accepted() {
         let m = material();
         assert!(verify_signed_prekey_v1(&signed_bundle(&m)).is_ok());
-        let a_sk = StaticSecret::random_from_rng(OsRng);
+        let a_sk = StaticSecret::random_from_rng(&mut os_rng());
         assert!(x3dh_initiate(&a_sk, PublicKey::from(&a_sk), &signed_bundle(&m)).is_ok());
     }
 
@@ -328,7 +328,7 @@ mod v1_signed_prekey_tests {
     fn substituted_identity_dh_key_is_rejected() {
         let m = material();
         let mut bundle = signed_bundle(&m);
-        bundle.identity_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        bundle.identity_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
 
         assert!(
             matches!(
@@ -344,7 +344,7 @@ mod v1_signed_prekey_tests {
     fn substituted_signing_key_is_rejected() {
         let m = material();
         let mut bundle = signed_bundle(&m);
-        bundle.signing_pk = SigningKey::generate(&mut OsRng).verifying_key();
+        bundle.signing_pk = SigningKey::generate(&mut os_rng()).verifying_key();
 
         assert!(matches!(
             verify_signed_prekey_v1(&bundle),
@@ -357,7 +357,7 @@ mod v1_signed_prekey_tests {
     fn substituted_signed_prekey_is_rejected() {
         let m = material();
         let mut bundle = signed_bundle(&m);
-        bundle.signed_prekey_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        bundle.signed_prekey_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
 
         assert!(matches!(
             verify_signed_prekey_v1(&bundle),
@@ -542,10 +542,10 @@ mod key_lifetime_tests {
     #[test]
     fn a_handshake_sessions_debug_does_not_print_its_derived_root_key() {
         use ed25519_dalek::{Signer, SigningKey};
-        let a_sk = StaticSecret::random_from_rng(OsRng);
-        let b_identity_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
-        let b_spk = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
-        let b_signing = SigningKey::generate(&mut OsRng);
+        let a_sk = StaticSecret::random_from_rng(&mut os_rng());
+        let b_identity_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
+        let b_spk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
+        let b_signing = SigningKey::generate(&mut os_rng());
         let object = signed_prekey_object_v1(&b_identity_pk, &b_signing.verifying_key(), &b_spk);
         let bundle = PrekeyBundle {
             identity_pk: b_identity_pk,
@@ -598,7 +598,7 @@ mod low_order_key_tests {
     }
 
     fn secret() -> StaticSecret {
-        StaticSecret::random_from_rng(OsRng)
+        StaticSecret::random_from_rng(&mut os_rng())
     }
 
     /// The responder refuses an initiator identity or ephemeral key of low
@@ -626,7 +626,7 @@ mod low_order_key_tests {
     /// prekey has low order is refused by the initiator.
     #[test]
     fn initiator_refuses_a_low_order_bundle_key() {
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = SigningKey::generate(&mut os_rng());
         let bundle = |identity_pk: PublicKey, signed_prekey_pk: PublicKey, opk: Option<PublicKey>| {
             let object = signed_prekey_object_v1(&identity_pk, &signing.verifying_key(), &signed_prekey_pk);
             PrekeyBundle {

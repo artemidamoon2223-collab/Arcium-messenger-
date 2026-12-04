@@ -818,7 +818,7 @@ fn absent_one_time_prekey_must_be_all_zero() {
 #[test]
 fn handshake_with_a_low_order_key_is_rejected() {
     let (bob, _bundle) = peer_with_prekeys(214);
-    let good = PublicKey::from(&StaticSecret::random_from_rng(rand_core::OsRng));
+    let good = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
     let mut low = [0u8; 32];
     low[0] = 1; // u = 1, order 4
     for (identity, ephemeral) in [(low, good.to_bytes()), (good.to_bytes(), low), ([0u8; 32], good.to_bytes())] {
@@ -873,8 +873,8 @@ fn a_contact_card_with_a_low_order_identity_key_is_refused() {
 #[test]
 fn a_handshake_is_known_in_every_encoding_of_its_keys() {
     use super::tests::net_harness::same_keys_other_encodings;
-    let identity_pk = PublicKey::from(&StaticSecret::random_from_rng(rand_core::OsRng));
-    let ephemeral = PublicKey::from(&StaticSecret::random_from_rng(rand_core::OsRng)).to_bytes();
+    let identity_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
+    let ephemeral = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())).to_bytes();
     let handshake = |e: [u8; 32]| InitiatorHandshakeV1 {
         identity_pk,
         ephemeral_pk: PublicKey::from(e),
@@ -884,7 +884,7 @@ fn a_handshake_is_known_in_every_encoding_of_its_keys() {
     let id = handshake_identity(&handshake(ephemeral));
     for other in same_keys_other_encodings(ephemeral) {
         assert_ne!(other, ephemeral);
-        let any = StaticSecret::random_from_rng(rand_core::OsRng);
+        let any = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
         assert_eq!(
             any.diffie_hellman(&PublicKey::from(other)).as_bytes(),
             any.diffie_hellman(&PublicKey::from(ephemeral)).as_bytes(),
@@ -892,7 +892,7 @@ fn a_handshake_is_known_in_every_encoding_of_its_keys() {
         );
         assert_eq!(handshake_identity(&handshake(other)), id);
     }
-    let fresh = PublicKey::from(&StaticSecret::random_from_rng(rand_core::OsRng)).to_bytes();
+    let fresh = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())).to_bytes();
     assert_ne!(handshake_identity(&handshake(fresh)), id);
     for change in [
         |h: &mut InitiatorHandshakeV1| h.opk_id = Some(10),

@@ -84,9 +84,9 @@ fn forge_restart(addr: &str, victim: &Device, spk: &StaticSecret, posing_as: &De
     let opk_id = served(addr, victim).one_time_prekey_id;
     let opk_sk = match record(victim).opk {
         Some((id, sk)) if Some(id) == opk_id => sk,
-        _ => StaticSecret::random_from_rng(OsRng),
+        _ => StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()),
     };
-    let ephemeral = StaticSecret::random_from_rng(OsRng);
+    let ephemeral = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
     let posing = PublicKey::from(key(posing_as));
     let spk_pk = PublicKey::from(spk);
     let derived = x3dh_respond(

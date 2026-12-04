@@ -467,10 +467,10 @@ fn a_record_the_discard_read_that_changes_before_the_commit_fails_the_receive() 
 /// same X3DH result: one fresh copy per check, as `mobile-ffi` derives one
 /// per message.
 fn first_contact_pair() -> (Session, impl Fn() -> Session, [u8; 32], [u8; 32]) {
-    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
-    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
     let ad = [alice_pk, bob_pk].concat();
-    let spk = StaticSecret::random_from_rng(OsRng);
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
     let root = [7u8; 32];
     let alice = Session {
         ratchet: DoubleRatchet::init_alice(&root, PublicKey::from(&spk)),

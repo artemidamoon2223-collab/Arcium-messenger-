@@ -17,6 +17,7 @@ use chacha20poly1305::{
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
+use crate::rng::os_rng;
 use sha2::Sha256;
 use std::ops::Range;
 use indexmap::IndexMap;
@@ -185,7 +186,7 @@ impl DoubleRatchet {
     /// Alice's side: she already knows Bob's initial DH public key (his signed prekey),
     /// so she can derive the first sending chain immediately.
     pub fn init_alice(sk: &[u8; 32], their_initial_dh: PublicKey) -> Self {
-        let dhs = StaticSecret::random_from_rng(OsRng);
+        let dhs = StaticSecret::random_from_rng(&mut os_rng());
         let dh_out = dhs.diffie_hellman(&their_initial_dh);
         let (rk, cks) = kdf_rk(sk, dh_out.as_bytes());
         Self {
@@ -551,7 +552,7 @@ impl DoubleRatchet {
             self.ckr = Some(ckr);
         }
 
-        self.dhs = StaticSecret::random_from_rng(OsRng);
+        self.dhs = StaticSecret::random_from_rng(&mut os_rng());
         let dh_out = self.dhs.diffie_hellman(&new_dhr);
         let (rk, cks) = kdf_rk(&self.rk, dh_out.as_bytes());
         self.rk = rk;
@@ -721,7 +722,7 @@ mod tests {
 
     #[test]
     fn trim_skipped_fifo_oldest_evicted_newest_retained() {
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(OsRng));
+        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 3;
         let dhr = [0u8; 32];
         for i in 0u32..5 {
@@ -741,7 +742,7 @@ mod tests {
         // Verify: evicted entry is removed and its slot is gone; retained value is intact.
         // (We cannot read freed memory, so we assert the retained value was NOT zeroed —
         // proof that only the evicted value was touched.)
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(OsRng));
+        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 1;
         let dhr = [0u8; 32];
         dr.skipped.insert((dhr, 0), Zeroizing::new([0xAB_u8; 32]));
@@ -756,7 +757,7 @@ mod tests {
     fn trim_skipped_recently_skipped_key_survives_cap() {
         // Scenario: a recently-stored skipped key (needed by a delayed legit message)
         // must survive when older entries fill the cap and are evicted.
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(OsRng));
+        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 3;
         let dhr = [0u8; 32];
         for i in 0u32..3 {
@@ -801,7 +802,7 @@ mod tests {
     /// Establish a matched Alice/Bob ratchet pair sharing one root key.
     fn established_pair() -> (DoubleRatchet, DoubleRatchet) {
         let root = [7u8; 32];
-        let bob_spk = StaticSecret::random_from_rng(OsRng);
+        let bob_spk = StaticSecret::random_from_rng(&mut os_rng());
         let bob_pk = PublicKey::from(&bob_spk);
         let alice = DoubleRatchet::init_alice(&root, bob_pk);
         let bob = DoubleRatchet::init_bob(&root, bob_spk);
@@ -821,7 +822,7 @@ mod tests {
         let (hdr1, ct1) = alice.encrypt(b"hello", ad).unwrap();
 
         // Forge a message: unknown DH public key + garbage ciphertext.
-        let attacker_dh = *PublicKey::from(&StaticSecret::random_from_rng(OsRng)).as_bytes();
+        let attacker_dh = *PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).as_bytes();
         let forged_hdr = Header {
             dh: attacker_dh,
             pn: 0,
@@ -1016,7 +1017,7 @@ mod tests {
             }),
         ];
         for (field, mutate) in cases {
-            let mut r = DoubleRatchet::init_bob(&[3u8; 32], StaticSecret::random_from_rng(OsRng));
+            let mut r = DoubleRatchet::init_bob(&[3u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
             mutate(&mut r);
             assert!(!r.is_initial_responder_state(), "{field} set");
         }
@@ -1824,7 +1825,7 @@ mod tests {
         bob.decrypt(&h, &c, ad).unwrap();
         bob.prev_chains = vec![([0x41; 32], 9)];
         let before = bob.prev_chains.clone();
-        let forged = Header { dh: PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes(), pn: 1, n: MAX_SKIP + 3 };
+        let forged = Header { dh: PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes(), pn: 1, n: MAX_SKIP + 3 };
         assert!(bob.decrypt_far(&forged, &c, ad).is_err());
         assert_eq!(bob.prev_chains, before);
     }

@@ -633,10 +633,10 @@ fn acknowledging_an_incoming_message_survives_every_store_fault() {
 fn creating_a_session_survives_every_store_fault() {
     // As `pair`, keeping what a new initiator session is made from: each run
     // creates its own, with a ratchet key of its own.
-    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
-    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(OsRng)).to_bytes();
+    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
     let ad = [alice_pk, bob_pk].concat();
-    let spk = StaticSecret::random_from_rng(OsRng);
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
     let spk_public = PublicKey::from(&spk);
     let root = [9u8; 32];
     let bob = Session {

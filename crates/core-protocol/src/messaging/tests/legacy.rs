@@ -124,7 +124,7 @@ impl Peers {
 /// derives from a second, genuine handshake.
 fn second_pair(alice_pk: [u8; 32], bob_pk: [u8; 32]) -> (Session, Session) {
     let ad = [alice_pk, bob_pk].concat();
-    let spk = StaticSecret::random_from_rng(OsRng);
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
     let root = [0x5A; 32];
     (
         Session {

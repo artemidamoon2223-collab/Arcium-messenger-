@@ -174,7 +174,7 @@ pub(crate) fn check_version_and_suite(version: u8, suite: u8) -> Result<(), Core
 fn new_one_time_prekey() -> (u64, StaticSecret) {
     let mut id = [0u8; 8];
     OsRng.fill_bytes(&mut id);
-    (u64::from_be_bytes(id), StaticSecret::random_from_rng(OsRng))
+    (u64::from_be_bytes(id), StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()))
 }
 
 /// Which signed prekey of a [`PrekeyRecord`] answers a handshake.
@@ -248,7 +248,7 @@ impl PrekeyRecord {
 /// A new signed prekey for `identity` and its signature over
 /// `SIGNED_PREKEY_OBJECT_V1`.
 fn new_signed_prekey(identity: &Identity) -> (StaticSecret, Signature) {
-    let signed_prekey_sk = StaticSecret::random_from_rng(OsRng);
+    let signed_prekey_sk = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
     let object = signed_prekey_object_v1(
         &PublicKey::from(&identity.dh_key),
         &identity.signing_key.verifying_key(),

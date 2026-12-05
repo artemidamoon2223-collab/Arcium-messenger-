@@ -45,7 +45,7 @@ fn initiator(byte: u8) -> Arc<ArciumCore> {
 fn handshake_naming(spk: [u8; SPK_ID_LEN], opk_id: Option<u64>) -> InitiatorHandshakeV1 {
     InitiatorHandshakeV1 {
         identity_pk: PublicKey::from([9u8; 32]),
-        ephemeral_pk: PublicKey::from(&StaticSecret::random_from_rng(OsRng)),
+        ephemeral_pk: PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),
         spk_id: spk,
         opk_id,
     }
@@ -141,7 +141,7 @@ fn a_v2_record_reads_as_published_long_ago_and_is_written_back_as_v3() {
 fn a_malformed_prekey_record_is_refused() {
     let identity = Identity::generate();
     let mut full = PrekeyRecord::new(&identity);
-    full.prev = Some(StaticSecret::random_from_rng(OsRng));
+    full.prev = Some(StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
     full.published_at = T0;
     let full = pack_prekeys(&full).to_vec();
     let mut bare = PrekeyRecord::new(&identity);
@@ -200,21 +200,20 @@ fn a_malformed_prekey_record_is_refused() {
     }
 }
 
-/// The secrets of a record wipe themselves when dropped. x25519-dalek 2.0.1
-/// derives `Zeroize` with `zeroize(drop)` for `StaticSecret`, which writes a
-/// `Drop` that calls it but does not implement the `ZeroizeOnDrop` marker;
-/// so this pins what can be pinned: the type can be wiped and has drop
-/// glue, and the packed record is a wiping buffer. That the drop really
-/// wipes is read from the dependency's source, not observed.
+/// The secrets of a record wipe themselves when dropped. x25519-dalek 3
+/// always gives `StaticSecret` a `Drop`, which zeroizes the key only with its
+/// `zeroize` feature, and implements the `ZeroizeOnDrop` marker only then; so
+/// the marker on every secret is what pins the wipe (the drop-glue check
+/// alone would hold without it), and the packed record is a wiping buffer. That the drop really wipes is read from the
+/// dependency's source, not observed.
 #[test]
 fn the_record_secrets_are_wiping_types() {
-    fn is_zeroize<T: zeroize::Zeroize>(_: &T) {}
     fn is_wiping<T: ZeroizeOnDrop>(_: &T) {}
     let mut record = PrekeyRecord::new(&Identity::generate());
-    record.prev = Some(StaticSecret::random_from_rng(OsRng));
-    is_zeroize(&record.signed_prekey_sk);
-    is_zeroize(record.prev.as_ref().unwrap());
-    is_zeroize(&record.opk.as_ref().unwrap().1);
+    record.prev = Some(StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
+    is_wiping(&record.signed_prekey_sk);
+    is_wiping(record.prev.as_ref().unwrap());
+    is_wiping(&record.opk.as_ref().unwrap().1);
     assert!(std::mem::needs_drop::<StaticSecret>(), "a Drop runs for every secret");
     is_wiping(&pack_prekeys(&record));
 }
@@ -228,7 +227,7 @@ fn plan_rotation_table() {
         let mut r = PrekeyRecord::new(&identity);
         r.published_at = published_at;
         r.born_opk = born;
-        r.opk = opk.map(|id| (id, StaticSecret::random_from_rng(OsRng)));
+        r.opk = opk.map(|id| (id, StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())));
         r
     };
     let keep = Some(Rotation { keep_previous: true });

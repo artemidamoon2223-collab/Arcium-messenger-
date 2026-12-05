@@ -36,7 +36,7 @@ fn messenger(d: &Device, relay: &RelayAddress) -> Arc<NetworkMessenger> {
 #[test]
 fn identity_dh_is_the_x25519_of_the_identity_key_and_refuses_low_order_keys() {
     let d = Device::new("127.0.0.1:1", 1);
-    let relay_sk = StaticSecret::random_from_rng(OsRng);
+    let relay_sk = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
     let relay_pk = PublicKey::from(&relay_sk);
     let mut ours = [0u8; 32];
     assert!(d.core.identity_dh(relay_pk.as_bytes(), &mut ours).unwrap(), "not low order");

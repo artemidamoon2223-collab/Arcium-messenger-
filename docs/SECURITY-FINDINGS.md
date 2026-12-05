@@ -2114,7 +2114,7 @@ ignored`, among them the seven `known_answers::*` tests; mobile-ffi `test result
 ignored`; `cargo clippy --workspace --locked -- -D warnings` passed; all 9 check runs success on `ec58d0b` and
 on #287's head `0fefe2c`. On `main` @ `fa153a1`: all 9 check runs success; `core-rust` (job 145460702096)
 again shows the seven `known_answers::*` tests `... ok`, core-crypto `143 passed; 0 failed`, mobile-ffi `333
-passed; 0 failed; 1 ignored`, and 16 `test result` lines, all `0 failed`; the push runs of Arcium CI
+passed; 0 failed; 1 ignored`, and 16 `test result` lines in the job (14 from `--workspace`), all `0 failed`; the push runs of Arcium CI
 (47453414424), Android Native Bridge (47453414519), Android Instrumentation (47453414565) and Android
 two-device messaging (47453414443) concluded success. Not run here: a phone, a real Tor network, a build with the AVX-512
 backend (`NOT_VERIFIED`).

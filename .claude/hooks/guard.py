@@ -36,7 +36,10 @@ they come back. A `gh api` call is a GET unless `-X`/`--method` says
 otherwise (`-X PUT`, `-XPUT`, `-X=PUT`, `--method PUT`, `--method=PUT`) or a
 field (`-f`, `-F`, `--field`, `--raw-field`, `--input`) makes it a POST; for
 curl, `-X`, `--request`, `-T` (PUT), each also in a cluster such as `-sX`, or a
-POST when it sends data (`-d`, also as in `-sd`, `--data*`, `--json`).
+POST when it sends data (`-d`, also as in `-sd`, `--data*`, `--json`); for wget,
+`--method`, or a POST with `--post-data`/`--post-file`. Long options also count
+when shortened (both tools accept a unique prefix), and data read from a file
+(`@file`, wget's `--body-file`/`--post-file`) counts as not seen.
 
 It is a denylist of known forms, not a sandbox: a command built another way
 (a script, an alias, `eval`, a bare `git push` while on main) is not seen, and
@@ -94,11 +97,15 @@ GH_LONG_VALUE = {"--method", "--field", "--raw-field", "--header", "--input", "-
 GH_SHORT_NAMES = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-H": "--header",
                   "-p": "--preview", "-q": "--jq", "-t": "--template"}
 REDIRECT = re.compile(r"(?:\d*|&)(?:>>?\|?|<)&?")
+REDIRECT_OPEN = re.compile(r"\d*(?:>>?|<)")  # a redirection operator waiting for &, as in 2>&1
 CURL_DATA = ("-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json",
-             "--body-data", "--body-file")  # the last two are wget's
-CURL_SHORT_DATA = re.compile(r"-[A-Za-z]*d(.*)")  # -d, or a cluster such as -sSd
-CURL_SHORT_UPLOAD = re.compile(r"-[A-Za-z]*T.*")  # -T, or a cluster such as -sT
-SHORT_METHOD = re.compile(r"-[A-Za-z]*X=?(.*)")
+             "--body-data", "--body-file", "--post-data", "--post-file")  # the last four are wget's
+FILE_DATA = ("--body-file", "--post-file")  # wget reads the data from this file: not seen
+CURL_LONG = CURL_DATA[1:] + ("--request", "--method", "--upload-file")  # --method is wget's
+# curl's short options that take a value (`curl --help all`); in a cluster such
+# as -sSd the first of them takes the rest of the word or the next word.
+CURL_SHORT_VALUE = set("ACDEFHKPQTUXYbcdehmortuwxyz")
+CURL_SHORT = re.compile(r"-[A-Za-z0-9#:]+")
 JSON_BRANCH = re.compile(r"\"branch\"\s*:\s*\"([^\"]*)\"")
 MAIN_NAMES = {"main", "master", "heads/main", "heads/master", "refs/heads/main", "refs/heads/master"}
 # A value gh or the shell fills in later ({branch} is the checkout's branch),
@@ -119,21 +126,35 @@ def split_words(text):
         words = list(lexer)
     except ValueError:
         return [(part.split(), False) for part in SEGMENT.split(text)]
+    # A quoted ">" or a background & before ">file" reads like a redirection
+    # too, so when a separator was read as part of one, the command is also
+    # split at every separator: a view can add a call, never hide one.
+    plain, plain_current, joined = [], [], False
+    for word in words:
+        if word and set(word) <= SEPARATORS:
+            plain.append((plain_current, True))
+            plain_current = []
+        else:
+            plain_current.append(word)
+    plain.append((plain_current, True))
     parts, current = [], []
     for i, word in enumerate(words):
-        if word == "&" and current and current[-1].endswith((">", "<")):
+        if word == "&" and current and REDIRECT_OPEN.fullmatch(current[-1]):
             current[-1] += "&"  # 2>&1: a redirection, not a separator
-        elif word == "|" and current and current[-1].endswith(">"):
+            joined = True
+        elif word == "|" and current and re.fullmatch(r"\d*>", current[-1]):
             current[-1] += "|"  # >| file: a redirection
+            joined = True
         elif word == "&" and i + 1 < len(words) and words[i + 1].startswith(">"):
             words[i + 1] = "&" + words[i + 1]  # &>file: a redirection
+            joined = True
         elif word and set(word) <= SEPARATORS:
             parts.append((current, True))
             current = []
         else:
             current.append(word)
     parts.append((current, True))
-    return parts
+    return parts + plain if joined else parts
 
 
 def simple_commands(command):
@@ -206,34 +227,55 @@ def gh_branches(options):
     return found
 
 
-def curl_method(words):
-    """The HTTP method curl uses: -X/--request (wget: --method), -T is PUT, else POST with data."""
-    for i, word in enumerate(words):
+def curl_options(words):
+    """(name, value) of the method, data and upload options of a curl or wget call.
+
+    Both tools accept a long option shortened to a unique prefix; here any
+    prefix of three letters or more of a name read here counts as that name
+    (as each of them, if it fits several). Short options are read as curl
+    reads a cluster: flags, then one option that takes a value. wget has no
+    short option for these, so a wget call's short options are skipped.
+    """
+    wget = any(w.rsplit("/", 1)[-1] == "wget" for w in words)
+    found, i = [], 0
+    while i < len(words):
+        word = words[i]
         nxt = words[i + 1] if i + 1 < len(words) else ""
-        short = SHORT_METHOD.fullmatch(word)
-        if short:
-            return (short.group(1) or nxt).upper()
-        if word in ("--request", "--method"):  # --method is wget's
-            return nxt.upper()
-        if word.startswith(("--request=", "--method=")):
-            return word.split("=", 1)[1].upper()
-        if CURL_SHORT_UPLOAD.fullmatch(word) or word == "--upload-file" or word.startswith("--upload-file="):
-            return "PUT"
+        if word.startswith("--") and len(word) > 2:
+            name, eq, value = word.partition("=")
+            names = [n for n in CURL_LONG if n == name] or (
+                [n for n in CURL_LONG if n.startswith(name)] if len(name) >= 5 else [])
+            if names and not eq:
+                value = nxt
+                i += 1
+            found += [(n, value) for n in names]
+        elif not wget and CURL_SHORT.fullmatch(word):
+            for k in range(1, len(word)):
+                if word[k] in CURL_SHORT_VALUE:
+                    value = word[k + 1:]
+                    if not value:
+                        value = nxt
+                        i += 1
+                    found.append(("-" + word[k], value))
+                    break
+        i += 1
+    return found
+
+
+def curl_method(words):
+    """The HTTP method: -X/--request (wget: --method), else PUT with -T, else POST with data."""
+    options = curl_options(words)
+    methods = [v.upper() for n, v in options if n in ("-X", "--request", "--method")]
+    if methods:
+        return next((m for m in methods if m != "GET"), "GET")
+    if any(n in ("-T", "--upload-file") for n, _ in options):
+        return "PUT"
     return "POST" if curl_data(words) else "GET"
 
 
 def curl_data(words):
-    """The values of curl's data options."""
-    values = []
-    for i, word in enumerate(words):
-        if word in CURL_DATA:
-            values.append(words[i + 1] if i + 1 < len(words) else "")
-        elif word.startswith(tuple(d + "=" for d in CURL_DATA if d.startswith("--"))):
-            values.append(word.split("=", 1)[1])
-        elif CURL_SHORT_DATA.fullmatch(word):
-            value = CURL_SHORT_DATA.fullmatch(word).group(1)
-            values.append(value if value else (words[i + 1] if i + 1 < len(words) else ""))
-    return values
+    """The values of the data options; a value read from a file starts with @."""
+    return [("@" + v if n in FILE_DATA else v) for n, v in curl_options(words) if n in CURL_DATA]
 
 
 def curl_branches(words):
@@ -440,6 +482,28 @@ def self_test():
         ({"tool_name": "Bash", "tool_input": {"command": "curl -s https://api.github.com/repos/o/r/rulesets"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "wget --method PUT --body-data='{\"message\":\"x\"}' https://api.github.com/repos/o/r/contents/a"}}, "merge"),
         ({"tool_name": "Bash", "tool_input": {"command": "wget --method DELETE https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/issues/5/comments -f body='<b>ok</b>' | gh api -X PUT repos/o/r/pulls/12/ccr/auto_merge"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/1 --template '{{.title}} ->' | gh api -X DELETE repos/o/r/branches/main/protection"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/issues/5/comments -f body= '>' | gh api -X PUT repos/o/r/contents/a -f message=x"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/1 & >/dev/null gh api -X PUT repos/o/r/pulls/1/ccr/auto_merge"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/rulesets >| out.json"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/1 2>&1 | tail -3"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget --post-data='{\"name\":\"x\"}' https://api.github.com/repos/o/r/rulesets"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget --post-file=r.json https://api.github.com/repos/o/r/rulesets"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget --post-data='{\"ref\":\"refs/heads/main\",\"sha\":\"a\"}' https://api.github.com/repos/o/r/git/refs"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget --method=POST --body-file=ref.json https://api.github.com/repos/o/r/git/refs"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget --meth=PUT --body-d='{\"message\":\"m\"}' https://api.github.com/repos/o/r/contents/a"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget -nd https://api.github.com/repos/o/r/contents/a"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "wget -qT30 https://api.github.com/repos/o/r/contents/a"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -4sd @r.json https://api.github.com/repos/o/r/rulesets"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -#d x https://api.github.com/repos/o/r/rulesets"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -4T body.json https://api.github.com/repos/o/r/contents/a"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -4XPUT https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -X PUT -Hd '{\"branch\":\"fix/x\"}' --data-binary '{\"message\":\"m\",\"content\":\"eA==\"}' https://api.github.com/repos/o/r/contents/a"}}, "merge"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl --requ DELETE https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -X GET -X PUT https://api.github.com/repos/o/r/rulesets/5"}}, "protect"),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -odata.json https://api.github.com/repos/o/r/contents/a"}}, None),
+        ({"tool_name": "Bash", "tool_input": {"command": "curl -sS -oTEMP.json https://api.github.com/repos/o/r/contents/a"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/pulls/12 --jq .auto_merge"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api repos/o/r/issues/5/comments -f body='see /rulesets and /auto_merge and /contents/x'"}}, None),
         ({"tool_name": "Bash", "tool_input": {"command": "gh api 'repos/o/r/commits/abc/check-runs?per_page=100&page=2'"}}, None),

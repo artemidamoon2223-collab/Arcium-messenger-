@@ -74,7 +74,7 @@ pub enum TorState {
     Running,
     /// The Tor network requires a protocol this version's Tor lacks
     /// (`TransportError::NeedsUpdate`): Tor stays off until the app is
-    /// updated. arti 0.48 ends the process once when a running client learns
+    /// updated. arti 0.48 and 0.49 end the process once when a running client learns
     /// this (D-199); this is what every later start reports.
     NeedsUpdate,
     /// The last start failed (no network, a timeout, ...); a connection after

@@ -2,7 +2,8 @@
 #
 # Advisories below are in transitive dependencies we do not control (arti/Tor stack).
 # Each entry carries its own Added date; provenance was re-checked against arti 0.48
-# on 2026-11-24, and the rsa entry again on 2026-11-27 when Tor entered the app.
+# on 2026-11-24, the rsa entry again on 2026-11-27 when Tor entered the app, and both
+# entries against arti 0.49 on 2026-12-04.
 # REVISIT AT NEXT SECURITY AUDIT.
 #
 # RUSTSEC-2025-0009 (ring 0.16) was ignored here until 2026-11-24: with arti 0.48,
@@ -12,9 +13,9 @@
 ignore = [
     # RUSTSEC-2023-0071 — rsa 0.9.x, Marvin timing side-channel attack: an attacker who
     #   can time many decryptions or signatures with an RSA *private* key may recover it.
-    # Provenance: rsa 0.9.10, a direct dependency of three arti 0.48 crates (Tor stack
-    #   only): tor-llcrypto, tor-key-forge, and ssh-key-fork-arti (its "rsa" feature,
-    #   turned on by tor-key-forge).
+    # Provenance: rsa 0.9.10, a direct dependency of three crates of the Tor stack
+    #   only: tor-llcrypto, tor-key-forge (both 0.49 since 2026-12-04, 0.48 before),
+    #   and ssh-key-fork-arti 0.6.7 (its "rsa" feature, turned on by tor-key-forge).
     # In the app since Tor step 4.1: mobile-ffi depends on core-transport, so rsa is in
     #   the Android library. Accepted by the Owner (decision D-192, «Р14 а»), on this
     #   reasoning, reviewed 2026-11-27:
@@ -35,15 +36,22 @@ ignore = [
     #     private key: SOURCE_VERIFIED by a grep of those crates for RSA private-key
     #     types and generation, INFERRED for the call paths (not traced end to end, not
     #     observed at runtime).
-    # Fix: no patched version available upstream as of 2026-11-27. REVISIT AT SECURITY AUDIT,
-    #   and on every arti upgrade (the reasoning above holds for arti 0.48 only).
+    #   - Re-checked for arti 0.49 on 2026-12-04: the same files of those crates name RSA
+    #     private keys as in 0.48, plus one new one, tor-netdoc 0.49 doc/netstatus.rs
+    #     (`sign_text`, which signs a consensus: directory-authority code, not called by
+    #     arti-client or any tor-* client crate); rsa still comes only from the three
+    #     crates above (`cargo tree -i rsa`). SOURCE_VERIFIED for the file set and the
+    #     graph, INFERRED for the call paths, as above.
+    # Fix: no patched version available upstream as of 2026-12-04. REVISIT AT SECURITY AUDIT,
+    #   and on every arti upgrade (the reasoning above holds for arti 0.48 and 0.49 only).
     # Tracked: https://rustsec.org/advisories/RUSTSEC-2023-0071
     # Added: 2026-06-07
     "RUSTSEC-2023-0071",
 
     # RUSTSEC-2026-0387 — crypto-bigint < 0.7.6, timing variability in operations meant
     #   to be constant-time (subtraction, division, Montgomery multiplication, ...).
-    # Provenance: crypto-bigint 0.5.5 via arti-client 0.48 → tor-keymgr / tor-key-forge →
+    # Provenance: crypto-bigint 0.5.5 via arti-client 0.49 (0.48 before 2026-12-04) →
+    #   tor-keymgr / tor-key-forge →
     #   ssh-key-fork-arti 0.6.7 (arti's fork of ssh-key) → optional p256/p384/p521 0.13 →
     #   elliptic-curve 0.13.8. Cargo.lock lists optional dependencies even when no feature
     #   turns them on; this one never is.

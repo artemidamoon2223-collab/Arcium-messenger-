@@ -152,8 +152,6 @@ RULES = [
     ("android/app/src/main/kotlin/com/arcium/messenger/ui/navigation/IdentityGate.kt", {"IDENTITY"}),
     ("android/app/src/main/kotlin/com/arcium/messenger/ui/onboarding/", {"IDENTITY"}),
     ("android/", {"ANDROID_LIFECYCLE"}),
-    # Third-party code built in place of a crates.io release ([patch.crates-io]).
-    ("vendor/", {"SUPPLY_CHAIN"}),
     ("arcium-psi/", {"PSI"}),
     (".github/", {"CI_INTEGRITY"}),
     (".cargo/", {"SUPPLY_CHAIN"}),
@@ -161,6 +159,10 @@ RULES = [
     ("CLAUDE.md", {"AGENT_CONTROL"}),
     (".claude/", {"AGENT_CONTROL"}),
 ]
+# Third-party code built in place of a crates.io release ([patch.crates-io]).
+# No crate is vendored since arti 0.49, so the directory may not exist: a
+# pattern, not a RULES entry (RULES entries must point at existing paths).
+VENDOR_RE = re.compile(r"^vendor/")
 SUPPLY_RE = re.compile(r"(^|/)(Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json|"
                        r"[^/]*\.gradle\.kts|gradle-wrapper\.properties|rust-toolchain(\.toml)?|"
                        r"\.git(ignore|attributes|modules)|\.cargo/config(\.toml)?)$")
@@ -641,7 +643,7 @@ def classify_paths(paths):
         for prefix, c in RULES:
             if p == prefix or p.startswith(prefix):
                 cls |= c
-        if SUPPLY_RE.search(p):
+        if SUPPLY_RE.search(p) or VENDOR_RE.search(p):
             cls.add("SUPPLY_CHAIN")
         if CONTROL_RE.search(p):
             cls.add("AGENT_CONTROL")

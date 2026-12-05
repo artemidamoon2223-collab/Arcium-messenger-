@@ -28,7 +28,7 @@ pub enum TransportError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// The Tor network requires a protocol this version of arti does not
-    /// implement. arti 0.48 ends the whole process (`std::process::exit(1)`)
+    /// implement. arti 0.48 and 0.49 end the whole process (`std::process::exit(1)`)
     /// when a running client gets such a consensus. If its directory cache
     /// is writable, it has saved the requirement there before that, so while
     /// that cache is kept every later bootstrap fails instead, with an error
@@ -245,7 +245,7 @@ mod tests {
     // TLS crypto provider ————————————————————————————————————————————————————
 
     /// A Tor client, and with it arti's rustls runtime, can be created with
-    /// what this crate itself brings. arti 0.48 installs no TLS crypto
+    /// what this crate itself brings. arti 0.48 and 0.49 install no TLS crypto
     /// provider; rustls picks one from its crate features when exactly one is
     /// on, and this crate's Cargo.toml turns on `ring`. Run alone (`cargo test
     /// -p core-transport`), no other crate supplies one, so this fails if that

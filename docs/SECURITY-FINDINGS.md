@@ -2023,15 +2023,21 @@ crates.io copies Cargo fetched for this `Cargo.lock`.
 **No status change.** H-7 stays **OPEN — narrowed**, H-9 **PARTIALLY_FIXED**.
 
 **RUSTSEC-2026-0620 (not a row).** The advisory ("Scalar Multiplication Arithmetic Bug in AVX-512 Backend",
-`curve25519-dalek` 1.1.0 to 5.0.0, patched `>= 5.1.0`, dated 2026-11-29) turned `cargo audit` red on `main` at
-`7b45cda`. The lock then had `curve25519-dalek` 4.1.3, through `x25519-dalek` 2.0.1 and `ed25519-dalek` 2.2.0,
+`curve25519-dalek` 1.1.0 to 5.0.0, patched `>= 5.1.0`, dated 2026-11-29) makes `cargo audit` fail on the lockfile of
+`main` at `7b45cda` (cargo-audit 0.22.2, run on 2026-12-04; CI's `cargo audit` step went red on PR #285's run;
+`core-rust` on `7b45cda` itself ran on 2026-11-28, before the advisory). That lock had `curve25519-dalek` 4.1.3, through `x25519-dalek` 2.0.1 and `ed25519-dalek` 2.2.0,
 and 5.0.0, through arti's `tor-llcrypto` 0.48. PR #286 moved the workspace to `x25519-dalek` and
 `ed25519-dalek` 3 (`Cargo.toml:17-18`) and `curve25519-dalek` to 5.1.0, the first patched version. At
 `fa153a1` the lock has one version of each: `curve25519-dalek` 5.1.0, `ed25519-dalek` 3.0.0, `x25519-dalek`
-3.0.0; cargo-audit 0.22.2 finds no vulnerability (`warning: 8 allowed warnings found`). The bug is in the
-AVX-512 backend only, which this repository's builds do not select (no `rust-toolchain` file, no
-`RUSTFLAGS`, no avx512 or nightly setting; CI installs `stable`): this is a fix of a dependency, not of an
-observed fault (`INFERRED` for builds made elsewhere). Arti 2.9.0 (`arti-client` 0.49, PR #287) is reported
+3.0.0; on that lock cargo-audit 0.22.2 (run here, and in CI's `core-rust` job 145460702096 on `fa153a1`)
+finds no vulnerability: `Scanning Cargo.lock for vulnerabilities (546 crate dependencies)`, `warning: 8
+allowed warnings found`. The bug is in the
+AVX-512 backend only. `curve25519-dalek` picks that backend by itself only on x86_64 when the build enables the
+`avx512ifma` and `avx512vl` target features (on rustc 1.89 or later, or nightly), or when a cfg asks for it
+(`curve25519-dalek-5.1.0/build.rs:80-115`); this repository sets no target feature or target CPU (no
+`.cargo/config*`, no `RUSTFLAGS`, no `rust-toolchain` file), and the Android library is built for arm64-v8a
+and x86_64 without them. So this is a fix of a dependency, not of an observed fault (`INFERRED` for builds
+made elsewhere). Arti 2.9.0 (`arti-client` 0.49, PR #287) is reported
 to fix a medium issue that affects only builds with custom build flags (TROVE-2026-078); that it is this
 advisory is `INFERRED` from secondary reports (the Tor Project's sites are outside this environment's
 network). `tor-llcrypto` 0.49.0 still asks for `curve25519-dalek = "5.0"` (`tor-llcrypto-0.49.0/Cargo.toml:109-110`),
@@ -2044,27 +2050,33 @@ so 5.1.0 comes from this repository's own lockfile.
   it at `crates/mobile-ffi/src/identity.rs:46`. rand_core 0.6 stays for nonces and other random bytes.
 - New known-answer tests in `crates/core-crypto/src/known_answers.rs`: RFC 7748 §5.2 (both vectors) and §6.1,
   RFC 8032 tests 1 and 2 with `verify_strict`, a malleable signature (test 1 with s + ℓ) that `verify_strict`
-  must refuse, and distinct keys from `os_rng`. The four RFC tests also passed with the old versions (PR
-  #286's description), so the libraries give the same bytes for stored keys and signatures
-  (`RUNTIME_VERIFIED` for these vectors).
+  must refuse, and distinct keys from `os_rng`. All seven pass with the new versions in CI on `ec58d0b` and on
+  `fa153a1` (`RUNTIME_VERIFIED`). PR #286's description reports that four of them
+  (`x25519_matches_rfc7748_section_5_2`, `x25519_matches_rfc7748_section_6_1`, `ed25519_matches_rfc8032_test_1`,
+  `ed25519_matches_rfc8032_test_2`) also passed with the old versions, so the libraries give the same bytes
+  for stored keys and signatures (`NOT_VERIFIED` here for the old versions).
 - X3DH checks the signed prekey with `verify_strict` (`crates/core-crypto/src/x3dh.rs:106`). `ed25519-dalek`
-  3.0.0 is now one crate shared with arti; `tor-llcrypto` 0.49.0 turns on its `batch` and `hazmat` features
-  only (`tor-llcrypto-0.49.0/Cargo.toml:126-131`), not `legacy_compatibility`, and the malleable-signature test
-  passes in the whole-workspace build.
+  3.0.0 is now one crate shared with arti (`tor-llcrypto-0.49.0/Cargo.toml:126-131` asks for `batch` and
+  `hazmat`, plus the default features). No crate turns on `legacy_compatibility`: `cargo tree --locked
+  --workspace -e features -i ed25519-dalek@3.0.0` lists `alloc`, `batch`, `default`, `fast`, `hazmat`,
+  `rand_core`, `signature`, `strobe-rs` and `zeroize`, and the same query for `curve25519-dalek@5.1.0` lists no
+  such feature either. The malleable-signature test passes in the whole-workspace build on `fa153a1`.
 
 **H-7 under `x25519-dalek` 3.0.0.** `StaticSecret::from([u8; 32])` is still the only constructor from bytes
 and takes the array by value (`x25519-dalek-3.0.0/src/x25519.rs:247-252`), and `random_from_rng` still fills
 a plain local array that it moves into the secret (`:217-222`). So the remaining sites of the 2026-11-15 row
-(`crates/mobile-ffi/src/identity.rs:90`, `crates/mobile-ffi/src/prekeys.rs:323` since the split) and the same
-pattern in the relay (`crates/relay/src/auth.rs:150`, `:206`) are unchanged in kind. What changed:
+(`crates/core-crypto/src/ratchet/checkpoint.rs:390`, `crates/mobile-ffi/src/identity.rs:90`,
+`crates/mobile-ffi/src/prekeys.rs:323`, at their current lines) and the same pattern in the relay (`crates/relay/src/auth.rs:150`, `:206`) are unchanged in kind. What changed:
 `StaticSecret` no longer implements `Zeroize`. It wipes its array in a `Drop` that zeroizes only with the
 crate's `zeroize` feature, and implements the `ZeroizeOnDrop` marker only then (`x25519.rs:272-280`). The
 workspace asks for `features = ["static_secrets", "zeroize"]` (`Cargo.toml:17`), and the two H-7 test pins
 now bound on `ZeroizeOnDrop` (`crates/core-crypto/src/hybrid.rs:374-382`;
-`crates/mobile-ffi/src/tests/prekey_record.rs:203-219`). In a whole-workspace build `tor-llcrypto` turns on
-`x25519-dalek`'s default features (`tor-llcrypto-0.49.0/Cargo.toml:208-210`), `zeroize` among them
-(`x25519-dalek-3.0.0/Cargo.toml:65-69`), so the pins catch a missing `zeroize` feature only in a build of
-`core-crypto` alone (PR #286's mutation: that build fails to compile).
+`crates/mobile-ffi/src/tests/prekey_record.rs:203-219`). `zeroize` is also one of `x25519-dalek`'s
+default features (`x25519-dalek-3.0.0/Cargo.toml:65-69`), which the workspace does not turn off and
+`tor-llcrypto` takes too (`tor-llcrypto-0.49.0/Cargo.toml:208-210`); `cargo tree --locked -p core-crypto -e
+features -i x25519-dalek@3.0.0` shows `core-crypto` turning on both `default` and `zeroize`. So the pins would
+catch a missing `zeroize` only if the default features were off as well; what PR #286's mutation of this
+feature changed is recorded only in its description (`NOT_VERIFIED` here).
 
 **H-9's Ed25519 sentence.** It said that `ed25519-dalek` expands the signing key with `sha2` 0.10's `Sha512`,
 which has no `zeroize` feature. `ed25519-dalek` 3.0.0 expands it with `sha2` 0.11
@@ -2100,7 +2112,11 @@ RUSTSEC-2026-0387 guard prints `crypto-bigint ['0.5.5'] is in Cargo.lock and in 
 --locked`, 14 `test result` lines, all `0 failed`; core-crypto `test result: ok. 143 passed; 0 failed; 0
 ignored`, among them the seven `known_answers::*` tests; mobile-ffi `test result: ok. 333 passed; 0 failed; 1
 ignored`; `cargo clippy --workspace --locked -- -D warnings` passed; all 9 check runs success on `ec58d0b` and
-on #287's head `0fefe2c`. PUSH_RUNS_PLACEHOLDER Not run here: a phone, a real Tor network, a build with the AVX-512
+on #287's head `0fefe2c`. On `main` @ `fa153a1`: all 9 check runs success; `core-rust` (job 145460702096)
+again shows the seven `known_answers::*` tests `... ok`, core-crypto `143 passed; 0 failed`, mobile-ffi `333
+passed; 0 failed; 1 ignored`, and 16 `test result` lines, all `0 failed`; the push runs of Arcium CI
+(47453414424), Android Native Bridge (47453414519), Android Instrumentation (47453414565) and Android
+two-device messaging (47453414443) concluded success. Not run here: a phone, a real Tor network, a build with the AVX-512
 backend (`NOT_VERIFIED`).
 
 | ID | Status at `fa153a1` | Evidence (`main` @ `fa153a1`) | Label |

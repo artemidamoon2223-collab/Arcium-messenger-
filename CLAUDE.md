@@ -1,9 +1,9 @@
 # CLAUDE.md — Arcium Messenger
 
 E2E-мессенджер для Android; анонимность перед релеем — цель, пока не
-обеспечена (`docs/NET-MESSAGING.md`, §8). Rust-ядро в `crates/`, Anchor-программа и
-Arcis-circuit в `arcium-psi/`, приложение в `android/`, документация и трекер
-находок в `docs/`. Карта репозитория:
+обеспечена (`docs/NET-MESSAGING.md`, §8). Rust-ядро в `crates/`,
+Anchor-программа и Arcis-circuit в `arcium-psi/`, приложение в `android/`,
+документация и трекер находок в `docs/`. Карта репозитория:
 `.claude/skills/engineering-code-review/references/repo-map.md`.
 
 С владельцем — по-русски. Код, комментарии, коммиты и PR — по-английски.

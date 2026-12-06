@@ -4,7 +4,9 @@
 //! The relay keeps serving from memory. This file is written through before
 //! a request that changes stored state is answered, so an envelope the relay
 //! accepted (`SEND` answered OK) survives a restart, and so does a deletion
-//! (`DELETE` answered OK) and a bundle (`PUT_BUNDLE` answered OK). If a
+//! (`DELETE` answered OK) and a bundle (`PUT_BUNDLE` answered OK). A `SEND`
+//! of bytes already stored changes nothing, but is answered only after a
+//! commit too ([`Disk::rewrite_envelope`]), as a new envelope is. If a
 //! write fails, the request is not answered and the connection is closed:
 //! the client sees a network error and retries, as after any lost answer.
 //!
@@ -267,6 +269,44 @@ impl Disk {
         tx.commit().map_err(io_err)
     }
 
+    /// Writes the stored envelope `seq` of `recipient` again, unchanged, and
+    /// the next sequence number, in one transaction: the same kind of commit
+    /// as [`Disk::store_envelope`], made for a SEND of bytes already stored so
+    /// that its answer too waits for a commit to reach the disk. The row is
+    /// deleted and inserted again with its number, recipient, time and bytes
+    /// (an UPDATE to identical values can leave every page clean and write
+    /// nothing). An error if no such row is stored.
+    pub(crate) fn rewrite_envelope(
+        &mut self,
+        seq: u64,
+        recipient: &Key,
+        bytes: &[u8],
+        next_seq: u64,
+    ) -> io::Result<()> {
+        let tx = self.conn.transaction().map_err(io_err)?;
+        let stored_at: i64 = tx
+            .query_row(
+                "SELECT stored_at_ms FROM envelopes WHERE seq = ?1 AND recipient = ?2",
+                params![seq as i64, &recipient[..]],
+                |r| r.get(0),
+            )
+            .map_err(io_err)?;
+        tx.execute("DELETE FROM envelopes WHERE seq = ?1", params![seq as i64])
+            .map_err(io_err)?;
+        tx.execute(
+            "INSERT INTO envelopes (seq, recipient, stored_at_ms, bytes) VALUES (?1, ?2, ?3, ?4)",
+            params![seq as i64, &recipient[..], stored_at, bytes],
+        )
+        .map_err(io_err)?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('next_seq', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![next_seq as i64],
+        )
+        .map_err(io_err)?;
+        tx.commit().map_err(io_err)
+    }
+
     /// Deletes `recipient`'s envelopes numbered `seqs`, in one transaction.
     /// Numbers not stored are ignored, as by `DELETE`.
     pub(crate) fn delete_envelopes(&mut self, recipient: &Key, seqs: &[u64]) -> io::Result<()> {
@@ -376,6 +416,39 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "{}: {mode:o}", file.display());
         }
         assert!(!dir.path().join("relay.db-shm").exists());
+    }
+
+    /// Rewriting a stored envelope keeps its number, recipient, time and
+    /// bytes, and appends to the write-ahead log (a commit was written, not
+    /// skipped). A row that is not stored is an error and changes nothing.
+    #[test]
+    fn rewriting_an_envelope_commits_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let wal = dir.path().join("relay.db-wal");
+        let mut disk = Disk::open(&path).unwrap();
+        let at = now_ms() - 5000;
+        disk.store_envelope(7, &[1; 32], at, b"abc", 8).unwrap();
+        let rows = |disk: &Disk| -> Vec<(i64, Vec<u8>, i64, Vec<u8>)> {
+            let mut stmt = disk
+                .conn
+                .prepare("SELECT seq, recipient, stored_at_ms, bytes FROM envelopes ORDER BY seq")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let before = rows(&disk);
+        let wal_before = std::fs::metadata(&wal).unwrap().len();
+        disk.rewrite_envelope(7, &[1; 32], b"abc", 8).unwrap();
+        assert_eq!(rows(&disk), before);
+        assert_eq!(before, vec![(7, vec![1; 32], at as i64, b"abc".to_vec())]);
+        assert!(std::fs::metadata(&wal).unwrap().len() > wal_before, "a commit was written");
+        assert!(disk.rewrite_envelope(7, &[2; 32], b"abc", 8).is_err(), "another recipient's");
+        assert!(disk.rewrite_envelope(9, &[1; 32], b"abc", 8).is_err(), "not stored");
+        assert_eq!(rows(&disk), before);
+        assert_eq!(disk.load(Duration::from_secs(60)).unwrap().next_seq, 8);
     }
 
     /// Deleting numbers that are not stored, or another recipient's, changes

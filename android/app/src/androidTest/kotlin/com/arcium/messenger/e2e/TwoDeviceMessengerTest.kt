@@ -572,9 +572,14 @@ class TwoDeviceMessengerTest {
         val (seqs, round) = exclusive {
             settle()
             val before = history()
-            val seqs = envelopes.map { relay.send(me, it) }
-            // Identical bytes still stored would get their old number back: new
-            // numbers show the relay stored them again, after Bob deleted them.
+            envelopes.forEach { relay.send(me, it) }
+            // The SEND answer is the same whether or not the bytes were still
+            // stored; the numbers they are stored under show it. Identical bytes
+            // still stored would keep their old number: new numbers show the
+            // relay stored them again, after Bob deleted them.
+            val seqs = envelopes.map { e ->
+                checkNotNull(relay.storedSeq(me, e)) { "a replayed envelope is not on the relay" }
+            }
             assertTrue("the relay stored the replay anew: $seqs after $heldMax", seqs.all { it > heldMax })
             val n = seqs.size.toUInt()
             val round = messenger { it.syncConversations() }
@@ -668,7 +673,9 @@ class TwoDeviceMessengerTest {
         val relay = RelayClient(arg("relay"))
         val mailbox = ByteArray(32).also { SecureRandom().nextBytes(it) }
         checkMailboxEmpty(relay, mailbox, "the fixture")
-        val seq = relay.send(mailbox, ByteArray(158).also { SecureRandom().nextBytes(it) })
+        val fixture = ByteArray(158).also { SecureRandom().nextBytes(it) }
+        relay.send(mailbox, fixture)
+        val seq = checkNotNull(relay.storedSeq(mailbox, fixture)) { "the fixture is not on the relay" }
         rejects("left on the relay for the fixture: [seq=$seq len=158]") {
             checkMailboxEmpty(relay, mailbox, "the fixture")
         }
@@ -916,11 +923,27 @@ class TwoDeviceMessengerTest {
             check(request(byteArrayOf(1) + owner + bundle).contentEquals(byteArrayOf(0))) { "PUT_BUNDLE refused" }
         }
 
-        /** SEND: the sequence number the relay stored [envelope] under. */
-        fun send(recipient: ByteArray, envelope: ByteArray): Long {
+        /**
+         * SEND: stores [envelope] for [recipient]. The answer is the one byte OK
+         * whether or not these bytes were stored already; it carries no
+         * sequence number ([storedSeq] reads it).
+         */
+        fun send(recipient: ByteArray, envelope: ByteArray) {
             val response = request(byteArrayOf(3) + recipient + envelope)
-            check(response.size == 9 && response[0].toInt() == 0) { "SEND refused: status ${response[0]}" }
-            return DataInputStream(response.inputStream(1, 8)).readLong()
+            check(response.contentEquals(byteArrayOf(0))) {
+                "SEND refused: status ${response.firstOrNull()}, ${response.size} bytes"
+            }
+        }
+
+        /** The sequence number [envelope] is stored under for [recipient] (FETCH_AFTER), or null. */
+        fun storedSeq(recipient: ByteArray, envelope: ByteArray): Long? {
+            var after = 0L
+            while (true) {
+                val page = fetchAfter(recipient, after)
+                if (page.isEmpty()) return null
+                page.firstOrNull { it.second.contentEquals(envelope) }?.let { return it.first }
+                after = page.last().first
+            }
         }
 
         /** FETCH_AFTER: up to 256 (sequence number, envelope) pairs after [after]. */

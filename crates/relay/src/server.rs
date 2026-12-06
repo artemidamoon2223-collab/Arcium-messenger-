@@ -16,8 +16,16 @@
 //! SEND to a full mailbox is refused with `FULL`, never by dropping an older
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
-//! keys cannot exhaust its memory or disk. A SEND of bytes identical to an envelope still stored returns the
-//! stored sequence number.
+//! keys cannot exhaust its memory or disk. A SEND of bytes identical to an
+//! envelope still stored for that recipient stores nothing new, and is
+//! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
+//! only after a commit (the stored row written again unchanged), so that
+//! neither the answer's bytes nor the disk write it waits for show whether
+//! the bytes were stored before. Stored bytes are found by their SHA-256
+//! (`Mailbox`), at a cost that does not depend on what the mailbox holds.
+//! The answer time may still differ a little (another SQL statement, memory
+//! freed or kept); `docs/NET-MESSAGING.md` gives what was measured. FULL
+//! still shows a full mailbox to a new envelope only.
 //!
 //! A full mailbox is a denial of service anyone who can reach the relay can
 //! cause: on V1 SEND is not authenticated, and on V2 any key may
@@ -73,6 +81,7 @@ use std::time::{Duration, Instant};
 
 use rand_core::{OsRng, RngCore};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use sha2::{Digest, Sha256};
 use x25519_dalek::StaticSecret;
 use zeroize::Zeroizing;
 
@@ -129,10 +138,61 @@ impl Default for RelayConfig {
     }
 }
 
+/// One stored envelope.
+struct Stored {
+    at: Instant,
+    bytes: Vec<u8>,
+    /// SHA-256 of `bytes`, its key in [`Mailbox::by_digest`].
+    digest: [u8; 32],
+}
+
+/// One recipient's stored envelopes by sequence number, and the number of
+/// each by the SHA-256 of its bytes. A SEND finds the same bytes stored by
+/// one hash and one map lookup, at a cost that does not depend on what the
+/// mailbox holds: a search comparing the SEND with every stored envelope
+/// took time that grew with their number and likeness, so the answer time
+/// showed whether bytes were still stored. Two different envelopes with the
+/// same SHA-256 would count as the same bytes; finding such a pair is
+/// finding a SHA-256 collision.
+#[derive(Default)]
+struct Mailbox {
+    entries: BTreeMap<u64, Stored>,
+    by_digest: HashMap<[u8; 32], u64>,
+}
+
+impl Mailbox {
+    fn insert(&mut self, seq: u64, at: Instant, bytes: Vec<u8>, digest: [u8; 32]) {
+        self.by_digest.insert(digest, seq);
+        self.entries.insert(seq, Stored { at, bytes, digest });
+    }
+
+    /// Removes envelope `seq`; its bytes, if it was stored.
+    fn remove(&mut self, seq: u64) -> Option<Vec<u8>> {
+        let stored = self.entries.remove(&seq)?;
+        if self.by_digest.get(&stored.digest) == Some(&seq) {
+            self.by_digest.remove(&stored.digest);
+        }
+        Some(stored.bytes)
+    }
+
+    /// The number of the stored envelope whose bytes have SHA-256 `digest`.
+    fn find(&self, digest: &[u8; 32]) -> Option<u64> {
+        self.by_digest.get(digest).copied()
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 #[derive(Default)]
 struct State {
     next_seq: u64,
-    mailboxes: HashMap<Key, BTreeMap<u64, (Instant, Vec<u8>)>>,
+    mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
     /// Bytes of all stored envelopes, for [`RelayConfig::max_total_bytes`].
@@ -158,15 +218,16 @@ impl State {
 
 /// Drops `mailbox`'s envelopes older than `ttl`; returns their numbers and
 /// sizes.
-fn expire(mailbox: &mut BTreeMap<u64, (Instant, Vec<u8>)>, now: Instant, ttl: Duration) -> Vec<(u64, usize)> {
+fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<(u64, usize)> {
     let expired: Vec<u64> = mailbox
+        .entries
         .iter()
-        .filter(|(_, (t, _))| now.duration_since(*t) >= ttl)
+        .filter(|(_, e)| now.duration_since(e.at) >= ttl)
         .map(|(k, _)| *k)
         .collect();
     expired
         .into_iter()
-        .filter_map(|k| mailbox.remove(&k).map(|(_, v)| (k, v.len())))
+        .filter_map(|k| mailbox.remove(k).map(|v| (k, v.len())))
         .collect()
 }
 
@@ -191,7 +252,7 @@ impl RelayHandle {
         let s = self.state.lock().expect("relay state");
         s.mailboxes
             .get(recipient)
-            .map(|m| m.iter().map(|(k, (_, v))| (*k, v.clone())).collect())
+            .map(|m| m.entries.iter().map(|(k, e)| (*k, e.bytes.clone())).collect())
             .unwrap_or_default()
     }
 
@@ -300,7 +361,8 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
         for (recipient, seq, age, bytes) in loaded.envelopes {
             let at = now.checked_sub(age).unwrap_or(now);
             initial.total_bytes += bytes.len();
-            initial.mailboxes.entry(recipient).or_default().insert(seq, (at, bytes));
+            let d = digest(&bytes);
+            initial.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d);
         }
         initial.bundles.extend(loaded.bundles);
         initial.disk = Some(disk);
@@ -616,13 +678,14 @@ fn fetch_after(
     let m = s.mailboxes.get(recipient).expect("present above");
     // status(1) count(2), then seq(8) len(4) envelope per entry.
     let mut size = 3;
-    m.range((Bound::Excluded(after), Bound::Unbounded))
+    m.entries
+        .range((Bound::Excluded(after), Bound::Unbounded))
         .take(max)
-        .take_while(|(_, (_, v))| {
-            size += 12 + v.len();
+        .take_while(|(_, e)| {
+            size += 12 + e.bytes.len();
             size <= MAX_FRAME
         })
-        .map(|(k, (_, v))| (*k, v.clone()))
+        .map(|(k, e)| (*k, e.bytes.clone()))
         .collect()
 }
 
@@ -682,17 +745,24 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 }
             }
             let seq = s.next_seq;
+            // Hashed once on both paths: new bytes and stored ones.
+            let envelope_digest = digest(&envelope);
             let mailbox = s.mailboxes.entry(recipient).or_default();
             let expired = expire(mailbox, now, config.ttl);
             s.forget_expired(&recipient, &expired, &log);
             let mailbox = s.mailboxes.get_mut(&recipient).expect("inserted above");
-            if let Some((&existing, _)) = mailbox.iter().find(|(_, (_, e))| *e == envelope) {
+            if let Some(existing) = mailbox.find(&envelope_digest) {
                 log(format!(
                     "SEND to={} len={} seq={existing} (duplicate)",
                     short(&recipient),
                     envelope.len()
                 ));
-                return Ok(Response::Accepted { seq: existing });
+                // Answered as a new envelope is, and like it only after a
+                // commit, so the answer does not show that it was stored.
+                if let Some(disk) = s.disk.as_mut() {
+                    disk.rewrite_envelope(existing, &recipient, &envelope, seq)?;
+                }
+                return Ok(Response::Ok);
             }
             let mailbox_len = mailbox.len();
             if mailbox_len >= config.max_mailbox
@@ -718,9 +788,9 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             s.mailboxes
                 .get_mut(&recipient)
                 .expect("inserted above")
-                .insert(seq, (now, envelope));
+                .insert(seq, now, envelope, envelope_digest);
             s.next_seq = next;
-            Response::Accepted { seq }
+            Response::Ok
         }
         Request::Fetch { recipient, max } => {
             let items = fetch_after(&mut s, &recipient, 0, max, now, config, &log);
@@ -752,7 +822,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             let mut freed = 0;
             if let Some(m) = s.mailboxes.get_mut(&recipient) {
                 for seq in &seqs {
-                    if let Some((_, v)) = m.remove(seq) {
+                    if let Some(v) = m.remove(*seq) {
                         freed += v.len();
                     }
                 }
@@ -793,27 +863,186 @@ mod tests {
             )
             .unwrap()
         };
+        let numbers = || -> Vec<u64> {
+            state.lock().unwrap().mailboxes[&[1u8; 32]].entries.keys().copied().collect()
+        };
         assert_eq!(send(1), Response::Error(ErrorCode::Full));
-        assert!(state.lock().unwrap().mailboxes[&[1u8; 32]].is_empty());
+        assert!(numbers().is_empty());
         state.lock().unwrap().next_seq = u64::MAX - 1;
-        assert_eq!(send(2), Response::Accepted { seq: u64::MAX - 1 });
+        assert_eq!(send(2), Response::Ok);
+        assert_eq!(numbers(), [u64::MAX - 1]);
         assert_eq!(send(3), Response::Error(ErrorCode::Full));
-        assert_eq!(
-            send(2),
-            Response::Accepted { seq: u64::MAX - 1 },
-            "duplicate"
-        );
+        assert_eq!(send(2), Response::Ok, "duplicate");
+        assert_eq!(numbers(), [u64::MAX - 1], "the duplicate took no number");
+        assert_eq!(state.lock().unwrap().next_seq, u64::MAX);
+    }
+
+    /// The answer to a SEND does not show whether its bytes were stored
+    /// already: a new envelope and the same bytes again get the same answer
+    /// bytes, the one byte OK, with and without a database. The duplicate
+    /// stores nothing and takes no number; another new envelope still does.
+    #[test]
+    fn a_new_and_a_duplicate_send_get_byte_identical_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        for disk in [None, Some(Disk::open(&dir.path().join("relay.db")).unwrap())] {
+            let with_disk = disk.is_some();
+            let state = Mutex::new(State {
+                next_seq: 1,
+                disk,
+                ..State::default()
+            });
+            let config = RelayConfig::default();
+            let send = |e: &[u8]| {
+                handle(
+                    Request::Send {
+                        recipient: [1; 32],
+                        envelope: e.to_vec(),
+                    },
+                    &state,
+                    &config,
+                )
+                .unwrap()
+                .encode()
+            };
+            let new = send(b"junk");
+            let duplicate = send(b"junk");
+            let another = send(b"other");
+            assert_eq!(duplicate, new, "disk: {with_disk}");
+            assert_eq!(another, new, "disk: {with_disk}");
+            assert_eq!(new, vec![0], "disk: {with_disk}");
+            let s = state.lock().unwrap();
+            let stored: Vec<(u64, &[u8])> =
+                s.mailboxes[&[1u8; 32]].entries.iter().map(|(k, e)| (*k, e.bytes.as_slice())).collect();
+            assert_eq!(stored, [(1, &b"junk"[..]), (2, &b"other"[..])], "disk: {with_disk}");
+            assert_eq!(s.next_seq, 3, "disk: {with_disk}");
+        }
+    }
+
+    /// Every stored envelope is in its mailbox's digest index under the
+    /// SHA-256 of its bytes, and nothing else is.
+    fn assert_index_matches(m: &Mailbox) {
+        let want: HashMap<[u8; 32], u64> =
+            m.entries.iter().map(|(k, e)| (digest(&e.bytes), *k)).collect();
+        assert_eq!(m.by_digest, want);
+        assert!(m.entries.values().all(|e| e.digest == digest(&e.bytes)));
+    }
+
+    /// A SEND finds stored bytes through the digest index, not by comparing
+    /// them with each stored envelope: bytes whose digest the index holds
+    /// count as stored even where no stored envelope has those bytes (a state
+    /// the relay never makes; here only to show which way it looks).
+    #[test]
+    fn a_duplicate_is_found_through_the_digest_index() {
+        let mut mailbox = Mailbox::default();
+        mailbox.insert(1, Instant::now(), b"stored".to_vec(), digest(b"stored"));
+        mailbox.by_digest.insert(digest(b"indexed only"), 1);
+        let state = Mutex::new(State {
+            next_seq: 2,
+            mailboxes: HashMap::from([([1u8; 32], mailbox)]),
+            ..State::default()
+        });
+        let config = RelayConfig::default();
+        let send = |e: &[u8]| {
+            handle(
+                Request::Send {
+                    recipient: [1; 32],
+                    envelope: e.to_vec(),
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(b"indexed only"), Response::Ok);
+        assert_eq!(state.lock().unwrap().next_seq, 2, "taken for the stored envelope 1");
+        assert_eq!(send(b"stored"), Response::Ok);
+        assert_eq!(state.lock().unwrap().next_seq, 2);
+        assert_eq!(send(b"new"), Response::Ok);
+        assert_eq!(state.lock().unwrap().next_seq, 3, "new bytes are stored");
+    }
+
+    /// The digest index follows every change of a mailbox: SEND, the same
+    /// bytes again, DELETE, expiry, and a restart that loads the database.
+    /// Bytes deleted and sent again are stored anew.
+    #[test]
+    fn the_digest_index_follows_every_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            db: Some(dir.path().join("relay.db")),
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let state = Mutex::new(State {
+            next_seq: 1,
+            disk: Some(Disk::open(config.db.as_ref().unwrap()).unwrap()),
+            ..State::default()
+        });
+        let run = |req: Request| handle(req, &state, &config).unwrap();
+        let send = |e: &[u8]| {
+            run(Request::Send {
+                recipient: [1; 32],
+                envelope: e.to_vec(),
+            })
+        };
+        let check = || assert_index_matches(&state.lock().unwrap().mailboxes[&[1u8; 32]]);
+        for e in [&b"a"[..], b"b", b"c", b"a"] {
+            assert_eq!(send(e), Response::Ok);
+            check();
+        }
+        assert_eq!(state.lock().unwrap().mailboxes[&[1u8; 32]].len(), 3);
+        run(Request::Delete {
+            recipient: [1; 32],
+            seqs: vec![2],
+        });
+        check();
+        assert_eq!(send(b"b"), Response::Ok);
+        check();
+        let numbers = || -> Vec<u64> {
+            state.lock().unwrap().mailboxes[&[1u8; 32]].entries.keys().copied().collect()
+        };
+        assert_eq!(numbers(), [1, 3, 4], "b stored anew");
+        // Envelope 1 ("a") expires; the next request on the mailbox drops it.
+        {
+            let mut s = state.lock().unwrap();
+            let e = s.mailboxes.get_mut(&[1u8; 32]).unwrap().entries.get_mut(&1).unwrap();
+            e.at = e.at.checked_sub(Duration::from_secs(10)).expect("an older instant");
+        }
+        run(Request::Fetch {
+            recipient: [1; 32],
+            max: 10,
+        });
+        check();
+        assert_eq!(numbers(), [3, 4]);
+        assert_eq!(send(b"a"), Response::Ok);
+        check();
+        assert_eq!(numbers(), [3, 4, 5], "an expired envelope's bytes are stored anew");
+        drop(state);
+
+        // A restart loads the index from the database.
+        let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        {
+            let s = relay.state.lock().unwrap();
+            let m = &s.mailboxes[&[1u8; 32]];
+            assert_index_matches(m);
+            assert_eq!(m.entries.keys().copied().collect::<Vec<_>>(), [3, 4, 5]);
+        }
+        relay.stop();
     }
 
     /// A change the database refuses is not answered and not made in
     /// memory either: no envelope, no sequence number used, no bundle, and a
-    /// stored envelope is not deleted.
+    /// stored envelope is not deleted. A SEND of stored bytes, which changes
+    /// nothing, is not answered either: it waits for a commit as a new one does.
     #[test]
     fn a_change_that_cannot_be_stored_is_neither_answered_nor_made() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("relay.db");
-        let mut mailbox = BTreeMap::new();
-        mailbox.insert(1u64, (Instant::now(), vec![9u8]));
+        Disk::open(&path)
+            .unwrap()
+            .store_envelope(1, &[1; 32], now_ms(), &[9], 2)
+            .unwrap();
+        let mut mailbox = Mailbox::default();
+        mailbox.insert(1, Instant::now(), vec![9u8], digest(&[9]));
         let state = Mutex::new(State {
             next_seq: 2,
             mailboxes: HashMap::from([([1u8; 32], mailbox)]),
@@ -830,6 +1059,17 @@ mod tests {
             &config,
         );
         assert!(send.is_err(), "{send:?}");
+        // The same bytes as the stored envelope: answered, like a new one,
+        // only after a commit, so not answered either.
+        let duplicate = handle(
+            Request::Send {
+                recipient: [1; 32],
+                envelope: vec![9],
+            },
+            &state,
+            &config,
+        );
+        assert!(duplicate.is_err(), "{duplicate:?}");
         let put = handle(
             Request::PutBundle {
                 owner: [1; 32],
@@ -908,9 +1148,14 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(send(1, 6, 1), Response::Accepted { seq: 1 });
+        let numbers = |to: u8| -> Vec<u64> {
+            state.lock().unwrap().mailboxes[&[to; 32]].entries.keys().copied().collect()
+        };
+        assert_eq!(send(1, 6, 1), Response::Ok);
+        assert_eq!(numbers(1), [1]);
         assert_eq!(send(2, 5, 2), Response::Error(ErrorCode::Full), "another mailbox, same cap");
-        assert_eq!(send(2, 4, 3), Response::Accepted { seq: 2 });
+        assert_eq!(send(2, 4, 3), Response::Ok);
+        assert_eq!(numbers(2), [2]);
         handle(
             Request::Delete {
                 recipient: [1; 32],
@@ -921,6 +1166,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.lock().unwrap().total_bytes, 4);
-        assert_eq!(send(3, 6, 4), Response::Accepted { seq: 3 });
+        assert_eq!(send(3, 6, 4), Response::Ok);
+        assert_eq!(numbers(3), [3]);
     }
 }

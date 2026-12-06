@@ -750,7 +750,7 @@ fn fake_relay(
                         f.fetch_add(1, Ordering::SeqCst);
                         Response::Items(page(after))
                     }
-                    Ok(Request::Send { .. }) => Response::Accepted { seq: 1 },
+                    Ok(Request::Send { .. }) => Response::Ok,
                     Ok(Request::GetBundle { .. }) => Response::NotFound,
                     _ => Response::Ok,
                 };

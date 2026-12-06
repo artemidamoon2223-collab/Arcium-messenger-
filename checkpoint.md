@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-06 UTC (after D-241), by the Builder chat "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h), successor of "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165, D-169)
+Updated: 2026-12-06 UTC (after D-242), by the Builder chat "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h), successor of "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165, D-169)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -18,17 +18,17 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-242.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-243.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `d95baaf17e887a703570c9e4b980d394842bd7d7` (merge of PR #291, tracker rows R-26 … R-39, 2026-12-06, D-241; #289 wording `61fdded`; #285 guard.py `1d82c03`; #288 tracker `777e884`; #287 arti 0.49 `fa153a1`; #286 RUSTSEC fix `08114ce`)
+- `main` = `7d182652eb5ba7bd6515160196096893c42cd970` (merge of PR #290, no false "Not saved", 2026-12-06, D-242; #291 tracker `d95baaf`; #289 wording `61fdded`; #285 guard.py `1d82c03`; #288 tracker `777e884`; #287 arti 0.49 `fa153a1`; #286 RUSTSEC fix `08114ce`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
 - Arcium: merged on the Owner's words, without Arcium 2: #280 (tracker note for #276, #277) `dd6c17a`, #281 (security-review skill: Tor paths and time bounds) `1f67f7f`, #282 (two skill references: Tor is used for an onion relay) `b786133` (D-210, D-211). Earlier (D-209): #276 (Settings route label and Tor state) `df33691`, #277 (core fixes R275-1, R275-2, relay race) `a7166fe`, #278 (tracker: Tor for onion relays at `2578962`) `705057a`, #279 (security checklist, AGENT_CONTROL) `cdbf9d3`. Earlier: #275 (Tor 4.1 core) `2578962` with Arcium 2 APPROVE (D-202 to D-205); #274 (NeedsUpdate) `ff31f93` (D-201). reliability-system: no open PR.
 - Claude Code Projects: not now («Р24 а», D-216); Arcium 2 stays out (D-214). Revisit with a computer, when cloud threads run hooks, or with parallel work (D-215).
-- Merged 2026-12-05 on the Owner's words: #286 `08114ce`, #287 `fa153a1`, #288 `777e884`, #285 `1d82c03` (D-231, D-233, D-236). #285 has four known gaps, documented («Р38 а», D-235). Р28 done 2026-12-06 (D-237): merge commits only; `main` protection binds admins (`enforcement_level: everyone`). Р34 research done (D-238). The Owner's «Да» (D-239) approved items 1–7: stage A (wording, padding, S1, S2b), 1.2 fixes D-2 and D-1, «Р39 а» PQ prep; item 1 (#289) and the 1.2 tracker (#291) merged (D-240, D-241); open: #290 (item 5, rung 3 by «Р40 а», CI running), #292 (item 2 padding, rung 4, Fable review running, then Arcium 2).
+- Merged 2026-12-05 on the Owner's words: #286 `08114ce`, #287 `fa153a1`, #288 `777e884`, #285 `1d82c03` (D-231, D-233, D-236). #285 has four known gaps, documented («Р38 а», D-235). Р28 done 2026-12-06 (D-237): merge commits only; `main` protection binds admins (`enforcement_level: everyone`). Р34 research done (D-238). The Owner's «Да» (D-239) approved items 1–7: stage A (wording, padding, S1, S2b), 1.2 fixes D-2 and D-1, «Р39 а» PQ prep; merged: item 1 (#289), the 1.2 tracker (#291), item 5 (#290) (D-240 to D-242); open: #292 (item 2 padding, rung 4; Fable review SHOULD-FIX, implementer fixing; then Arcium 2). Then items 6, 3, 4, 7; a tracker PR for R-27.
 - For the Owner: delete branches on github.com (the session's proxy refuses deletes, 403, D-219). 41 branches are fully in `main` and safe (list in D-219's message to the Owner, re-derive with `git merge-base --is-ancestor`); 223 others are not: check before deleting. #275 review chat archived (D-219).
 - `/skill-doctor` is done (D-171). The Owner: "QC оставляем, решим на проектировании". The Owner keeps all skills as they are (D-221).
 - Working scheme (D-172, accepted D-173, page https://claude.ai/artifact/JzLLzbnkCuVN13PYVi9nVD). Board https://claude.ai/artifact/WRCc8usLjLaR8urG9z8TAV, New York time (D-181): republish whenever this file changes. Duet on request only, no GitHub (D-176, D-177). Review chats have no add_repo tool (D-184).

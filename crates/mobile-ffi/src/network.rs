@@ -549,7 +549,7 @@ impl NetworkMessenger {
     /// taken by `send_text` even if this call then fails (for example with
     /// no session yet); repeating it is how to send. A text longer than
     /// `wire::MAX_CONTENT` bytes does not fit the largest envelope size and
-    /// is refused (`InvalidArgument`) before it reaches the outbox.
+    /// is refused (`InvalidArgument`) before the id is taken.
     pub fn send_text(
         &self,
         peer: Vec<u8>,
@@ -561,6 +561,11 @@ impl NetworkMessenger {
         self.require_contact(&peer)?;
         if client_message_id.is_empty() || client_message_id.len() > 63 {
             return Err(CoreError::InvalidClientMessageId);
+        }
+        if text.len() > wire::MAX_CONTENT {
+            return Err(CoreError::InvalidArgument {
+                msg: format!("a message holds at most {} bytes", wire::MAX_CONTENT),
+            });
         }
         self.claim_for_send_text(&peer, &client_message_id)?;
         self.send_committed_text(&peer, &client_message_id, text)

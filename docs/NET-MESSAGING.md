@@ -307,9 +307,14 @@ message decrypts only under the session (keys and AD) that produced it, and a
 refusal counts only if its tag checks for the sender's pinned identity key and
 ours.
 
-**Length padding** (`network/wire.rs`, `BUCKETS`). Every envelope the app
-sends is exactly 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768 bytes long:
-the smallest of these that holds it. The largest is half the relay's 64 KiB
+**Length padding** (`network/wire.rs`, `BUCKETS`). Every envelope the network
+layer sends is exactly 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768 bytes
+long: the smallest of these that holds it. Not padded: a message committed
+through the exported raw `ArciumCore::send_message` (`messaging_api.rs`),
+which carries the caller's bytes as they are and which `publish_pending` sends
+like any other; the Android app's screens do not call it (its Kotlin wrapper,
+`MessageRepository.sendToPeer`, is called only from instrumentation tests,
+and `sendMessage` from a debug crash-test provider). The largest is half the relay's 64 KiB
 limit, so the relay takes every size unchanged. A handshake or a refusal is
 followed by zeros up to 256 bytes; a receiver drops one of any other length or
 with a fill that is not zero, and uses the body of fixed length. A message is
@@ -332,11 +337,12 @@ previous chain's length and the position: turns, gaps and positions show);
 timing (a receipt goes out in the round its text arrived, OPEN right after
 its handshake); how many envelopes there are; and which of the eight sizes a
 long text has. Messages an older build committed are sent as they were
-stored, unpadded (section 4).
+stored, unpadded (section 4), and so are messages committed through the raw
+`send_message` (above).
 
 **What the relay and the network see:** the recipient's and sender's X25519
-identity keys, when each device connects, envelope sizes (one of the eight
-above) and timing, every
+identity keys, when each device connects, envelope sizes (for what the
+network layer sends, one of the eight above) and timing, every
 published bundle, the handshake bytes, and that a refusal was sent and its
 reason byte (inside the authenticated bytes, which the relay can read but not
 change). A refusal shows that its sender answered a handshake naming the
@@ -447,14 +453,29 @@ an unknown payload).
 | 8 GONE | count(2), then 1–256 message ids | the network layer |
 
 `PAYLOAD_V1` (types 1–4: the same contents with no `len` and no fill) is no
-longer sent. It is still read, so what an older build committed stays
-readable after the update: a text waiting in the inbox, and a message in the
-outbox, which is sent again as its stored, unpadded bytes. A build before
-`PAYLOAD_V2` discards types 5–8 as unknown payloads (`settle`: no receipt,
-removed from its inbox) and never shows one as text; the sender then keeps
-sending the message (section 5). Such a build also drops a padded handshake
-(not 84 bytes) and a padded refusal (not a well-formed envelope). Both devices
-of a conversation need a build with padding.
+longer sent. It is still read, only so that messages stored or in flight
+across the update are not lost: a text waiting in the inbox, and a message in
+the outbox, which is sent again as its stored, unpadded bytes. Only the
+session's peer can produce one (the type byte is inside the AEAD), and it
+shows the relay only that peer's own lengths. Follow-up, not done here:
+remove the `PAYLOAD_V1` read once both of the Owner's devices run a build with
+padding and their inboxes and outboxes hold no `PAYLOAD_V1` record.
+
+Mixed versions lose texts, so both devices must update before texting
+(SOURCE_VERIFIED from the source of the build before padding, `1d82c03`; not
+run against a real old build). A padded text (types 5–8) sent on an
+established session to a peer still on the old build is authenticated by its
+ratchet, then discarded as an unknown payload and acknowledged locally, with
+no receipt (`inbox.rs:472-478` there). Once that peer updates, each
+retransmission is a duplicate, which `receipt_again` does not answer because
+no receipt was ever committed for it (`inbox.rs:535-539` there). So that text
+is never shown or receipted, and it is sent again until its sender cancels it.
+The old build also drops a padded handshake (not 84 bytes) and a padded
+refusal (not a well-formed envelope).
+
+The receive check ties a plaintext's validity to the 37 clear bytes of the
+envelope and to the set of sizes: a later change of either (a different outer
+layer, other sizes) needs new type codes or a capability signal.
 
 OPEN is the initiator's first message. It lets the responder send before the
 initiator's first text (a responder has no sending chain until it receives).
@@ -785,7 +806,8 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   ordinary address.
 - Hiding sizes beyond the eight sizes of section 3, and hiding an envelope's
   kind, the clear ratchet header, timing or the number of envelopes (length
-  padding, section 3). A message an older build committed is sent unpadded.
+  padding, section 3). A message an older build committed, or one committed
+  through the raw `send_message`, is sent unpadded.
 - Authentication of relay clients on V1 (development only): anyone reaching
   such a relay can read (only ciphertext) or delete a mailbox, or replace a
   bundle (refused by the initiator's identity check). On V2 only the owner
@@ -1373,7 +1395,7 @@ entry per logical message, never written by the ratchet.
 | property | test | evidence class |
 |---|---|---|
 | first contact, identity binding, stranger drop | `tests::network` V1 tests | runtime, local relay over TCP |
-| length padding: a text of every length 0–32,648 bytes, a receipt and a GONE of every count, OPEN, a handshake and a refusal each make exactly one of the eight sizes, the smallest that holds it; a longer text refused; non-zero fill, a `len` past the end and a size off the eight refused, for a payload and for a handshake or refusal envelope; `PAYLOAD_V1` read, never sent; over a relay, every stored envelope (handshake, OPEN, texts at both edges of every size, receipts, a refusal) one of the eight sizes, a retransmission stored once, every text arriving byte for byte, a text too long for the largest size refused before the outbox | `network::wire` tests (`every_message_and_envelope_is_a_bucket_long`, `padded_bytes_are_decoded_strictly`, `payload_v1_is_still_read_and_never_sent`), `tests::padding` | unit; runtime, local relay over TCP |
+| length padding: a text of every length 0–32,648 bytes, a receipt and a GONE of every count, OPEN, a handshake and a refusal each make exactly one of the eight sizes, the smallest that holds it; a longer text refused; non-zero fill, a `len` past the end and a size off the eight refused, for a payload and for a handshake or refusal envelope; `PAYLOAD_V1` read, never sent; over a relay, every stored envelope (handshake, OPEN, texts at both edges of every size, receipts, a refusal) one of the eight sizes, a retransmission stored once, every text arriving byte for byte, a text too long for the largest size refused before the outbox and before its app id is taken; over a relay, a handshake under another contact's sender dropped, handshake and refusal envelopes with a non-zero fill or their old length dropped and deleted with no effect, messages with bad padding (real session keys) discarded without a receipt while the next text arrives, GONE messages stored at 256 to 16384 bytes | `network::wire` tests (`every_message_and_envelope_is_a_bucket_long`, `padded_bytes_are_decoded_strictly`, `payload_v1_is_still_read_and_never_sent`), `tests::padding` | unit; runtime, local relay over TCP |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |
 | which relay a build accepts: V2 strings everywhere, `host:port` in debug builds only | `RelayRulesTest` (Android JVM unit test) | unit |

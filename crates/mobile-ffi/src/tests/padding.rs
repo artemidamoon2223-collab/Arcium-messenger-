@@ -6,11 +6,16 @@
 use super::net_harness::*;
 use super::*;
 use crate::network::chat::MAX_TEXT_LEN;
-use crate::network::wire::{Envelope, BUCKETS, MAX_CONTENT};
+use crate::network::wire::{client_id, Envelope, Payload, BUCKETS, MAX_CONTENT};
 use relay::server::RelayHandle;
+use zeroize::Zeroizing;
 
 fn key(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
+}
+
+fn handle(with: &Device) -> u64 {
+    core_crypto::session_handle::local_session_handle(&key(with))
 }
 
 /// The kind byte and length of each envelope the relay holds for `to`.
@@ -140,5 +145,153 @@ fn a_refusal_is_stored_a_bucket_long() {
     let refusal = refusal.expect("one of the two was refused");
     assert_eq!(refusal.len(), 256);
     assert!(matches!(Envelope::decode(&refusal), Some(Envelope::Refusal { .. })));
+    relay.stop();
+}
+
+/// A handshake counts only under its own initiator key (`inbox.rs`, the one
+/// check that binds it to the pinned sender): Carol's genuine handshake
+/// delivered under Alice's sender is dropped and deleted, and no session or
+/// handshake is recorded for either.
+#[test]
+fn a_handshake_under_another_contacts_sender_is_dropped() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, carol) = (Device::new(&addr, 1), Device::new(&addr, 2), Device::new(&addr, 3));
+    for w in [&alice, &carol] {
+        w.knows(&bob);
+        bob.knows(w);
+    }
+    bob.net.publish_prekeys().unwrap();
+    carol.net.start_session(bob.pk.clone()).unwrap();
+    let carols = carol.core.initiator_handshake(handle(&bob)).unwrap().expect("Carol's handshake");
+    inject(&addr, &bob, Envelope::Handshake { sender: key(&alice), handshake: carols }.encode());
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.fetched, r.dropped, r.sessions_accepted), (1, 1, 0));
+    assert!(relay.stored(&key(&bob)).is_empty(), "deleted from the relay");
+    assert!(relay.stored(&key(&alice)).is_empty(), "no refusal");
+    for d in [&alice, &carol] {
+        assert!(!bob.core.has_session(handle(d)).unwrap());
+    }
+    relay.stop();
+}
+
+/// Through the relay: a handshake and a refusal envelope with a fill that is
+/// not zero, or at the length they had before padding, are dropped and
+/// deleted, and change nothing: no refusal is made, and the genuine
+/// handshake still forms the session afterwards.
+#[test]
+fn malformed_handshake_and_refusal_envelopes_are_dropped_and_deleted() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    let hs = alice.core.initiator_handshake(handle(&bob)).unwrap().unwrap();
+    let handshake = Envelope::Handshake { sender: key(&alice), handshake: hs.clone() }.encode();
+    let refusal = Envelope::Refusal {
+        sender: key(&alice),
+        refusal: vec![6; crate::HANDSHAKE_REFUSAL_V1_LEN],
+    }
+    .encode();
+    let (mut handshake_fill, mut refusal_fill) = (handshake.clone(), refusal.clone());
+    handshake_fill[255] = 1;
+    refusal_fill[200] = 1;
+    for e in [
+        handshake_fill,
+        [b"ARN1".as_slice(), &[1], &key(&alice), &hs].concat(),
+        refusal_fill,
+        refusal[..37 + crate::HANDSHAKE_REFUSAL_V1_LEN].to_vec(),
+    ] {
+        inject(&addr, &bob, e);
+    }
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.fetched, r.dropped, r.sessions_accepted), (4, 4, 0));
+    assert!(relay.stored(&key(&bob)).is_empty(), "all deleted");
+    assert!(relay.stored(&key(&alice)).is_empty(), "no refusal");
+    assert!(!bob.core.has_session(handle(&alice)).unwrap());
+
+    settle(&[&alice, &bob]);
+    assert!(bob.core.has_session(handle(&alice)).unwrap(), "the genuine handshake still works");
+    relay.stop();
+}
+
+/// Through the relay, with the real session keys: messages whose plaintext
+/// has a fill that is not zero, or is not a bucket long, are authenticated,
+/// then discarded as unknown payloads with no receipt (they stay pending at
+/// the sender), and an honest text after them still arrives.
+#[test]
+fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let to_bob = handle(&bob);
+    let good = Payload::Text(Zeroizing::new(b"fill".to_vec())).encode().unwrap().to_vec();
+    let mut nonzero = good.clone();
+    *nonzero.last_mut().unwrap() = 1;
+    let off_bucket = good[..good.len() - 1].to_vec();
+    let mut bad = Vec::new();
+    for (id, plaintext) in [(&b"bad-fill"[..], nonzero), (b"bad-size", off_bucket)] {
+        match alice.core.send_message(to_bob, id.to_vec(), plaintext).unwrap() {
+            SendResult::Sent { message } => bad.push(message.message_id),
+            other => panic!("{other:?}"),
+        }
+    }
+    alice.sync();
+    let r = bob.sync();
+    assert_eq!(r.accepted, 2, "{r:?}");
+    assert_eq!(r.errors, ["unknown payload type discarded"; 2]);
+
+    alice.send(&bob, "after", "honest");
+    for _ in 0..3 {
+        alice.sync();
+        let r = bob.sync();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+    assert_eq!(bob.texts(&alice), ["honest"]);
+    let pending: Vec<Vec<u8>> = alice
+        .core
+        .pending_outgoing(to_bob)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.message_id)
+        .collect();
+    assert_eq!(pending, bad, "no receipt for either");
+    relay.stop();
+}
+
+/// GONE messages of 1, 5, 13 and 256 ids are stored at 256, 512, 1024 and
+/// 16384 bytes.
+#[test]
+fn gone_messages_are_stored_a_bucket_long() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let to_alice = handle(&alice);
+    for (i, n) in [1usize, 5, 13, 256].into_iter().enumerate() {
+        let ids = vec![[i as u8 + 1; 32]; n];
+        let payload = Payload::Gone(ids.clone()).encode().unwrap();
+        bob.core.send_committed(to_alice, &client_id::gone(&ids, 0), &payload).unwrap();
+    }
+    bob.sync();
+    let mut sizes: Vec<usize> = relay.stored(&key(&alice)).into_iter().map(|(_, e)| e.len()).collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [256, 512, 1024, 16384]);
+    relay.stop();
+}
+
+/// A `send_text` too long for the largest bucket is refused before its app
+/// id is taken: the same id can then be used by the conversation.
+#[test]
+fn a_refused_over_long_send_text_takes_no_id() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let refused = alice.net.send_text(bob.pk.clone(), b"big".to_vec(), vec![b'x'; MAX_CONTENT + 1]);
+    assert!(matches!(refused, Err(CoreError::InvalidArgument { .. })), "{refused:?}");
+    alice.net.chat_send(bob.pk.clone(), b"big".to_vec(), "fits".into()).unwrap();
     relay.stop();
 }

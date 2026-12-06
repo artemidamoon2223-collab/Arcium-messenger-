@@ -36,7 +36,9 @@
 //! `PAYLOAD_V1` (types 1 to 4: the same contents, with no `len` and no fill)
 //! is no longer sent, but it is still read: what an older build committed
 //! stays readable after the update (a text in the inbox, and a message in the
-//! outbox, which is sent again as stored).
+//! outbox, which is sent again as stored). Only the session's peer can make
+//! one (the type is inside the AEAD). To be removed once no store holds a
+//! `PAYLOAD_V1` record (docs/NET-MESSAGING.md, section 4).
 //!
 //! GONE names messages from the peer that arrived after their key was gone
 //! and can never be decrypted (tracker R-21); the peer stops sending them.

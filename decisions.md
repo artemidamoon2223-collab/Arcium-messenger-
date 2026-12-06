@@ -1448,3 +1448,5 @@ D-243 (2026-12-06, Owner «Р41 а», then «Мерж292», session `013Fd9vynW9
 - «Мерж292» after that verdict = the Owner accepts F1 as "update both devices first" (recorded in #292's body; a version signal belongs to item 7). Head `a092d93`, 9 of 9 success, clean; marked ready; merged pinned to the head: `main` = `f0c1c604595a536ea3460dfdf9ed470e8c986293` (parents `7d18265`, `a092d93`; tree `675e0e0` equals the head's; 12 files, 751 insertions, 82 deletions).
 - Rule for the Owner (also in NET-MESSAGING §4): both devices must run the new build before they exchange texts.
 - Next: item 6 (D-1, R-26) and item 3 (S1) start now; then item 4 (S2b), item 7; tracker PR for R-27, R-31 (after their fixes).
+
+D-244 (2026-12-06, Owner «Да, оба телефона обновляем до переписки», session `013Fd9vynW9zatywT2BMTB1h`): the Owner confirms the reading of «Мерж292» in D-243: Arcium 2's F1 on #292 is accepted as the rule "both devices run the new build before they exchange texts". A version signal stays with item 7. Items 6 (branch `fix/r26-overlong-outbox`) and 3 (branch `proto/stage-a-s1-send-answer`) are with two Opus implementers.

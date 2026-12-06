@@ -326,7 +326,11 @@ accepts) is 32,768. Before padding a text took 118 bytes plus its length, a
 receipt 152, a handshake 121 and a refusal 166. The fill is always zeros, so a
 retransmission is the same bytes as before and the relay stores it once. A
 text longer than 32,648 bytes (possible only through `send_text`) does not fit
-the largest size and is refused before it reaches the outbox.
+the largest size and is refused before it reaches the outbox; so is a
+plaintext of the raw `send_message` longer than that (tracker R-26), which
+keeps each of its unpadded messages within the relay's limit. A message an
+older build committed whose envelope is longer than the relay stores is
+given up unsent (section 7).
 
 Padding hides from the relay and the network the exact length of a text, and
 whether an envelope of the smallest size is a short text, a receipt, OPEN, a
@@ -564,7 +568,9 @@ named at most once more per minute). `send_message` refuses all of these.
   in `resolve_session_conflict`, on a GONE message naming it (abandoned),
   or when the user deletes the contact
   (`delete_contact`), which marks it abandoned, or for a history entry the
-  user cancelled (`cancel_text`, section 10), which is abandoned too.
+  user cancelled (`cancel_text`, section 10), which is abandoned too, or
+  for a message whose envelope is longer than the relay stores (section 7),
+  abandoned unsent.
 - The history never reads a text missing from the outbox as delivered by
   itself. It reads the durable send record (`Messenger::prior_send`, keyed
   by the peer): acknowledged is `Delivered`, abandoned is `NotDelivered`,
@@ -593,7 +599,8 @@ named at most once more per minute). `send_message` refuses all of these.
 Outgoing text: `committed (outbox)` → `published (relay accepted; in memory,
 repeated after a restart)` → `delivered (receipt; outbox record deleted,
 send-id kept)` or `abandoned (abandon_outgoing: a conflict resolution, a
-GONE message from the peer, a deleted contact, or a cancel by the user)`.
+GONE message from the peer, a deleted contact, a cancel by the user, or an
+envelope longer than the relay stores)`.
 Repeating `send_text` with the same app id never encrypts again (S2-B2).
 
 Incoming envelope: fetched → `accepted (inbox committed, receipt committed)` →
@@ -781,6 +788,7 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 | round budget exhausted | processed envelopes are deleted, the report says so (not as a network error), the next round continues where the passes stopped |
 | relay unreachable, connection lost | `sync` reports it; nothing local changes; next sync repeats |
 | relay refuses to store an envelope for a recipient (its mailbox is full) | nothing more is sent to that recipient in this round; the round goes on for every other recipient and for this device's own mailbox. The report carries `relay refused N recipient(s): Full`, which is not a network error. Nothing is sent to that recipient until a wait has passed (as between retransmissions: `retransmit_after_ms`, doubling with each refusal in a row, at most 5 minutes; kept in memory), so its envelopes keep their order. The first envelope stored for it ends the wait. Texts stay pending; a refused receipt is not acknowledged and is sent later |
+| a pending message whose envelope is longer than the relay stores (`relay::protocol::MAX_ENVELOPE`, 64 KiB; possible only for a message an older build committed, through `send_text` or the raw `send_message`, before both were bounded; never a conversation text, since `chat_send` refuses one over 16 KiB; tracker R-26) | checked before it is sent: it is abandoned unsent, so a relay with this build's limit never refuses it (TOO_LARGE) and its frame never passes the 1 MiB limit (an error that would end the round before the mailbox is read). The messages after it to that contact go on in the same round. The report carries `gave up a pending message too large for the relay`, which is not a network error. Its send record reads abandoned: `send_text` with its id returns `Abandoned`, and so does the raw `send_message` with its id and a plaintext of at most 32,648 bytes (the original, longer plaintext is refused with `InvalidArgument` before the record is read). No history entry follows such a message, so the history's mapping of an abandoned text to `NotDelivered` is not reached by this path. Residual: a relay whose limit is smaller than this build's (but at least 32,768, the largest envelope this build sends) still answers TOO_LARGE for an older build's message whose envelope is 32,769 to 65,536 bytes long; that is handled as a FULL refusal, so the contact's queue waits behind it on every try, as before |
 | SEND answer lost | the envelope may be stored; it is sent again (the relay stores it once, or the recipient sees a duplicate) |
 | FETCH_AFTER answer lost (any page), connection lost between pages | the round stops; what the current pass processed is committed but not yet deleted, and comes back next round as a duplicate |
 | process death between pages | same as above: committed acceptances are duplicates next round, nothing is shown twice |
@@ -1396,6 +1404,7 @@ entry per logical message, never written by the ratchet.
 |---|---|---|
 | first contact, identity binding, stranger drop | `tests::network` V1 tests | runtime, local relay over TCP |
 | length padding: a text of every length 0–32,648 bytes, a receipt and a GONE of every count, OPEN, a handshake and a refusal each make exactly one of the eight sizes, the smallest that holds it; a longer text refused; non-zero fill, a `len` past the end and a size off the eight refused, for a payload and for a handshake or refusal envelope; `PAYLOAD_V1` read, never sent; over a relay, every stored envelope (handshake, OPEN, texts at both edges of every size, receipts, a refusal) one of the eight sizes, a retransmission stored once, every text arriving byte for byte, a text too long for the largest size refused before the outbox and before its app id is taken; over a relay, a handshake under another contact's sender dropped, handshake and refusal envelopes with a non-zero fill or their old length dropped and deleted with no effect, messages with bad padding (real session keys) discarded without a receipt while the next text arrives, GONE messages stored at 256 to 16384 bytes | `network::wire` tests (`every_message_and_envelope_is_a_bucket_long`, `padded_bytes_are_decoded_strictly`, `payload_v1_is_still_read_and_never_sent`), `tests::padding` | unit; runtime, local relay over TCP |
+| a message longer than the relay stores (R-26): the raw `send_message` refuses a plaintext over 32,648 bytes and commits nothing; a stored text the relay would refuse (70 KiB) is given up unsent, reads `Abandoned`, and the text after it reaches the peer in the same round; a stored 2 MiB message no longer ends the round, and a text from another contact is received in it; a stored text whose envelope is exactly 64 KiB is still sent and stored, one byte more is given up | `tests::overlong_outbox` | runtime, local relay over TCP |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |
 | which relay a build accepts: V2 strings everywhere, `host:port` in debug builds only | `RelayRulesTest` (Android JVM unit test) | unit |

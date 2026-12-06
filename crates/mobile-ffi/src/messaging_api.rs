@@ -394,8 +394,12 @@ impl ArciumCore {
     /// network layer calls it — `resolve_session_conflict`, after marking
     /// the texts not delivered in the history (a text committed after that
     /// marking is shown `NotDelivered` from its send record); a deleted
-    /// contact; a cancelled text; and a GONE message from the peer naming a
-    /// pending text, shown `NotDelivered` from its send record (R-21).
+    /// contact; a cancelled text; a GONE message from the peer naming a
+    /// pending text, shown `NotDelivered` from its send record (R-21); and a
+    /// message too long for the relay to store (R-26): only one an older
+    /// build committed through `send_text` or `send_message`, never a
+    /// history text (`chat_send` refuses one over 16 KiB), so it reads
+    /// `Abandoned` from its send record and no history entry follows it.
     pub(crate) fn abandon_outgoing(
         &self,
         session_id: u64,
@@ -446,10 +450,21 @@ impl ArciumCore {
     /// and the outbox record together before returning `Sent`. Any later
     /// call with the same `client_message_id` encrypts nothing and returns
     /// the stored message (`AlreadyPending`), `AlreadyAcknowledged` or
-    /// `Abandoned`; its
-    /// `plaintext` is ignored. So after `CommitOutcomeUnknown`, a crash or a
+    /// `Abandoned`; its `plaintext` is not used, but its length is still
+    /// checked first (below). So after `CommitOutcomeUnknown`, a crash or a
     /// restart, call again with the same id rather than guessing whether the
     /// earlier attempt took effect. To retransmit, send the stored `wire`.
+    ///
+    /// A `plaintext` longer than `wire::MAX_CONTENT` bytes (the bound of
+    /// `send_text`) is refused with `InvalidArgument`, before anything is
+    /// read or committed, so every message this commits fits what the relay
+    /// stores (`relay::protocol::MAX_ENVELOPE`). The check comes before the
+    /// stored record is read, so it holds for a repeated call too. Before
+    /// this bound (tracker R-26) a longer one could be committed; the
+    /// network layer gives such a message up unsent instead of retrying it
+    /// forever. To read where it stands, call again with its id and a
+    /// plaintext of at most `wire::MAX_CONTENT` bytes (it returns
+    /// `Abandoned` once given up); the original plaintext is refused.
     pub fn send_message(
         &self,
         session_id: u64,
@@ -459,6 +474,14 @@ impl ArciumCore {
         let plaintext = Zeroizing::new(plaintext);
         if crate::network::wire::client_id::is_reserved(&client_message_id) {
             return Err(CoreError::InvalidClientMessageId);
+        }
+        if plaintext.len() > crate::network::wire::MAX_CONTENT {
+            return Err(CoreError::InvalidArgument {
+                msg: format!(
+                    "a message holds at most {} bytes",
+                    crate::network::wire::MAX_CONTENT
+                ),
+            });
         }
         self.send_committed(session_id, &client_message_id, &plaintext)
     }

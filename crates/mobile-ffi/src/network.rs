@@ -387,6 +387,11 @@ impl Budget {
 /// relay was reached, and the next round continues.
 pub(crate) const BUDGET_EXHAUSTED: &str = "round budget exhausted: the rest follows in the next round";
 
+/// The report line for each pending message given up unsent because its
+/// envelope is longer than a relay stores (tracker R-26). Not a network
+/// error. It names no recipient.
+pub(crate) const TOO_LARGE_GIVEN_UP: &str = "gave up a pending message too large for the relay";
+
 /// The recipients the relay refused to store an envelope for in one round,
 /// and with which codes.
 #[derive(Debug, Default)]

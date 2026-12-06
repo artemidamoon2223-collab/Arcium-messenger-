@@ -192,8 +192,11 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 /// Where a relay's numbers start when nothing it holds says otherwise: a
 /// point drawn uniformly from these microseconds, `[2^52, 2^53)`.
 ///
-/// - Random, so a number shows neither the wall clock nor how long the relay
-///   has run: 52 bits wide (about 143 years), far more than any uptime.
+/// - Random, so a number by itself shows neither the wall clock nor how long
+///   the relay has run: 52 bits wide (about 143 years), far more than any
+///   uptime. A reader who knows the time of one SEND in a run on its own
+///   clock can still convert that run's numbers to time on that clock; the
+///   host's wall clock does not show (`docs/NET-MESSAGING.md`, section 3).
 /// - Above every wall-clock time in microseconds until the year 2112 (2^52
 ///   µs after 1970), so a number cannot be mistaken for the present time
 ///   (it reads as a date between 2112 and 2255), and above every number an
@@ -1251,7 +1254,7 @@ mod tests {
         let restart = || serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
         let relay = restart();
         let first = send_to_one(&relay, b"one");
-        assert!(first >= ORIGINS.start && first < ORIGINS.end + 60_000_000, "{first}");
+        assert!((ORIGINS.start..ORIGINS.end + 60_000_000).contains(&first), "{first}");
         let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
         c.delete([1; 32], vec![first]).unwrap();
         relay.stop();

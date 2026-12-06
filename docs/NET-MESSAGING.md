@@ -205,8 +205,18 @@ there, and so when the owner's rounds ran. What still shows:
   which is the relay's time in microseconds, counted from a random origin,
   when it stored the envelope (below). So the mailbox's reader learns when,
   relative to that origin, the relay stored each envelope in it: the time
-  between any two of them, to the microsecond, but not the date or the
-  wall clock. The numbers no longer come from one
+  between any two of them, to the microsecond. A number alone shows
+  neither the date nor the wall clock, but one known point does: a reader
+  who also knows, on its own clock, the time of one SEND in the same run of
+  the relay (for example, one it made to its own mailbox and fetched) can
+  convert every number of that run into time on its own clock, to within
+  the drift of the host's clock; the host's wall clock, and so its offset,
+  still does not show. On V2 that reader is the mailbox's owner, who
+  receives those envelopes anyway, or the relay's operator, who sees every
+  time anyway. On V1, in development, anyone can read any mailbox, so
+  anyone learns when each envelope still stored in it was stored, also
+  after the fact; with the relay-wide counter V1 showed their order and
+  count, not their times. The numbers no longer come from one
   relay-wide counter, which let a client that sends to its own mailbox and
   fetches count how many envelopes the relay stored for anyone in between
   (on a relay with two users, the other one's sends). Their gaps are now
@@ -232,9 +242,9 @@ there, and so when the owner's rounds ran. What still shows:
     envelopes as fast as they could, a probe not kept in the tests):
     without `--db`, 28 of 47,999 neighbouring numbers were consecutive,
     median gap 19 µs; with `--db`, none of 4,799, median gap 176 µs.
-  - The rate of the relay host's clock. The random origin hides the wall
-    clock and how long the relay has run, but gaps between numbers are the
-    host's monotonic time. A client that stores envelopes to itself over a
+  - The rate of the relay host's clock. The random origin hides the host's
+    wall clock and how long the relay has run, but gaps between numbers are
+    the host's monotonic time. A client that stores envelopes to itself over a
     long time and compares the gaps with its own clock can estimate how
     fast the host's clock runs against its own (the drift of its
     oscillator, typically some parts per million): a weaker fingerprint
@@ -273,14 +283,16 @@ The origin (`server.rs`, `origin`, `ORIGINS`):
   numbered (with a counter from 1, or with the wall clock) start at a point
   drawn uniformly from 2^52 to 2^53 microseconds by the operating system's
   random number generator. The range is 52 bits wide (about 143 years), far
-  more than any uptime, so a number shows neither the wall clock nor how
-  long the relay has run (except a bound too weak to matter: a number above
-  2^53 shows that the relay has run, in all, for at least the difference,
-  more than 143 years at 2^54). Every point is above every wall-clock time in
-  microseconds until 2112 and above every number those earlier builds gave.
-  From at most 2^53, a relay reaches `i64::MAX`, the largest number SQLite
-  and a Kotlin `Long` hold as signed values, only after about 292,000 years
-  of running.
+  more than any uptime, so a number by itself shows neither the wall clock
+  nor how long the relay has run (except a bound too weak to matter: a
+  number above 2^53 shows that the relay has run, in all, for at least the
+  difference, more than 143 years at 2^54). One SEND whose time a reader
+  knows on its own clock still converts every number of its run into time
+  on that clock (the FETCH item above). Every point is above every
+  wall-clock time in microseconds until 2112 and above every number those
+  earlier builds gave. From at most 2^53, a relay reaches `i64::MAX`, the
+  largest number SQLite and a Kotlin `Long` hold as signed values, only
+  after about 292,000 years of running.
 - A database whose next number lies in that range or above it: the relay
   goes on from that number (stored with every envelope and loaded at
   start), plus the time since the restart, with no new draw.
@@ -951,7 +963,8 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   padding, section 3). A message an older build committed, or one committed
   through the raw `send_message`, is sent unpadded.
 - Authentication of relay clients on V1 (development only): anyone reaching
-  such a relay can read (only ciphertext) or delete a mailbox, or replace a
+  such a relay can read (only ciphertext, with sequence numbers that show
+  when each envelope was stored: section 3) or delete a mailbox, or replace a
   bundle (refused by the initiator's identity check). On V2 only the owner
   and the relay's operator can. On both, denial of service is possible.
 - Refusal feedback beyond the refusal of section 6: a relay can withhold a

@@ -127,7 +127,9 @@ fun ChatScreen(
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             LinkBanner(state.link, onOpenSettings)
-            state.conversation?.let { SessionBanner(it, viewModel::resolveConflict) }
+            state.conversation?.let {
+                SessionBanner(it, hasQueued(state.entries), viewModel::resolveConflict)
+            }
             state.error?.let {
                 Text(
                     it,
@@ -283,7 +285,7 @@ private fun ResetSessionDialog(name: String, onConfirm: () -> Unit, onDismiss: (
 
 /** The session and anything that stops texts from going out, in words. */
 @Composable
-private fun SessionBanner(c: Conversation, onResolve: () -> Unit) {
+private fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Unit) {
     val warnings = buildList {
         if (c.identityMismatch) {
             add(
@@ -315,7 +317,7 @@ private fun SessionBanner(c: Conversation, onResolve: () -> Unit) {
             ChatSessionState.AwaitingPeerSession -> add("Waiting for ${c.name}'s secure session.")
             ChatSessionState.None, ChatSessionState.Established -> {}
         }
-        if (c.note.isNotEmpty()) add("Messages are queued: ${c.note}.")
+        if (c.note.isNotEmpty()) add(noteText(c.note, queued))
     }
     if (warnings.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("sessionBanner")) {
@@ -345,6 +347,22 @@ fun statusLabel(state: ChatEntryState): String = when (state) {
     ChatEntryState.RECEIVED -> "Received"
     ChatEntryState.CANCELLED -> "Cancelled"
 }
+
+/**
+ * Whether [entries], the part of the conversation the screen holds, include
+ * an own text still waiting to go out. A queued text older than that window
+ * is not seen; queued texts are normally the newest.
+ */
+internal fun hasQueued(entries: List<ChatEntry>): Boolean =
+    entries.any { it.outgoing && it.state == ChatEntryState.QUEUED }
+
+/**
+ * The banner line for the contact's [note], a lowercase clause from the core.
+ * "Messages are queued:" heads it only when a text is in fact [queued]: some
+ * notes (a contact on a newer version of the app) come without any.
+ */
+internal fun noteText(note: String, queued: Boolean): String =
+    if (queued) "Messages are queued: $note." else note.replaceFirstChar { it.uppercase() } + "."
 
 /** Whether the user may give up on [entry]: an own text not yet final. */
 internal fun cancellable(entry: ChatEntry): Boolean =

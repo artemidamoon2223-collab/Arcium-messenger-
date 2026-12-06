@@ -123,7 +123,9 @@ impl NetworkMessenger {
     /// Sends what is due to every session's peer. A peer the relay refuses
     /// gets nothing more in this round and nothing until its wait is over
     /// ([`Self::held`]), so its envelopes stay in their order; the other
-    /// peers are not affected.
+    /// peers are not affected. A message whose envelope is longer than
+    /// `relay::protocol::MAX_ENVELOPE` is abandoned unsent, and the messages
+    /// after it go on.
     pub(super) fn publish_pending(
         &self,
         conn: &mut Connection,
@@ -176,8 +178,20 @@ impl NetworkMessenger {
                 let env = Envelope::Message {
                     sender: our,
                     wire: m.wire,
-                };
-                if !self.send_to(conn, *peer, env.encode(), relay_refusals)? {
+                }
+                .encode();
+                // Longer than a relay stores (tracker R-26): committed by a
+                // build that bounded no message, it would be refused
+                // (TOO_LARGE; past the frame limit, an error that ends the
+                // round) on every try and hold up every message behind it.
+                // Given up instead, never sent: a text then reads
+                // `NotDelivered` (`Abandoned` to `send_text`).
+                if env.len() > relay::protocol::MAX_ENVELOPE {
+                    self.core.abandon_outgoing(*handle, m.message_id)?;
+                    report.errors.push(TOO_LARGE_GIVEN_UP.into());
+                    continue;
+                }
+                if !self.send_to(conn, *peer, env, relay_refusals)? {
                     break;
                 }
                 self.mark_sent(id);

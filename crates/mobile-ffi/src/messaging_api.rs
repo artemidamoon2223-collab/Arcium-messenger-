@@ -394,8 +394,9 @@ impl ArciumCore {
     /// network layer calls it — `resolve_session_conflict`, after marking
     /// the texts not delivered in the history (a text committed after that
     /// marking is shown `NotDelivered` from its send record); a deleted
-    /// contact; a cancelled text; and a GONE message from the peer naming a
-    /// pending text, shown `NotDelivered` from its send record (R-21).
+    /// contact; a cancelled text; a GONE message from the peer naming a
+    /// pending text, shown `NotDelivered` from its send record (R-21); and a
+    /// message too long for the relay to store (R-26), shown the same way.
     pub(crate) fn abandon_outgoing(
         &self,
         session_id: u64,
@@ -450,6 +451,13 @@ impl ArciumCore {
     /// `plaintext` is ignored. So after `CommitOutcomeUnknown`, a crash or a
     /// restart, call again with the same id rather than guessing whether the
     /// earlier attempt took effect. To retransmit, send the stored `wire`.
+    ///
+    /// A `plaintext` longer than `wire::MAX_CONTENT` bytes (the bound of
+    /// `send_text`) is refused with `InvalidArgument`, before anything is
+    /// read or committed, so every message this commits fits what the relay
+    /// stores (`relay::protocol::MAX_ENVELOPE`). Before this bound (tracker
+    /// R-26) a longer one could be committed; the network layer gives such a
+    /// message up unsent instead of retrying it forever.
     pub fn send_message(
         &self,
         session_id: u64,
@@ -459,6 +467,14 @@ impl ArciumCore {
         let plaintext = Zeroizing::new(plaintext);
         if crate::network::wire::client_id::is_reserved(&client_message_id) {
             return Err(CoreError::InvalidClientMessageId);
+        }
+        if plaintext.len() > crate::network::wire::MAX_CONTENT {
+            return Err(CoreError::InvalidArgument {
+                msg: format!(
+                    "a message holds at most {} bytes",
+                    crate::network::wire::MAX_CONTENT
+                ),
+            });
         }
         self.send_committed(session_id, &client_message_id, &plaintext)
     }

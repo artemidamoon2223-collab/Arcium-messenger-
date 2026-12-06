@@ -536,7 +536,7 @@ impl NetworkMessenger {
         // an abandoned one (after a refusal) needs an OPEN of its own, and
         // the abandoned one's send record would answer for a shared id.
         self.core
-            .send_committed(handle, &client_id::open(&handshake), &Payload::Open.encode())?;
+            .send_committed(handle, &client_id::open(&handshake), &Payload::Open.encode()?)?;
         Ok(())
     }
 
@@ -547,7 +547,9 @@ impl NetworkMessenger {
     /// here is then refused by `chat_send`: both commit under the same client
     /// id, and the history must only follow its own messages. The id stays
     /// taken by `send_text` even if this call then fails (for example with
-    /// no session yet); repeating it is how to send.
+    /// no session yet); repeating it is how to send. A text longer than
+    /// `wire::MAX_CONTENT` bytes does not fit the largest envelope size and
+    /// is refused (`InvalidArgument`) before it reaches the outbox.
     pub fn send_text(
         &self,
         peer: Vec<u8>,
@@ -694,7 +696,7 @@ impl NetworkMessenger {
         text: Zeroizing<Vec<u8>>,
     ) -> Result<SentText, CoreError> {
         self.require_contact(peer)?;
-        let payload = Payload::Text(text).encode();
+        let payload = Payload::Text(text).encode()?;
         let sent = self.core.send_committed(
             handle_of(peer),
             &client_id::text(client_message_id),

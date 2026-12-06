@@ -136,7 +136,7 @@ fn forge_restart(addr: &str, victim: &Device, spk: &StaticSecret, posing_as: &De
             )
             .unwrap();
     }
-    let body = Payload::Text([text.as_bytes(), CANARY].concat().into()).encode().to_vec();
+    let body = Payload::Text([text.as_bytes(), CANARY].concat().into()).encode().unwrap().to_vec();
     let wire = match scratch.send_message(1, b"forged".to_vec(), body).unwrap() {
         SendResult::Sent { message } => message.wire,
         other => panic!("{other:?}"),

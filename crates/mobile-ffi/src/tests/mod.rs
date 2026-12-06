@@ -1504,6 +1504,7 @@ mod legacy_upgrade;
 mod mailbox_scan;
 mod debug_redaction;
 mod outgoing;
+mod padding;
 mod identity;
 mod unresolved;
 mod false_conflict;

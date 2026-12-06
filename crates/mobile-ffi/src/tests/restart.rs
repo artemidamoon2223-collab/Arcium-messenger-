@@ -280,7 +280,7 @@ fn a_replayed_handshake_older_than_the_session_never_replaces_it() {
         .establish_session_initiator(h, alice.core.export_prekey_bundle().unwrap())
         .unwrap();
     let old_first = match second
-        .send_message(h, b"old".to_vec(), Payload::Text(b"replayed".to_vec().into()).encode().to_vec())
+        .send_message(h, b"old".to_vec(), Payload::Text(b"replayed".to_vec().into()).encode().unwrap().to_vec())
         .unwrap()
     {
         crate::SendResult::Sent { message } => message.wire,

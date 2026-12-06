@@ -22,10 +22,9 @@ impl NetworkMessenger {
         match env {
             Envelope::Handshake { handshake, .. } => {
                 // The handshake must be the sender's own: its initiator key is
-                // what the session is keyed from.
-                if handshake.len() != crate::INITIATOR_HANDSHAKE_V1_LEN
-                    || handshake[4..36] != sender
-                {
+                // what the session is keyed from. (`Envelope::decode` took
+                // exactly its fixed length out of the filled envelope.)
+                if handshake.get(4..36) != Some(&sender[..]) {
                     report.dropped += 1;
                     return Ok(Fate::Delete);
                 }
@@ -503,7 +502,7 @@ impl NetworkMessenger {
     }
 
     fn name_gone(&self, handle: u64, ids: &[[u8; 32]]) -> Result<(), CoreError> {
-        let payload = Payload::Gone(ids.to_vec()).encode();
+        let payload = Payload::Gone(ids.to_vec()).encode()?;
         if let SendResult::AlreadyAcknowledged { .. } =
             self.core.send_committed(handle, &client_id::gone(ids, 0), &payload)?
         {
@@ -517,7 +516,7 @@ impl NetworkMessenger {
         self.core.send_committed(
             handle,
             &client_id::receipt(id, round),
-            &Payload::Receipt(vec![*id]).encode(),
+            &Payload::Receipt(vec![*id]).encode()?,
         )
     }
 

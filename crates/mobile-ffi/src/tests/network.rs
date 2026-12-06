@@ -331,7 +331,7 @@ fn forged_and_cross_session_receipts_confirm_nothing() {
 
     // 1. A receipt-shaped envelope claiming to be Bob's, not encrypted by him.
     let mut wire = vec![0u8; 40];
-    wire.extend_from_slice(&Payload::Receipt(vec![id.clone().try_into().unwrap()]).encode());
+    wire.extend_from_slice(&Payload::Receipt(vec![id.clone().try_into().unwrap()]).encode().unwrap());
     let forged = Envelope::Message {
         sender: bob.pk.clone().try_into().unwrap(),
         wire,
@@ -344,7 +344,7 @@ fn forged_and_cross_session_receipts_confirm_nothing() {
         .send_committed(
             carol_handle,
             b"rX",
-            &Payload::Receipt(vec![id.clone().try_into().unwrap()]).encode(),
+            &Payload::Receipt(vec![id.clone().try_into().unwrap()]).encode().unwrap(),
         )
         .unwrap();
     let SendResult::Sent { message } = receipt else {

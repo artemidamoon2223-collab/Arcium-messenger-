@@ -250,7 +250,7 @@ fn a_gone_message_ignores_ids_it_does_not_hold_pending() {
         <[u8; 32]>::try_from(other.as_slice()).unwrap(),
     ];
     bob.core
-        .send_committed(to_alice, &client_id::gone(&named, 0), &Payload::Gone(named.clone()).encode())
+        .send_committed(to_alice, &client_id::gone(&named, 0), &Payload::Gone(named.clone()).encode().unwrap())
         .unwrap();
     let r = bob.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -428,7 +428,7 @@ fn a_late_message_of_a_forgotten_chain_is_named_back() {
     // text 0 is not sent again before its chain is forgotten. Each turn
     // message is a receipt for an id nobody holds, which a round settles
     // without effect.
-    let turn = Payload::Receipt(vec![[0x55; 32]]).encode().to_vec();
+    let turn = Payload::Receipt(vec![[0x55; 32]]).encode().unwrap().to_vec();
     for _ in 0..33 {
         let b = bob.core.encrypt_message(to_alice, turn.clone()).unwrap();
         alice.core.decrypt_message(to_bob, b).unwrap();

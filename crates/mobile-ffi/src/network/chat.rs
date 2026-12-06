@@ -34,8 +34,10 @@ use crate::{CoreError, PlaintextText};
 
 /// Longest contact name accepted, in bytes.
 pub const MAX_NAME_LEN: usize = 128;
-/// Longest text accepted, in bytes. Envelopes are limited to 64 KiB.
+/// Longest text accepted, in bytes. Its message fits the largest envelope
+/// size (`wire::BUCKETS`).
 pub const MAX_TEXT_LEN: usize = 16 * 1024;
+const _: () = assert!(MAX_TEXT_LEN <= super::wire::MAX_CONTENT);
 /// Most entries one `chat_entries_page` returns.
 pub const MAX_PAGE: u32 = 200;
 

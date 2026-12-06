@@ -348,7 +348,7 @@ fn a_text_sent_before_the_claim_record_existed_still_blocks_its_app_id() {
     let handle = core_crypto::session_handle::local_session_handle(bob.pk.as_slice().try_into().unwrap());
     // What `send_text` committed in a build without the claim: the message
     // alone.
-    let payload = Payload::Text(Zeroizing::new(b"old raw".to_vec())).encode();
+    let payload = Payload::Text(Zeroizing::new(b"old raw".to_vec())).encode().unwrap();
     alice.core.send_committed(handle, &client_id::text(b"old"), &payload).unwrap();
     assert!(invalid(alice.net.chat_send(bob.pk.clone(), b"old".to_vec(), "chat old".into())));
     rounds(&[&alice, &bob, &alice], 2);

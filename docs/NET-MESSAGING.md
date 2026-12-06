@@ -201,32 +201,31 @@ there, and so when the owner's rounds ran. What still shows:
   deleted is inferred, not measured. Shortening it belongs to R-28.
 - GET_BUNDLE needs no AUTH, so anyone learns whether a key has a bundle on
   this relay, and when it changes.
-- FETCH and FETCH_AFTER results carry each envelope's sequence number,
-  which is the relay's time in microseconds, counted from a random origin,
-  when it stored the envelope (below). So the mailbox's reader learns when,
-  relative to that origin, the relay stored each envelope in it: the time
-  between any two of them stored in one run of the relay (without the host
-  sleeping in between), to the microsecond. A number alone shows neither the date nor the wall clock,
-  but one known point does: a reader who also knows, on its own clock, the
-  time of one SEND in the same run (for example, one it made to its own
-  mailbox and fetched) can convert every number of that run into time on
-  its own clock, to within that SEND's round trip plus the drift between
-  the two clocks since, unless the host slept in between (its monotonic
-  clock stops while it sleeps, so later numbers fall short by that time).
-  The host's wall clock, and so its offset, still does not show. On V2
-  that reader is the mailbox's owner, who now learns when each envelope
-  sent to it was stored, also while it was offline (envelopes carry no
-  send time; the app records when it received each), where the counter
-  showed their order and count, not their times; or the relay's operator,
-  who sees every time anyway. On V1, in development, anyone can read any mailbox, so anyone
-  learns the same of every envelope still stored in it, also after the
-  fact; with the relay-wide counter a V1 reader saw their order and count,
-  not their times (except by probing at the time, between its own
-  probes). The numbers no longer come from one
-  relay-wide counter, which let a client that sends to its own mailbox and
-  fetches count how many envelopes the relay stored for anyone in between
-  (on a relay with two users, the other one's sends). Their gaps are now
-  time, so that exact count, read passively from two numbers, is gone.
+- FETCH and FETCH_AFTER results carry each envelope's sequence number, which
+  is the relay's time in microseconds, counted from a random origin, when it
+  stored the envelope (below). So the mailbox's reader learns when, relative
+  to that origin, the relay stored each envelope in it: the time between any
+  two of them stored in one run of the relay (without the host sleeping in
+  between), to the microsecond. A number alone shows neither the date nor the
+  wall clock, but one known point does: a reader who also knows, on its own
+  clock, the time of one SEND in the same run (for example, one it made to its
+  own mailbox and fetched) can convert every number of that run into time on
+  its own clock, to within that SEND's round trip plus the drift between the
+  two clocks since, unless the host slept in between (its monotonic clock
+  stops while it sleeps, so later numbers fall short by that time). The host's
+  wall clock, and so its offset, still does not show. On V2 that reader is the
+  mailbox's owner, who now learns when each envelope sent to it was stored,
+  also while it was offline (envelopes carry no send time; the app records
+  when it received each), where the counter showed their order and count, not
+  their times; or the relay's operator, who sees every time anyway. On V1, in
+  development, anyone can read any mailbox, so anyone learns the same of every
+  envelope still stored in it, also after the fact; with the relay-wide
+  counter a V1 reader saw their order and count, not their times (except by
+  probing at the time, between its own probes). The numbers no longer come
+  from one relay-wide counter, which let a client that sends to its own
+  mailbox and fetches count how many envelopes the relay stored for anyone in
+  between (on a relay with two users, the other one's sends). Their gaps are
+  now time, so that exact count, read passively from two numbers, is gone.
   What still shows:
   - Other stores, to an active prober. The time is read under the
     relay's one lock (`server.rs`, `State::number`, called from `handle`),

@@ -56,6 +56,29 @@ internal fun ChatState.afterReload(conversation: Conversation, entries: List<Cha
         error = error?.takeUnless { it.startsWith(READ_ERROR_PREFIX) },
     )
 
+/**
+ * Whether [e], from `chat_send`, leaves open that the text was recorded.
+ * Rust returns the entry, not an error, once the text is recorded, also when
+ * committing it to the outbox fails: the entry then shows Queued and is sent
+ * later. Of its errors only `RepeatableOutcomeUnknown` means the text may
+ * have been recorded; any other means that call did not record it.
+ */
+internal fun mayHaveRecorded(e: CoreException): Boolean = e is CoreException.RepeatableOutcomeUnknown
+
+/**
+ * The error shown when `chat_send` fails. When [maybeSaved] (a call for
+ * this text may have recorded it), the screen claims neither outcome: the
+ * history, reloaded after the error, shows whether the text is there, and a
+ * text there will be sent.
+ */
+internal fun sendErrorText(e: CoreException, maybeSaved: Boolean): String =
+    if (maybeSaved) {
+        "The message may already be saved: if it shows in the conversation, it will be sent. " +
+            "If it does not, send it again."
+    } else {
+        "Not saved: ${e.message}. Send again to retry."
+    }
+
 /** Entries one "load earlier" step adds to what the screen shows. */
 internal const val PAGE = 50
 
@@ -108,6 +131,9 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     /** The text being sent and the id it was first sent under. */
     private var unconfirmed: Pair<String, ByteArray>? = null
 
+    /** A call for [unconfirmed] may have recorded it ([mayHaveRecorded]). */
+    private var maybeSaved = false
+
     /** How many of the newest entries the screen shows; grows by [PAGE]. */
     @Volatile
     private var window = PAGE
@@ -156,7 +182,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     fun send() {
         val text = _state.value.input.trim()
         if (text.isEmpty() || _state.value.sending) return
-        val id = unconfirmed?.takeIf { it.first == text }?.second ?: newAppId()
+        val id = unconfirmed?.takeIf { it.first == text }?.second ?: newAppId().also { maybeSaved = false }
         unconfirmed = text to id
         record(text, id, clearInput = true)
     }
@@ -178,9 +204,13 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
                 }
                 _state.value = _state.value.copy(sending = false)
             } catch (e: CoreException) {
+                // Once a call may have recorded the text, a later failure for
+                // the same id does not undo that: it can fail before Rust
+                // reads the record.
+                if (clearInput && mayHaveRecorded(e)) maybeSaved = true
                 _state.value = _state.value.copy(
                     sending = false,
-                    error = "Not saved: ${e.message}. Send again to retry.",
+                    error = sendErrorText(e, mayHaveRecorded(e) || (clearInput && maybeSaved)),
                 )
             }
             service.changed()

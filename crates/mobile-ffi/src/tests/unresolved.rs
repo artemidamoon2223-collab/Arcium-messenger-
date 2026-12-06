@@ -11,8 +11,12 @@
 //! commit therefore takes about five seconds.
 
 use super::net_harness::*;
+use crate::network::chat::test_hooks;
 use crate::network::chat::ChatEntryState as S;
+use crate::CoreError;
 use rusqlite::Connection;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn meet(a: &Device, b: &Device) {
     a.net
@@ -48,7 +52,12 @@ fn handle(of: &Device) -> u64 {
 /// Every `COMMIT` on `d`'s store fails while the returned connection holds
 /// its read transaction; reads still work. `release` ends it.
 fn block_commits(d: &Device) -> Connection {
-    let reader = Connection::open(&d.path).unwrap();
+    block_commits_at(&d.path)
+}
+
+/// [`block_commits`] for the store at `path`.
+fn block_commits_at(path: &str) -> Connection {
+    let reader = Connection::open(path).unwrap();
     reader.execute_batch("BEGIN DEFERRED").unwrap();
     let _: i64 = reader
         .query_row("SELECT count(*) FROM kv", [], |r| r.get(0))
@@ -180,5 +189,104 @@ fn an_unknown_outcome_while_starting_a_session_does_not_keep_the_text_queued() {
     rounds(&[&alice, &bob], 3);
     assert_eq!(chat(&alice, &bob), vec![(true, S::Delivered, "a0".into())]);
     assert_eq!(chat(&bob, &alice), vec![(false, S::Received, "a0".into())]);
+    relay.stop();
+}
+
+/// The generation `d`'s session with `with` is left unresolved at, if any.
+fn unresolved(d: &Device, with: &Device) -> Option<u64> {
+    let (_store, messenger) = d.core.lock().unwrap();
+    messenger.unresolved_generation(handle(with))
+}
+
+/// The text is recorded, then its commit to the outbox, in the refresh
+/// `chat_send` runs next, has an unknown outcome. `chat_send` returned that
+/// error, and the Android screen showed "Not saved... Send again"; a text
+/// edited and sent again went out under a new id, and the contact received
+/// both. The recorded text goes out at the next round whatever that commit
+/// did, so `chat_send` returns its entry, `Queued`, and the contact receives
+/// it once without a second call.
+#[test]
+fn a_text_recorded_before_an_unknown_outbox_commit_is_returned_queued_and_sent_once() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    rounds(&[&bob], 1);
+    assert_eq!(say(&alice, &bob, "trace"), Ok(S::Queued));
+    rounds(&[&alice, &bob], 3);
+    assert_eq!(chat(&alice, &bob), vec![(true, S::Delivered, "trace".into())]);
+
+    // Commits fail from just after the transaction that records the text.
+    let reader = Rc::new(RefCell::new(None));
+    let (slot, path) = (reader.clone(), alice.path.clone());
+    test_hooks::set_chat_send_after_queue(move || {
+        *slot.borrow_mut() = Some(block_commits_at(&path));
+    });
+    let sent = say(&alice, &bob, "first wording");
+    release(reader.borrow_mut().take().expect("the hook did not run"));
+    assert_eq!(sent, Ok(S::Queued), "recorded, and not committed to the outbox");
+    assert!(
+        unresolved(&alice, &bob).is_some(),
+        "the fault was not a commit with an unknown outcome"
+    );
+
+    rounds(&[&alice, &bob], 3);
+    assert_eq!(
+        chat(&alice, &bob),
+        vec![
+            (true, S::Delivered, "trace".into()),
+            (true, S::Delivered, "first wording".into()),
+        ]
+    );
+    assert_eq!(
+        chat(&bob, &alice),
+        vec![
+            (false, S::Received, "trace".into()),
+            (false, S::Received, "first wording".into()),
+        ]
+    );
+    relay.stop();
+}
+
+/// The commit that records the text fails. A failed `COMMIT` may have taken
+/// effect (`StoreTransaction::commit`), so `chat_send` reports
+/// `RepeatableOutcomeUnknown`, not a plain storage error the screen reads as
+/// "not saved"; repeating the call with the same id reports what is stored.
+/// (Here the commit was refused before its commit point, so nothing was
+/// recorded and the repeat records it, once.)
+#[test]
+fn a_failed_commit_of_the_record_is_an_unknown_outcome_and_the_same_id_repeats_it_once() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    rounds(&[&bob], 1);
+    assert_eq!(say(&alice, &bob, "trace"), Ok(S::Queued));
+    rounds(&[&alice, &bob], 3);
+
+    let reader = block_commits(&alice);
+    let failed = alice
+        .net
+        .chat_send(bob.pk.clone(), b"x".to_vec(), "first wording".into());
+    release(reader);
+    assert!(
+        matches!(failed, Err(CoreError::RepeatableOutcomeUnknown { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(chat(&alice, &bob), vec![(true, S::Delivered, "trace".into())]);
+
+    let again = alice
+        .net
+        .chat_send(bob.pk.clone(), b"x".to_vec(), "first wording".into())
+        .unwrap();
+    assert_eq!(again.state, S::Pending);
+    rounds(&[&alice, &bob], 3);
+    assert_eq!(
+        chat(&bob, &alice),
+        vec![
+            (false, S::Received, "trace".into()),
+            (false, S::Received, "first wording".into()),
+        ]
+    );
     relay.stop();
 }

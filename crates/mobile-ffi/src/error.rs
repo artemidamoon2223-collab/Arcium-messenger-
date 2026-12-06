@@ -96,7 +96,8 @@ pub enum CoreError {
     #[error("session {session_id} has {count} pending outgoing messages")]
     PendingOutgoing { session_id: u64, count: u64 },
     /// An acknowledgement, abandonment or removal may or may not have taken
-    /// effect. Repeating the same call is safe and reports what is stored.
+    /// effect, or `chat_send` may or may not have recorded its text.
+    /// Repeating the same call is safe and reports what is stored.
     #[error("outcome unknown for an operation on session {session_id}; repeat it")]
     RepeatableOutcomeUnknown { session_id: u64 },
     /// The relay could not be reached, or the connection failed; whether the

@@ -483,67 +483,179 @@ mod tests {
         relay.stop();
     }
 
+    /// A number from the environment variable `name`, or `default`.
+    fn env_number(name: &str, default: usize) -> usize {
+        std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    }
+
+    /// `size` bytes that differ from those of every other `i` only in their
+    /// last eight: the worst case for a search that compares stored bytes.
+    fn alike(i: usize, size: usize) -> Vec<u8> {
+        let mut e = vec![0x5a; size];
+        e[size - 8..].copy_from_slice(&(i as u64).to_be_bytes());
+        e
+    }
+
+    /// Prints percentiles of `times`.
+    fn print_times(name: &str, mut times: Vec<Duration>) {
+        times.sort();
+        let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize].as_micros();
+        let mean = times.iter().map(|t| t.as_micros()).sum::<u128>() / times.len() as u128;
+        println!(
+            "  {name}: n={} min={}us p10={}us p50={}us p90={}us p99={}us max={}us mean={mean}us",
+            times.len(),
+            times[0].as_micros(),
+            at(0.10),
+            at(0.50),
+            at(0.90),
+            at(0.99),
+            times[times.len() - 1].as_micros(),
+        );
+    }
+
+    /// A relay with a database in `dir`, or without one.
+    fn timing_relay(dir: &std::path::Path, with_db: bool) -> super::server::RelayHandle {
+        start(RelayConfig {
+            db: with_db.then(|| dir.join("relay.db")),
+            ..RelayConfig::default()
+        })
+    }
+
     /// Measurement, not a check: the answer times of SENDs of new bytes and
-    /// of bytes already stored, alternating, on a relay with a database, over
-    /// TCP on loopback. Prints percentiles for both. Run with
+    /// of bytes already stored, in pairs, on a relay with a database and
+    /// on one without, over TCP on loopback. Envelopes differ only in their
+    /// last bytes. After a warm-up that is not counted, prints percentiles
+    /// for both. Run with
     /// `cargo test -p relay --release -- --ignored --nocapture send_answer_times`
     /// (`RELAY_TIMING_PAIRS` sets the number of pairs, 1000 by default, and
     /// `RELAY_TIMING_SIZE` the envelope size, 1024 bytes by default).
     #[test]
     #[ignore = "a timing measurement that prints its numbers; it asserts nothing about time"]
-    fn send_answer_times_new_versus_duplicate_with_a_database() {
+    fn send_answer_times_new_versus_duplicate() {
         use std::time::Instant;
-        let pairs: usize = std::env::var("RELAY_TIMING_PAIRS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1000);
-        let size: usize = std::env::var("RELAY_TIMING_SIZE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1024);
-        assert!(pairs <= DEFAULT_MAX_MAILBOX);
-        let dir = tempfile::tempdir().unwrap();
-        let relay = start(RelayConfig {
-            db: Some(dir.path().join("relay.db")),
-            ..RelayConfig::default()
-        });
-        let mut c = conn(&relay);
-        let envelope = |i: usize| {
-            let mut e = vec![0x5a; size];
-            e[..8].copy_from_slice(&(i as u64).to_be_bytes());
-            e
-        };
-        let (mut new, mut duplicate) = (Vec::new(), Vec::new());
-        for i in 0..pairs {
-            let started = Instant::now();
-            c.send([2; 32], envelope(i)).unwrap();
-            new.push(started.elapsed());
-            // The same bytes as an earlier envelope, spread over the mailbox.
-            let j = (i * 7919) % (i + 1);
-            let started = Instant::now();
-            c.send([2; 32], envelope(j)).unwrap();
-            duplicate.push(started.elapsed());
-        }
-        assert_eq!(relay.stored(&[2; 32]).len(), pairs);
-        relay.stop();
-        let report = |name: &str, mut times: Vec<Duration>| {
-            times.sort();
-            let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize].as_micros();
-            let mean = times.iter().map(|t| t.as_micros()).sum::<u128>() / times.len() as u128;
+        let pairs = env_number("RELAY_TIMING_PAIRS", 1000);
+        let size = env_number("RELAY_TIMING_SIZE", 1024).max(8);
+        let warm_up = 100;
+        assert!(warm_up + pairs <= DEFAULT_MAX_MAILBOX);
+        for with_db in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let relay = timing_relay(dir.path(), with_db);
+            let mut c = conn(&relay);
+            let (mut new, mut duplicate) = (Vec::new(), Vec::new());
+            // Which of the pair goes first, from a fixed pseudo-random
+            // sequence (xorshift), so that a cost recurring every few
+            // requests (a WAL checkpoint) does not fall on one kind by the
+            // rhythm of strict alternation.
+            let mut order = 0x9e37_79b9_7f4a_7c15u64;
+            for i in 0..warm_up + pairs {
+                order ^= order << 13;
+                order ^= order >> 7;
+                order ^= order << 17;
+                // The same bytes as an envelope stored before, spread over
+                // the mailbox (for i = 0, the one just stored: new goes first).
+                let j = if i == 0 { 0 } else { (order >> 1) as usize % i };
+                let mut timed = |e: Vec<u8>| {
+                    let started = Instant::now();
+                    c.send([2; 32], e).unwrap();
+                    started.elapsed()
+                };
+                let (took_new, took_duplicate) = if order & 1 == 0 || i == 0 {
+                    let n = timed(alike(i, size));
+                    (n, timed(alike(j, size)))
+                } else {
+                    let d = timed(alike(j, size));
+                    (timed(alike(i, size)), d)
+                };
+                if i >= warm_up {
+                    new.push(took_new);
+                    duplicate.push(took_duplicate);
+                }
+            }
+            assert_eq!(relay.stored(&[2; 32]).len(), warm_up + pairs);
+            relay.stop();
             println!(
-                "{name:>9}: n={} min={}us p10={}us p50={}us p90={}us p99={}us max={}us mean={mean}us",
-                times.len(),
-                times[0].as_micros(),
-                at(0.10),
-                at(0.50),
-                at(0.90),
-                at(0.99),
-                times[times.len() - 1].as_micros(),
+                "SEND answer times, {pairs} pairs after {warm_up}, {size}-byte envelopes alike but for their last bytes, {}, loopback TCP:",
+                if with_db { "database" } else { "memory only" }
             );
-        };
-        println!("SEND answer times, {pairs} pairs, {size}-byte envelopes, database, loopback TCP:");
-        report("new", new);
-        report("duplicate", duplicate);
+            print_times("new", new);
+            print_times("duplicate", duplicate);
+        }
+    }
+
+    /// Measurement, not a check: whether the answer time to a SEND shows that
+    /// its bytes are still stored, as in the probe of tracker R-9 (a stranger
+    /// resends junk; the owner's round deletes everything from strangers). A
+    /// mailbox holds `RELAY_SCAN_STORED` (1000 by default) envelopes of
+    /// `RELAY_SCAN_SIZE` bytes (64 KiB), alike but for their last bytes, the
+    /// target stored last. `RELAY_SCAN_ROUNDS` times (21), after three
+    /// uncounted ones, the target is sent again while all are stored, and
+    /// again after the owner deleted them all (it is then stored anew): as
+    /// the first write after that DELETE, and, the next round, after one
+    /// unrelated write in between (with a database, the first commit after a
+    /// large DELETE costs more whatever it is). Prints all three, with a
+    /// database and without. Run with
+    /// `cargo test -p relay --release -- --ignored --nocapture send_answer_times_still_stored`
+    #[test]
+    #[ignore = "a timing measurement that prints its numbers; it asserts nothing about time"]
+    fn send_answer_times_still_stored_versus_deleted() {
+        use std::time::Instant;
+        let count = env_number("RELAY_SCAN_STORED", 1000).max(1);
+        let size = env_number("RELAY_SCAN_SIZE", MAX_ENVELOPE).max(8);
+        let rounds = env_number("RELAY_SCAN_ROUNDS", 21);
+        let warm_up = 3;
+        assert!(count <= DEFAULT_MAX_MAILBOX);
+        let to = [2u8; 32];
+        for with_db in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let relay = timing_relay(dir.path(), with_db);
+            let mut c = conn(&relay);
+            let fill = |c: &mut Connection| {
+                for i in 0..count {
+                    c.send(to, alike(i, size)).unwrap();
+                }
+            };
+            let target = alike(count - 1, size);
+            let (mut still_stored, mut first_write, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
+            for round in 0..2 * (warm_up + rounds) {
+                // Even rounds: the target is the first write after the DELETE.
+                let right_after = round % 2 == 0;
+                fill(&mut c);
+                let started = Instant::now();
+                c.send(to, target.clone()).unwrap();
+                let took_stored = started.elapsed();
+                let stored = relay.stored(&to);
+                assert_eq!(stored.len(), count);
+                assert_eq!(stored.last().map(|(_, e)| e), Some(&target), "the target is newest");
+                let all: Vec<u64> = stored.into_iter().map(|(s, _)| s).collect();
+                c.delete(to, all).unwrap();
+                if !right_after {
+                    c.send([3; 32], alike(round, 16)).unwrap();
+                }
+                let started = Instant::now();
+                c.send(to, target.clone()).unwrap();
+                let took_deleted = started.elapsed();
+                let left: Vec<u64> = relay.stored(&to).into_iter().map(|(s, _)| s).collect();
+                assert_eq!(left.len(), 1, "stored anew");
+                c.delete(to, left).unwrap();
+                if round >= 2 * warm_up {
+                    still_stored.push(took_stored);
+                    if right_after {
+                        first_write.push(took_deleted);
+                    } else {
+                        deleted.push(took_deleted);
+                    }
+                }
+            }
+            relay.stop();
+            println!(
+                "SEND of the newest of {count} stored {size}-byte envelopes alike but for their last bytes, {} rounds, {}, loopback TCP:",
+                2 * rounds,
+                if with_db { "database" } else { "memory only" }
+            );
+            print_times("stored", still_stored);
+            print_times("deleted", deleted);
+            print_times("deleted, first write after the DELETE", first_write);
+        }
     }
 
     #[test]

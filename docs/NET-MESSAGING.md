@@ -154,28 +154,41 @@ sender. It does not hide how full a mailbox is: any key may authenticate and
 SEND as itself, and the count of SENDs accepted before FULL is the number of
 free places. That tells such a sender how many envelopes wait, and whether
 the owner kept or deleted the sender's own messages, not those "from" anyone
-else (section 8, R-9). Sending a stored envelope again does not show it
-without filling the mailbox: a SEND that stores new bytes and a SEND of bytes
-still stored for that recipient get the same answer, the one byte OK, which
-carries no sequence number (`protocol.rs`), and with `--db` both are answered
-only after a commit to the database (for the second, its row is written
-again unchanged, `Disk::rewrite_envelope`). Before, the answer carried the
-stored envelope's number, so its sender learned by sending it again whether
-it was still there, and so when the owner's rounds ran. What still shows:
+else (section 8, R-9). Short of filling the mailbox, sending a stored
+envelope again shows less than it did. A SEND that stores new bytes and a
+SEND of bytes still stored for that recipient get the same answer, the one
+byte OK, which carries no sequence number (`protocol.rs`); with `--db` both
+are answered only after a commit to the database (for the second, its row is
+written again unchanged, `Disk::rewrite_envelope`); and stored bytes are
+found by their SHA-256 in a per-mailbox index, not by comparing them with
+every stored envelope, whose cost grew with the mailbox's contents
+(`server.rs`, `Mailbox`). Before, the answer carried the stored envelope's
+number, so its sender learned by sending it again whether it was still
+there, and so when the owner's rounds ran. What still shows:
 
 - FULL: a full mailbox answers new bytes FULL and stored bytes OK, so a
   sender who fills the mailbox still learns when the owner deletes (above).
-- Answer time, to the extent measured. On loopback TCP with `--db` (release
-  build, a 4-vCPU Linux VM, 1000 alternating pairs per run,
-  `relay` `tests::send_answer_times_new_versus_duplicate_with_a_database`),
-  the median answer times of new and duplicate SENDs were 197–210 µs and
-  192–204 µs for 1 KiB envelopes, 191 and 187 µs for 256 bytes, 223 and
-  236 µs for 16 KiB, 371 and 409 µs for 64 KiB: the duplicate a few µs faster
-  for small envelopes and up to about 40 µs slower for the largest, with
-  overlapping spreads. Without the commit on the duplicate path the medians
-  had been 207 and 40 µs (1 KiB). Not measured: over a real network or Tor,
-  on other disks, and on a relay without `--db` (where neither answer waits
-  for a disk).
+- Answer time, to the extent measured: release build, loopback TCP, a
+  4-vCPU Linux VM, envelopes alike but for their last bytes, `relay` tests
+  `send_answer_times_still_stored_versus_deleted` and
+  `send_answer_times_new_versus_duplicate` (ignored by default; they print,
+  and assert nothing about time). The probe itself (a mailbox of 1000
+  envelopes of 64 KiB, the stranger's resend while all are stored, and
+  after the owner deleted them all, 21 rounds each): medians 681 and 725 µs
+  with `--db`, 136 and 134 µs without; with the comparing search they had
+  been 3796 and 701 µs, and 2877 and 152 µs. With `--db` the first commit
+  after a large DELETE costs more, whatever it stores (1339 µs here), so the
+  first SEND after the owner's round can show that a large DELETE has just
+  happened. New and duplicate SENDs, 1000 pairs after 100 uncounted, in an
+  order drawn per pair: for 1 KiB, medians 266 and 260 µs with `--db`, 43
+  and 43 µs without; for 64 KiB, 523 and 576 µs with `--db` (p99 8686 and
+  8665 µs, means 728 and 762 µs: WAL checkpoints, about 10 ms each, fall on
+  either kind) and 122 and 142 µs without. A duplicate of 64 KiB is thus
+  about 20–50 µs slower at the median. With strict alternation instead of
+  a drawn order the checkpoint tail fell on one kind only, which kind
+  depending on how the duplicate's row was rewritten; that was the rhythm,
+  not the kind. Not measured: over a real network or Tor, on other disks,
+  and with other traffic on the relay.
 - GET_BUNDLE needs no AUTH, so anyone learns whether a key has a bundle on
   this relay, and when it changes.
 - FETCH and FETCH_AFTER results still carry numbers of the one relay-wide
@@ -858,10 +871,12 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   that sender and has no session with it yet, which a real handshake
   shows as well. Counting fills the mailbox, so it is visible and stops
   delivery to its owner until messages are fetched and deleted. Sending one
-  stored envelope again no longer shows whether it is still there: the SEND
-  answer is the same one byte either way (section 3). What section 3 lists
-  as still showing stays: FULL, the answer time to the extent measured
-  there, GET_BUNDLE, and the relay-wide numbers in FETCH results.
+  stored envelope again no longer shows it through the answer's bytes,
+  which are the same one byte either way, nor, as far as section 3
+  measured, through a search whose time grew with the mailbox's contents.
+  What section 3 lists as still showing stays: FULL, the answer time within
+  the differences measured there (including the dearer first commit after
+  a large DELETE), GET_BUNDLE, and the relay-wide numbers in FETCH results.
 - Protection against key-compromise impersonation of refusals. A refusal is
   authenticated by a MAC both parties can make, so whoever holds the
   initiator's identity secret can make one the initiator accepts, and so end
@@ -1424,7 +1439,7 @@ entry per logical message, never written by the ratchet.
 |---|---|---|
 | first contact, identity binding, stranger drop | `tests::network` V1 tests | runtime, local relay over TCP |
 | length padding: a text of every length 0–32,648 bytes, a receipt and a GONE of every count, OPEN, a handshake and a refusal each make exactly one of the eight sizes, the smallest that holds it; a longer text refused; non-zero fill, a `len` past the end and a size off the eight refused, for a payload and for a handshake or refusal envelope; `PAYLOAD_V1` read, never sent; over a relay, every stored envelope (handshake, OPEN, texts at both edges of every size, receipts, a refusal) one of the eight sizes, a retransmission stored once, every text arriving byte for byte, a text too long for the largest size refused before the outbox and before its app id is taken; over a relay, a handshake under another contact's sender dropped, handshake and refusal envelopes with a non-zero fill or their old length dropped and deleted with no effect, messages with bad padding (real session keys) discarded without a receipt while the next text arrives, GONE messages stored at 256 to 16384 bytes | `network::wire` tests (`every_message_and_envelope_is_a_bucket_long`, `padded_bytes_are_decoded_strictly`, `payload_v1_is_still_read_and_never_sent`), `tests::padding` | unit; runtime, local relay over TCP |
-| a SEND of new bytes and a SEND of bytes still stored get the same answer, byte for byte (the one byte OK, frame `00 00 00 01 00`), in memory and with a database, over TCP and over TLS; a stranger resending junk before and after the owner's round (which deletes it) gets the same bytes both times; a SEND of stored bytes waits for a database commit as a new one does (refused, unanswered, by a database that refuses writes) and leaves the stored row unchanged | `relay` `server::tests::a_new_and_a_duplicate_send_get_byte_identical_answers`, `tests::a_new_and_a_duplicate_send_get_the_same_frame_over_tcp`, `v2_tests::resending_junk_does_not_show_whether_the_owner_has_synced`, `server::tests::a_change_that_cannot_be_stored_is_neither_answered_nor_made`, `disk::tests::rewriting_an_envelope_commits_and_changes_nothing`; answer times: `tests::send_answer_times_new_versus_duplicate_with_a_database` (ignored by default; prints, asserts nothing about time) | unit; runtime, local relay over TCP and over TLS; timing measured on loopback only |
+| a SEND of new bytes and a SEND of bytes still stored get the same answer, byte for byte (the one byte OK, frame `00 00 00 01 00`), in memory and with a database, over TCP and over TLS; a stranger resending junk before and after the owner's round (which deletes it) gets the same bytes both times; a SEND of stored bytes waits for a database commit as a new one does (refused, unanswered, by a database that refuses writes) and leaves the stored row unchanged; stored bytes are found through the per-mailbox SHA-256 index, which follows every SEND, DELETE, expiry and restart | `relay` `server::tests::a_new_and_a_duplicate_send_get_byte_identical_answers`, `tests::a_new_and_a_duplicate_send_get_the_same_frame_over_tcp`, `v2_tests::resending_junk_does_not_show_whether_the_owner_has_synced`, `server::tests::a_change_that_cannot_be_stored_is_neither_answered_nor_made`, `disk::tests::rewriting_an_envelope_commits_and_changes_nothing`, `server::tests::a_duplicate_is_found_through_the_digest_index`, `server::tests::the_digest_index_follows_every_change`; answer times: `tests::send_answer_times_still_stored_versus_deleted`, `tests::send_answer_times_new_versus_duplicate` (ignored by default; print, assert nothing about time) | unit; runtime, local relay over TCP and over TLS; timing measured on loopback only |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |
 | which relay a build accepts: V2 strings everywhere, `host:port` in debug builds only | `RelayRulesTest` (Android JVM unit test) | unit |

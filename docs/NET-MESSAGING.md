@@ -189,6 +189,16 @@ there, and so when the owner's rounds ran. What still shows:
   depending on how the duplicate's row was rewritten; that was the rhythm,
   not the kind. Not measured: over a real network or Tor, on other disks,
   and with other traffic on the relay.
+- The relay's one state lock: every request that reaches the relay's state
+  (on V2, all but AUTH and refused requests) waits while another holds it,
+  and the owner's DELETE holds it until its commit is on disk (tracker
+  R-28). So a stranger who stored junk can learn when the owner's round
+  deleted it without sending anything, by timing any request, such as
+  GET_BUNDLE, which needs no AUTH. Measured once on loopback with `--db` (in
+  a review of this change): a bystander's GET_BUNDLE answered in at most
+  261 µs before, and in 441,093 µs during one DELETE of 1000 envelopes of
+  64 KiB, which took 441 ms. That the wait grows with the amount of junk
+  deleted is inferred, not measured. Shortening it belongs to R-28.
 - GET_BUNDLE needs no AUTH, so anyone learns whether a key has a bundle on
   this relay, and when it changes.
 - FETCH and FETCH_AFTER results still carry numbers of the one relay-wide
@@ -884,7 +894,10 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   measured, through a search whose time grew with the mailbox's contents.
   What section 3 lists as still showing stays: FULL, the answer time within
   the differences measured there (including the dearer first commit after
-  a large DELETE), GET_BUNDLE, and the relay-wide numbers in FETCH results.
+  a large DELETE), the wait of every request while the owner's DELETE
+  commits under the relay's one lock (R-28: a stranger sees when the round
+  ran by timing even a GET_BUNDLE), GET_BUNDLE, and the relay-wide numbers
+  in FETCH results.
 - Protection against key-compromise impersonation of refusals. A refusal is
   authenticated by a MAC both parties can make, so whoever holds the
   initiator's identity secret can make one the initiator accepts, and so end

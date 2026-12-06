@@ -2,6 +2,19 @@
 // Shared secret = HKDF-SHA256(x25519_ss || ml_kem_ss) → 64 bytes.
 // Intended for v1.1; ML-KEM is quantum-resistant, X25519 provides
 // classical security.
+//
+// Low-order X25519 keys are refused. A public key of low order (u = 0,
+// u = 1, the two points of order 8, p - 1, the non-canonical encodings
+// p and p + 1 of 0 and 1, and each of these with the ignored top bit
+// set) makes the X25519 output all zeros, which anyone can compute, so
+// the classical half would add nothing secret. Encapsulation to such a
+// recipient key, and decapsulation of a ciphertext whose ephemeral key is
+// one, return `HybridError::LowOrderKey` before any key is derived. The
+// check is `SharedSecret::was_contributory`, as in X3DH (R-24) and the
+// refusal MAC. X25519 clamps the secret to a multiple of 8 that the large
+// prime orders never divide, so the output is zero exactly when the public
+// key has low order: the refusal depends on that public key alone, not on
+// our secret.
 
 use hkdf::Hkdf;
 use ml_kem::{
@@ -15,11 +28,25 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug)]
-pub struct HybridError;
+pub enum HybridError {
+    /// A key, seed or ciphertext has the wrong length, or an ML-KEM
+    /// encapsulation key is not a valid encoding.
+    Malformed,
+    /// An X25519 output was all zeros: the recipient's public key (when
+    /// encapsulating) or the ciphertext's ephemeral key (when decapsulating)
+    /// has low order. A public key made from a secret by `PublicKey::from`
+    /// never has low order, so only a malformed or malicious key is refused.
+    LowOrderKey,
+}
 
 impl std::fmt::Display for HybridError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "hybrid KEM error")
+        match self {
+            HybridError::Malformed => write!(f, "hybrid KEM error"),
+            HybridError::LowOrderKey => {
+                write!(f, "hybrid KEM error: an X25519 public key has low order")
+            }
+        }
     }
 }
 
@@ -76,21 +103,26 @@ pub fn hybrid_keygen() -> (HybridPublicKey, HybridSecretKey) {
 /// ciphertext layout: `[x25519_eph_pk (32)] || [ml_kem_ct (1088)]`
 ///
 /// `pk.ml_kem` is peer-supplied (attacker-controlled length/content), so a
-/// wrong-length or otherwise invalid encapsulation key returns `Err(HybridError)`
-/// rather than panicking — mirroring `hybrid_decaps`.
+/// wrong-length or otherwise invalid encapsulation key returns
+/// `Err(HybridError::Malformed)` rather than panicking — mirroring
+/// `hybrid_decaps`. A low-order `pk.x25519` returns
+/// `Err(HybridError::LowOrderKey)`.
 pub fn hybrid_encaps(pk: &HybridPublicKey) -> Result<(Vec<u8>, Zeroizing<[u8; 64]>), HybridError> {
     // X25519 ephemeral encapsulation
     let eph_sk = StaticSecret::random_from_rng(&mut os_rng());
     let eph_pk = PublicKey::from(&eph_sk);
     let x25519_ss = eph_sk.diffie_hellman(&PublicKey::from(pk.x25519));
+    if !x25519_ss.was_contributory() {
+        return Err(HybridError::LowOrderKey);
+    }
 
     // ML-KEM encapsulation (uses getrandom feature internally)
     let ek_key: Key<EncapsulationKey768> = pk
         .ml_kem
         .as_slice()
         .try_into()
-        .map_err(|_| HybridError)?;
-    let ek = EncapsulationKey768::new(&ek_key).map_err(|_| HybridError)?;
+        .map_err(|_| HybridError::Malformed)?;
+    let ek = EncapsulationKey768::new(&ek_key).map_err(|_| HybridError::Malformed)?;
     let (ml_ct, ml_ss) = ek.encapsulate();
     let ml_ss = Zeroizing::new(ml_ss);
 
@@ -116,20 +148,23 @@ pub fn hybrid_encaps(pk: &HybridPublicKey) -> Result<(Vec<u8>, Zeroizing<[u8; 64
 
 pub fn hybrid_decaps(sk: &HybridSecretKey, ct: &[u8]) -> Result<Zeroizing<[u8; 64]>, HybridError> {
     if ct.len() < X25519_LEN {
-        return Err(HybridError);
+        return Err(HybridError::Malformed);
     }
 
     // X25519 decapsulation
-    let eph_pk_bytes: [u8; 32] = ct[..X25519_LEN].try_into().map_err(|_| HybridError)?;
+    let eph_pk_bytes: [u8; 32] = ct[..X25519_LEN].try_into().map_err(|_| HybridError::Malformed)?;
     let x25519_ss = sk.x25519.diffie_hellman(&PublicKey::from(eph_pk_bytes));
+    if !x25519_ss.was_contributory() {
+        return Err(HybridError::LowOrderKey);
+    }
     // Our own X25519 public key, re-derived from the secret — this is the
     // "recipient public key" the sender bound into its transcript (F-7).
     let our_x25519_pk = PublicKey::from(&sk.x25519);
 
     // ML-KEM decapsulation
     let seed_bytes: Zeroizing<[u8; 64]> =
-        Zeroizing::new(sk.ml_kem.as_slice().try_into().map_err(|_| HybridError)?);
-    let seed: Seed = seed_bytes[..].try_into().map_err(|_| HybridError)?;
+        Zeroizing::new(sk.ml_kem.as_slice().try_into().map_err(|_| HybridError::Malformed)?);
+    let seed: Seed = seed_bytes[..].try_into().map_err(|_| HybridError::Malformed)?;
     let dk = DecapsulationKey768::from_seed(seed);
     // Our own ML-KEM encapsulation key, re-derived from the decapsulation
     // key — same call `hybrid_keygen` uses, so it reproduces the identical
@@ -137,7 +172,7 @@ pub fn hybrid_decaps(sk: &HybridSecretKey, ct: &[u8]) -> Result<Zeroizing<[u8; 6
     let our_ml_kem_pk = dk.encapsulation_key();
     let ml_ct: Ciphertext<MlKem768> = ct[X25519_LEN..]
         .try_into()
-        .map_err(|_| HybridError)?;
+        .map_err(|_| HybridError::Malformed)?;
     let ml_ss = Zeroizing::new(dk.decapsulate(&ml_ct));
 
     Ok(combine_secrets(
@@ -191,6 +226,9 @@ fn combine_secrets(
 
 #[cfg(test)]
 mod golden;
+
+#[cfg(test)]
+mod ml_kem_vectors;
 
 #[cfg(test)]
 mod tests {
@@ -340,6 +378,78 @@ mod tests {
         // Must not panic; either a clean Err or (if these bytes happen to be an
         // acceptable key) a normal Ok — the invariant under test is "no panic".
         let _ = hybrid_encaps(&pk);
+    }
+
+    // ── Low-order X25519 keys are refused ──
+
+    /// Encodings of X25519 points of order 1, 2, 4 or 8 (the list libsodium
+    /// refuses, the same as X3DH's): u = 0, u = 1, the two points of order 8,
+    /// and p - 1, p, p + 1; then each with the top bit set, which X25519
+    /// ignores (RFC 7748, section 5).
+    fn low_order_keys() -> Vec<[u8; 32]> {
+        let mut keys = vec![[0u8; 32], {
+            let mut k = [0u8; 32];
+            k[0] = 1;
+            k
+        }];
+        keys.push([
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ]);
+        keys.push([
+            0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83,
+            0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd,
+            0xd0, 0x9f, 0x11, 0x57,
+        ]);
+        for low in [0xec_u8, 0xed, 0xee] {
+            let mut k = [0xff_u8; 32];
+            k[0] = low;
+            k[31] = 0x7f;
+            keys.push(k);
+        }
+        let high_bit: Vec<[u8; 32]> = keys
+            .iter()
+            .map(|k| {
+                let mut k = *k;
+                k[31] |= 0x80;
+                k
+            })
+            .collect();
+        keys.extend(high_bit);
+        assert_eq!(keys.len(), 14);
+        keys
+    }
+
+    #[test]
+    fn encaps_refuses_a_low_order_recipient_key() {
+        let (pk, _) = hybrid_keygen();
+        for bad in low_order_keys() {
+            let to_bad = HybridPublicKey {
+                x25519: bad,
+                ml_kem: pk.ml_kem.clone(),
+            };
+            assert!(
+                matches!(hybrid_encaps(&to_bad), Err(HybridError::LowOrderKey)),
+                "{bad:02x?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn decaps_refuses_a_low_order_ephemeral_key() {
+        let (pk, sk) = hybrid_keygen();
+        let (ct, sent) = hybrid_encaps(&pk).unwrap();
+        for bad in low_order_keys() {
+            let mut forged = ct.clone();
+            forged[..X25519_LEN].copy_from_slice(&bad);
+            assert!(
+                matches!(hybrid_decaps(&sk, &forged), Err(HybridError::LowOrderKey)),
+                "{bad:02x?} must be refused"
+            );
+        }
+        // The honest ciphertext still decapsulates to the sender's secret.
+        assert_eq!(hybrid_decaps(&sk, &ct).unwrap(), sent);
     }
 
     fn hex(b: &[u8]) -> String {

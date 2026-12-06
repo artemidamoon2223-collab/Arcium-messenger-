@@ -1277,6 +1277,28 @@ mod tests {
         assert!(fourth - third >= 20_000, "in time, not one by one: {third} {fourth}");
     }
 
+    /// The origin is random, not a function of the time it is drawn at: of
+    /// four origins drawn back to back, any two differ by more than 1000
+    /// times the microseconds the four draws took (plus one). An origin made
+    /// of the clock, even inside `ORIGINS` (`2^52` plus the wall clock's
+    /// microseconds), differs by about the time between the draws. For a
+    /// random origin, a pair closer than that bound has probability about
+    /// `2 * bound / 2^52`: under `3e-9` for the six pairs while the draws
+    /// take under a millisecond.
+    #[test]
+    fn origins_drawn_back_to_back_are_unrelated() {
+        let started = Instant::now();
+        let origins: Vec<u64> = (0..4).map(|_| origin(1).unwrap()).collect();
+        let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap();
+        let bound = 1000 * (elapsed_us + 1);
+        for (i, a) in origins.iter().enumerate() {
+            assert!(ORIGINS.contains(a), "{origins:?}");
+            for b in &origins[i + 1..] {
+                assert!(a.abs_diff(*b) > bound, "{origins:?}, drawn within {elapsed_us} us");
+            }
+        }
+    }
+
     /// A database an earlier build numbered, with a counter from 1 or with
     /// the wall clock in microseconds, is gone on from at a random point of
     /// `ORIGINS`, above every number it holds: numbers still only grow, and

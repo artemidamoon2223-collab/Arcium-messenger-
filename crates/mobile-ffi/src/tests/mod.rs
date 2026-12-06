@@ -711,8 +711,11 @@ fn bundle_of_any_other_length_is_rejected() {
 fn handshake_of_any_other_length_is_rejected() {
     let (bob, _bundle) = peer_with_prekeys(202);
     for len in [0usize, 32, 64, 83, 85, 168] {
+        // A v1 header: the version is checked before the length.
+        let mut hs = vec![0u8; len];
+        hs.iter_mut().zip([PROTOCOL_VERSION, CIPHER_SUITE]).for_each(|(b, v)| *b = v);
         let err = bob
-            .establish_session_responder(1, vec![0u8; len])
+            .establish_session_responder(1, hs)
             .expect_err("a wrong-length handshake must be refused");
         assert!(
             matches!(err, CoreError::InvalidHandshake { .. }),
@@ -745,6 +748,57 @@ fn wrong_protocol_version_or_suite_is_reported_as_unsupported() {
             matches!(err, CoreError::UnsupportedProtocolVersion { .. }),
             "handshake {label}: expected UnsupportedProtocolVersion, got {err:?}"
         );
+    }
+}
+
+/// The version and suite are checked before the length: a bundle or a
+/// handshake of another version is unsupported at any length (a later
+/// version may have another one), while a v1 one of any wrong length is
+/// still invalid, and so is one too short to carry a version.
+#[test]
+fn version_is_checked_before_length() {
+    let (bob, bundle) = peer_with_prekeys(209);
+    let alice = fresh_core(210);
+    alice.save_identity(Identity::generate()).unwrap();
+
+    for (v, s) in [(2u8, CIPHER_SUITE), (PROTOCOL_VERSION, 2)] {
+        for len in [204usize, 205, 300, 1024] {
+            let mut b = bundle.clone();
+            b.resize(len, 0);
+            (b[0], b[1]) = (v, s);
+            let err = alice.establish_session_initiator(1, b).expect_err("refused");
+            assert!(
+                matches!(err, CoreError::UnsupportedProtocolVersion { version, suite } if (version, suite) == (v, s)),
+                "bundle {v}/{s} of {len} bytes: {err:?}"
+            );
+        }
+        for len in [84usize, 85, 200, 1024] {
+            let mut hs = vec![0u8; len];
+            (hs[0], hs[1]) = (v, s);
+            let err = bob.establish_session_responder(1, hs).expect_err("refused");
+            assert!(
+                matches!(err, CoreError::UnsupportedProtocolVersion { .. }),
+                "handshake {v}/{s} of {len} bytes: {err:?}"
+            );
+        }
+    }
+    for b in [vec![], vec![2u8], vec![PROTOCOL_VERSION]] {
+        let err = alice.establish_session_initiator(1, b.clone()).expect_err("refused");
+        assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "bundle {b:?}: {err:?}");
+        let err = bob.establish_session_responder(1, b.clone()).expect_err("refused");
+        assert!(matches!(err, CoreError::InvalidHandshake { .. }), "handshake {b:?}: {err:?}");
+    }
+    for len in (2..=410usize).filter(|&l| l != PREKEY_BUNDLE_V1_LEN) {
+        let mut b = bundle.clone();
+        b.resize(len, 0);
+        let err = alice.establish_session_initiator(1, b).expect_err("refused");
+        assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "v1 bundle of {len} bytes: {err:?}");
+    }
+    for len in (2..=170usize).filter(|&l| l != INITIATOR_HANDSHAKE_V1_LEN) {
+        let mut hs = vec![0u8; len];
+        (hs[0], hs[1]) = (PROTOCOL_VERSION, CIPHER_SUITE);
+        let err = bob.establish_session_responder(1, hs).expect_err("refused");
+        assert!(matches!(err, CoreError::InvalidHandshake { .. }), "v1 handshake of {len} bytes: {err:?}");
     }
 }
 
@@ -1496,6 +1550,7 @@ mod network;
 mod network_crash;
 mod delivery_consistency;
 mod first_contact;
+mod needs_update;
 mod net_limits;
 mod send_refusal;
 mod history_paging;

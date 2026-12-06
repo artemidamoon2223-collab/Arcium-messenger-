@@ -74,6 +74,15 @@ pub(crate) fn pack_prekey_bundle(
 }
 
 pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<PrekeyBundle, CoreError> {
+    // The version and suite come first, whatever the length: a bundle of a
+    // later version may have another length, and is reported as one this
+    // build does not support, not as a malformed v1 bundle.
+    if bytes.len() < 2 {
+        return Err(CoreError::InvalidPrekeyBundle {
+            msg: format!("expected {PREKEY_BUNDLE_V1_LEN} bytes, got {}", bytes.len()),
+        });
+    }
+    check_version_and_suite(bytes[0], bytes[1])?;
     if bytes.len() != PREKEY_BUNDLE_V1_LEN {
         return Err(CoreError::InvalidPrekeyBundle {
             msg: format!(
@@ -82,7 +91,6 @@ pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<PrekeyBundle, CoreErr
             ),
         });
     }
-    check_version_and_suite(bytes[0], bytes[1])?;
     let has_otp = check_flags(bytes[2], "bundle")?;
     if bytes[3] != 0 {
         return Err(CoreError::InvalidPrekeyBundle {
@@ -154,6 +162,13 @@ pub(crate) fn pack_initiator_handshake(
 }
 
 pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandshakeV1, CoreError> {
+    // As for the bundle: the version and suite before the length.
+    if bytes.len() < 2 {
+        return Err(CoreError::InvalidHandshake {
+            msg: format!("expected {INITIATOR_HANDSHAKE_V1_LEN} bytes, got {}", bytes.len()),
+        });
+    }
+    check_version_and_suite(bytes[0], bytes[1])?;
     if bytes.len() != INITIATOR_HANDSHAKE_V1_LEN {
         return Err(CoreError::InvalidHandshake {
             msg: format!(
@@ -162,7 +177,6 @@ pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandsh
             ),
         });
     }
-    check_version_and_suite(bytes[0], bytes[1])?;
     let used_otp = check_flags(bytes[2], "handshake")?;
     if bytes[3] != 0 {
         return Err(CoreError::InvalidHandshake {
@@ -226,9 +240,12 @@ pub(crate) fn has_low_order(pk: &PublicKey) -> bool {
 // ```text
 //  0  32  refuser_identity_dh_pk
 // 32  32  initiator_identity_dh_pk
-// 64  32  sha256(INITIATOR_HANDSHAKE_V1 bytes)
+// 64  32  sha256(INITIATOR_HANDSHAKE_V1 bytes); for reason 4,
+//          sha256(the whole handshake envelope body after byte 37, fill
+//          included), since the refuser cannot parse it
 // 96   1  reason   1 = one-time prekey unavailable, 2 = one-time prekey
-//                  required, 3 = stale signed prekey
+//                  required, 3 = stale signed prekey, 4 = unsupported
+//                  version or suite
 // 97  32  tag      core_crypto::refusal_mac over bytes 0..97
 // ```
 //
@@ -250,11 +267,19 @@ pub(crate) enum RefusalReason {
     OneTimePrekeyUnavailable = 1,
     OneTimePrekeyRequired = 2,
     StaleSignedPrekey = 3,
+    /// The handshake's version or cipher suite (its first two bytes) is not
+    /// one this build supports. It names the handshake by the hash of the
+    /// whole envelope body, fill included (`network::wire`,
+    /// `Envelope::UnsupportedHandshake`).
+    UnsupportedVersion = 4,
 }
 
 impl RefusalReason {
     /// The reason for a refusal error of `establish_session_responder`; `None`
     /// for every other error, which is not a statement about the handshake.
+    /// (`UnsupportedProtocolVersion` is not one: a handshake of another
+    /// version or suite never gets here, `Envelope::decode` sets it apart as
+    /// `UnsupportedHandshake`, refused with [`Self::UnsupportedVersion`].)
     pub(crate) fn of(e: &CoreError) -> Option<Self> {
         match e {
             CoreError::OneTimePrekeyUnavailable { .. } => Some(Self::OneTimePrekeyUnavailable),
@@ -269,6 +294,7 @@ impl RefusalReason {
             1 => Some(Self::OneTimePrekeyUnavailable),
             2 => Some(Self::OneTimePrekeyRequired),
             3 => Some(Self::StaleSignedPrekey),
+            4 => Some(Self::UnsupportedVersion),
             _ => None,
         }
     }

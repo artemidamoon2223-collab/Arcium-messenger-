@@ -34,16 +34,18 @@ impl NetworkMessenger {
         self.refusals.lock().expect("refusals").interval = interval;
     }
 
-    /// Makes a refusal of `handshake` for `peer` and queues it, unless one
+    /// Makes a refusal of `handshake` (for reason 4, the whole envelope
+    /// body as received) for `peer` and queues it, unless one
     /// is queued for this handshake or peer already, or one was sent to this
     /// peer less than [`REFUSAL_INTERVAL`] ago. A retransmitted handshake
     /// refused before is refused again once the interval has passed.
+    /// Whether a refusal was queued.
     pub(super) fn queue_refusal(
         &self,
         peer: [u8; 32],
         handshake: &[u8],
         reason: RefusalReason,
-    ) -> Result<(), CoreError> {
+    ) -> Result<bool, CoreError> {
         let hash = handshake_hash(handshake);
         {
             let r = self.refusals.lock().expect("refusals");
@@ -52,18 +54,18 @@ impl NetworkMessenger {
                 .get(&peer)
                 .is_some_and(|t| t.elapsed() < r.interval);
             if recent || r.queued.iter().any(|(to, _, h)| *to == peer || *h == hash) {
-                return Ok(());
+                return Ok(false);
             }
         }
         let Some(body) = self.core.make_handshake_refusal(peer, handshake, reason)? else {
-            return Ok(());
+            return Ok(false);
         };
         self.refusals
             .lock()
             .expect("refusals")
             .queued
             .push((peer, body, hash));
-        Ok(())
+        Ok(true)
     }
 
     /// Sends the queued refusals. A refusal stays queued, for the next round,
@@ -129,7 +131,8 @@ impl NetworkMessenger {
     /// Acts on a refusal from the pinned contact `peer`. It counts only if
     /// its tag checks for the contact's pinned identity key and ours, it
     /// names those two keys, and it names the handshake of our own session with the
-    /// contact, which nothing confirmed yet. Then that session can never
+    /// contact, which nothing confirmed yet (for reason 4, by the hash of the
+    /// handshake's whole envelope body). Then that session can never
     /// be accepted: it is given up and a new one started. Anything else is
     /// dropped and changes nothing.
     pub(super) fn take_refusal(
@@ -152,7 +155,15 @@ impl NetworkMessenger {
                     && self
                         .core
                         .initiator_handshake(handle)?
-                        .is_some_and(|hs| handshake_hash(&hs) == r.handshake_hash)
+                        .is_some_and(|hs| {
+                            let named = match r.reason {
+                                RefusalReason::UnsupportedVersion => {
+                                    handshake_hash(&wire::padded_handshake_body(&hs))
+                                }
+                                _ => handshake_hash(&hs),
+                            };
+                            named == r.handshake_hash
+                        })
             }
             _ => false,
         };

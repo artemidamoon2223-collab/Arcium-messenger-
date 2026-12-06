@@ -89,6 +89,20 @@ impl NetworkMessenger {
                     }
                 }
             }
+            // A handshake of a version or suite this build does not
+            // support, from a pinned contact: the contact runs a later
+            // build. It is refused with reason 4, so that build learns why
+            // (instead of retransmitting into silence), within the same
+            // per-contact limit as every refusal, and the user is told to
+            // update, only when a refusal is queued: a flood within the limit
+            // writes nothing. A stranger's (above) gets no answer.
+            Envelope::UnsupportedHandshake { body, .. } => {
+                if self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)? {
+                    chat::set_note(self, &sender, chat::NOTE_PEER_NEWER_RESPONDER)?;
+                }
+                report.dropped += 1;
+                Ok(Fate::Delete)
+            }
             Envelope::Refusal { refusal, .. } => {
                 let card = card.expect("checked above");
                 self.take_refusal(&sender, &card, &refusal, report)?;

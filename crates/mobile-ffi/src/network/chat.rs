@@ -587,10 +587,29 @@ pub(super) fn restart_after_refusal(
         Ok(()) | Err(CoreError::SessionAlreadyExists { .. }) => Ok(()),
         Err(e) if matches!(e, CoreError::Storage { .. }) => Err(e),
         Err(e) => {
+            if matches!(e, CoreError::UnsupportedProtocolVersion { .. }) {
+                set_note(messenger, peer, NOTE_PEER_NEWER)?;
+            }
             report.errors.push(format!("restarting the session: {e}"));
             Ok(())
         }
     }
+}
+
+/// The note when the contact's bundle is of a version or suite this build
+/// does not support. Shown after "Messages are queued: ". No link and no
+/// version: the relay can serve such a bundle (docs/NET-MESSAGING.md,
+/// section 8).
+pub(super) const NOTE_PEER_NEWER: &str =
+    "this contact uses a newer version of the app: update this app to write to them";
+/// The note when a pinned contact's handshake is of a version or suite this
+/// build does not support.
+pub(super) const NOTE_PEER_NEWER_RESPONDER: &str =
+    "this contact uses a newer version of the app: update this app to talk to them";
+
+/// Sets the note for `peer`; cleared where every note is.
+pub(super) fn set_note(messenger: &NetworkMessenger, peer: &[u8; 32], note: &str) -> Result<(), CoreError> {
+    messenger.update_meta(peer, |m| m.note = note.into())
 }
 
 pub(super) const CONFLICT: u8 = FLAG_CONFLICT;
@@ -1139,6 +1158,9 @@ impl NetworkMessenger {
                               they have to open the app while connected"
                         .into();
                 })?,
+                Err(CoreError::UnsupportedProtocolVersion { .. }) => {
+                    set_note(self, peer, NOTE_PEER_NEWER)?
+                }
                 Err(CoreError::PeerIdentityMismatch) => {
                     self.update_meta(peer, |m| m.flags |= FLAG_IDENTITY_MISMATCH)?
                 }

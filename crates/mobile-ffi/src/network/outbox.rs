@@ -180,12 +180,16 @@ impl NetworkMessenger {
                     wire: m.wire,
                 }
                 .encode();
-                // Longer than a relay stores (tracker R-26): committed by a
-                // build that bounded no message, it would be refused
-                // (TOO_LARGE; past the frame limit, an error that ends the
-                // round) on every try and hold up every message behind it.
-                // Given up instead, never sent: a text then reads
-                // `NotDelivered` (`Abandoned` to `send_text`).
+                // Longer than a relay of this build stores (tracker R-26):
+                // committed by an older build through `send_text` or the raw
+                // `send_message` (never a history text: `chat_send` refuses
+                // one over 16 KiB), it would be refused (TOO_LARGE; past the
+                // frame limit, an error that ends the round) on every try and
+                // hold up every message behind it. Given up instead, never
+                // sent: its send record reads abandoned (`Abandoned` to
+                // `send_text` and `send_message` with its id). A relay with a
+                // smaller limit can still refuse a shorter one with
+                // TOO_LARGE, which then holds the contact like FULL.
                 if env.len() > relay::protocol::MAX_ENVELOPE {
                     self.core.abandon_outgoing(*handle, m.message_id)?;
                     report.errors.push(TOO_LARGE_GIVEN_UP.into());

@@ -208,15 +208,38 @@ there, and so when the owner's rounds ran. What still shows:
   relay-wide counter, which let a client that sends to its own mailbox and
   fetches count how many envelopes the relay stored for anyone in between
   (on a relay with two users, the other one's sends). Their gaps are now
-  time. Two things still show. First, time includes waiting for the
-  relay's one lock (the item above), so the gap between two of one's own
-  numbers shows that wait, measured at the relay without network jitter.
-  Second, a burst of more than one envelope per microsecond gets
-  consecutive numbers, which count the envelopes inside that burst. Measured
-  once (release build, loopback, 4 vCPUs, 16 connections sending 256-byte
-  envelopes as fast as they could, a probe not kept in the tests): without
-  `--db`, 28 of 47,999 neighbouring numbers were consecutive, median gap
-  19 µs; with `--db`, none of 4,799, median gap 176 µs.
+  time, so that exact count, read passively from two numbers, is gone.
+  What still shows:
+  - Other stores, to an active prober. The clock is read under the
+    relay's one lock (`server.rs`, `State::number`, called from `handle`),
+    so a gap that contains another store, or anything else holding the
+    lock (such as the commit of a DELETE, the item above; inferred, not
+    measured), is longer. A client that floods its own mailbox back to
+    back can therefore still mark individual stores by others, though not
+    read their number exactly. Measured once in a review of this change
+    (release build, loopback, 4 vCPUs, two connections flooding their own
+    mailbox while a third stored 200 envelopes): with `--db`, a gap
+    containing one of those envelopes had a median of 551–575 µs against
+    219–243 µs for gaps without one, and 166–177 of the 200 were above the
+    95th percentile of the clean gaps (as were about 140 of 2,799 clean
+    gaps); without `--db`, 37–42 µs against 27 µs. Simple estimators did
+    not recover the count; better ones were not tried.
+  - A burst of more than one envelope per microsecond gets consecutive
+    numbers, which count the envelopes inside that burst. Measured once
+    (release build, loopback, 4 vCPUs, 16 connections sending 256-byte
+    envelopes as fast as they could, a probe not kept in the tests):
+    without `--db`, 28 of 47,999 neighbouring numbers were consecutive,
+    median gap 19 µs; with `--db`, none of 4,799, median gap 176 µs.
+  - The relay host's clock. A number is the wall clock at the relay's start
+    plus the monotonic time since, so any client that stores envelopes to
+    itself and fetches them reads the host's clock offset and its drift,
+    to the microsecond: a clock-skew fingerprint that can link a relay at
+    an onion address (section 3a) to a host seen elsewhere.
+
+  Only numbers kept per mailbox would remove the first two, at the cost of
+  per-key state the relay keeps for as long as it runs (a counter per key
+  that ever received an envelope). That is not done: clock-based numbers
+  were chosen instead.
 - The relay's operator still sees and can delete everything, and can store
   an envelope naming any sender.
 
@@ -931,8 +954,11 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   ran by timing even a GET_BUNDLE), GET_BUNDLE, and what the sequence
   numbers in FETCH results show their reader: the time at which the relay
   stored each envelope, which includes that lock wait, and the count of
-  envelopes inside a burst of more than one per microsecond. They no longer
-  count envelopes stored for others between two of one's own.
+  envelopes inside a burst of more than one per microsecond, and the relay
+  host's clock offset and drift (section 3). Two of one's own numbers no
+  longer give the exact count of envelopes stored for others in between,
+  but a client flooding its own mailbox can still mark individual stores by
+  others through the longer gaps that contain them (section 3).
 - Protection against key-compromise impersonation of refusals. A refusal is
   authenticated by a MAC both parties can make, so whoever holds the
   initiator's identity secret can make one the initiator accepts, and so end
@@ -1496,7 +1522,7 @@ entry per logical message, never written by the ratchet.
 | first contact, identity binding, stranger drop | `tests::network` V1 tests | runtime, local relay over TCP |
 | length padding: a text of every length 0–32,648 bytes, a receipt and a GONE of every count, OPEN, a handshake and a refusal each make exactly one of the eight sizes, the smallest that holds it; a longer text refused; non-zero fill, a `len` past the end and a size off the eight refused, for a payload and for a handshake or refusal envelope; `PAYLOAD_V1` read, never sent; over a relay, every stored envelope (handshake, OPEN, texts at both edges of every size, receipts, a refusal) one of the eight sizes, a retransmission stored once, every text arriving byte for byte, a text too long for the largest size refused before the outbox and before its app id is taken; over a relay, a handshake under another contact's sender dropped, handshake and refusal envelopes with a non-zero fill or their old length dropped and deleted with no effect, messages with bad padding (real session keys) discarded without a receipt while the next text arrives, GONE messages stored at 256 to 16384 bytes | `network::wire` tests (`every_message_and_envelope_is_a_bucket_long`, `padded_bytes_are_decoded_strictly`, `payload_v1_is_still_read_and_never_sent`), `tests::padding` | unit; runtime, local relay over TCP |
 | a SEND of new bytes and a SEND of bytes still stored get the same answer, byte for byte (the one byte OK, frame `00 00 00 01 00`), in memory and with a database, over TCP and over TLS; a stranger resending junk before and after the owner's round (which deletes it) gets the same bytes both times; a SEND of stored bytes waits for a database commit as a new one does (refused, unanswered, by a database that refuses writes) and leaves the stored row unchanged; stored bytes are found through the per-mailbox SHA-256 index, which follows every SEND, DELETE, expiry and restart | `relay` `server::tests::a_new_and_a_duplicate_send_get_byte_identical_answers`, `tests::a_new_and_a_duplicate_send_get_the_same_frame_over_tcp`, `v2_tests::resending_junk_does_not_show_whether_the_owner_has_synced`, `server::tests::a_change_that_cannot_be_stored_is_neither_answered_nor_made`, `disk::tests::rewriting_an_envelope_commits_and_changes_nothing`, `server::tests::a_duplicate_is_found_through_the_digest_index`, `server::tests::the_digest_index_follows_every_change`; answer times: `tests::send_answer_times_still_stored_versus_deleted`, `tests::send_answer_times_new_versus_duplicate` (ignored by default; print, assert nothing about time) | unit; runtime, local relay over TCP and over TLS; timing measured on loopback only |
-| relay sequence numbers (tracker R-33): a new envelope's number is the relay's time in microseconds, or one above the last within one microsecond and after the clock went back, with and without a database, so numbers never repeat or go back; the next number is stored with each envelope, and a restart goes on above it, also after every envelope was deleted, and also when it is an hour ahead of the wall clock (then in time, not one by one); a clock at the end of the range is answered FULL and stores nothing; the gap between two numbers of one mailbox is the time between its two SENDs whatever others stored in between (0 to 999 envelopes a microsecond apart, or 100 in one microsecond) | `relay` `server::tests::numbers_follow_the_clock_and_only_grow`, `server::tests::another_users_traffic_does_not_show_in_the_gap_between_own_numbers`, `server::tests::a_restart_goes_on_above_the_last_number_in_time`, `server::tests::numbers_are_microseconds_of_the_relays_clock`, `server::tests::sequence_numbers_never_wrap` | unit, with a clock the test sets; runtime, local relay over TCP with the real clock; bursts measured once on loopback (section 3) |
+| relay sequence numbers (tracker R-33): a new envelope's number is the relay's time in microseconds, or one above the last within one microsecond and after the clock went back, with and without a database, so numbers never repeat or go back; the next number is stored with each envelope, and a restart goes on above it, also after every envelope was deleted, and also when it is an hour ahead of the wall clock (then in time, not one by one); a clock at the end of the range is answered FULL and stores nothing; the gap between two numbers of one mailbox is the time between its two SENDs whatever others stored in between (0 to 999 envelopes a microsecond apart, or 100 in one microsecond); the resolution is a microsecond (pairs of SENDs some 300 µs apart get numbers neither consecutive nor a whole number of milliseconds apart) | `relay` `server::tests::numbers_follow_the_clock_and_only_grow`, `server::tests::numbers_have_microsecond_resolution`, `server::tests::another_users_traffic_does_not_show_in_the_gap_between_own_numbers`, `server::tests::a_restart_goes_on_above_the_last_number_in_time`, `server::tests::numbers_are_microseconds_of_the_relays_clock`, `server::tests::sequence_numbers_never_wrap` | unit, with a clock the test sets; runtime, local relay over TCP with the real clock; bursts measured once on loopback (section 3) |
 | a message longer than the relay stores (R-26): the raw `send_message` refuses a plaintext over 32,648 bytes and commits nothing; a stored text the relay would refuse (70 KiB) is given up unsent, reads `Abandoned`, and the text after it reaches the peer in the same round; a stored 2 MiB message no longer ends the round, and a text from another contact is received in it; a stored text whose envelope is exactly 64 KiB is still sent and stored, one byte more is given up | `tests::overlong_outbox` | runtime, local relay over TCP |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |

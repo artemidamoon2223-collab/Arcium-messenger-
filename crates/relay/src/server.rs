@@ -205,6 +205,13 @@ fn wall_us() -> u64 {
 /// changes nothing, and gaps between numbers stay the time that passed
 /// between them. A step backwards between two runs is met by
 /// [`Clock::start`]'s floor.
+///
+/// No test can step the wall clock under `Running`: it reads `SystemTime`
+/// and `Instant` itself, with no point to inject either. That a wall-clock
+/// step while running leaves numbers alone rests on reading this code (a
+/// build that read the wall clock on every SEND, even one keeping the start
+/// offset, would pass every test here); `Fixed` tests only the rule of
+/// [`State::number`].
 enum Clock {
     /// `start_us` at `start`, then the monotonic time since.
     Running { start: Instant, start_us: u64 },
@@ -1104,6 +1111,33 @@ mod tests {
         assert!(numbers[0] + 1_000_000 >= before, "{numbers:?} {before}");
         assert!(numbers[1] <= after + 1_000_000, "{numbers:?} {after}");
         assert!(numbers[1] - numbers[0] >= 20_000, "{numbers:?}");
+    }
+
+    /// The numbers' resolution is a microsecond, not a coarser unit: of
+    /// several pairs of SENDs a few hundred microseconds apart over TCP, at
+    /// least one pair gets numbers that are neither consecutive nor a whole
+    /// number of milliseconds apart. A millisecond clock would number such a
+    /// pair either consecutively (the same millisecond, the old counter
+    /// inside it) or a multiple of 1000 apart.
+    #[test]
+    fn numbers_have_microsecond_resolution() {
+        let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
+        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        for i in 0..8u8 {
+            c.send([1; 32], vec![i, 0]).unwrap();
+            std::thread::sleep(Duration::from_micros(300));
+            c.send([1; 32], vec![i, 1]).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let numbers: Vec<u64> = c.fetch([1; 32], 100).unwrap().into_iter().map(|(s, _)| s).collect();
+        relay.stop();
+        assert_eq!(numbers.len(), 16);
+        let fine = numbers
+            .chunks(2)
+            .map(|p| p[1] - p[0])
+            .filter(|d| *d > 1 && d % 1000 != 0)
+            .count();
+        assert!(fine >= 1, "{numbers:?}");
     }
 
     /// A restart goes on above the last number given, also when every

@@ -205,18 +205,24 @@ there, and so when the owner's rounds ran. What still shows:
   which is the relay's time in microseconds, counted from a random origin,
   when it stored the envelope (below). So the mailbox's reader learns when,
   relative to that origin, the relay stored each envelope in it: the time
-  between any two of them, to the microsecond. A number alone shows
-  neither the date nor the wall clock, but one known point does: a reader
-  who also knows, on its own clock, the time of one SEND in the same run of
-  the relay (for example, one it made to its own mailbox and fetched) can
-  convert every number of that run into time on its own clock, to within
-  the drift of the host's clock; the host's wall clock, and so its offset,
-  still does not show. On V2 that reader is the mailbox's owner, who
-  receives those envelopes anyway, or the relay's operator, who sees every
-  time anyway. On V1, in development, anyone can read any mailbox, so
-  anyone learns when each envelope still stored in it was stored, also
-  after the fact; with the relay-wide counter V1 showed their order and
-  count, not their times. The numbers no longer come from one
+  between any two of them stored in one run of the relay, to the
+  microsecond. A number alone shows neither the date nor the wall clock,
+  but one known point does: a reader who also knows, on its own clock, the
+  time of one SEND in the same run (for example, one it made to its own
+  mailbox and fetched) can convert every number of that run into time on
+  its own clock, to within that SEND's round trip plus the drift between
+  the two clocks since, unless the host slept in between (its monotonic
+  clock stops while it sleeps, so later numbers fall short by that time).
+  The host's wall clock, and so its offset, still does not show. On V2
+  that reader is the mailbox's owner, who now learns when each envelope
+  sent to it was stored, also while it was offline (envelopes carry no
+  send time; the app records when it received each), where the counter
+  showed only their order; or the relay's operator, who sees every time
+  anyway. On V1, in development, anyone can read any mailbox, so anyone
+  learns the same of every envelope still stored in it, also after the
+  fact; with the relay-wide counter a V1 reader saw their order and count,
+  not their times (except by probing at the time, between its own
+  probes). The numbers no longer come from one
   relay-wide counter, which let a client that sends to its own mailbox and
   fetches count how many envelopes the relay stored for anyone in between
   (on a relay with two users, the other one's sends). Their gaps are now
@@ -247,7 +253,10 @@ there, and so when the owner's rounds ran. What still shows:
     the host's monotonic time. A client that stores envelopes to itself over a
     long time and compares the gaps with its own clock can estimate how
     fast the host's clock runs against its own (the drift of its
-    oscillator, typically some parts per million): a weaker fingerprint
+    oscillator, typically some parts per million; on a host where NTP
+    corrects the wall clock gradually, which on Linux also changes the
+    monotonic clock's rate, the corrected rate, so the size of a correction
+    can show as a change of rate, though not the offset): a weaker fingerprint
     than a clock offset, which could still help link a relay at an onion
     address (section 3a) to a host seen elsewhere (inferred, not measured).
     Across a restart with `--db`, the gap is the time the relay ran,
@@ -288,11 +297,11 @@ The origin (`server.rs`, `origin`, `ORIGINS`):
   number above 2^53 shows that the relay has run, in all, for at least the
   difference, more than 143 years at 2^54). One SEND whose time a reader
   knows on its own clock still converts every number of its run into time
-  on that clock (the FETCH item above). Every point is above every
-  wall-clock time in microseconds until 2112 and above every number those
-  earlier builds gave. From at most 2^53, a relay reaches `i64::MAX`, the
-  largest number SQLite and a Kotlin `Long` hold as signed values, only
-  after about 292,000 years of running.
+  on that clock, within the bounds of the FETCH item above. Every point is
+  above every wall-clock time in microseconds until 2112 and above every
+  number those earlier builds gave. From at most 2^53, a relay reaches
+  `i64::MAX`, the largest number SQLite and a Kotlin `Long` hold as signed
+  values, only after about 292,000 years of running.
 - A database whose next number lies in that range or above it: the relay
   goes on from that number (stored with every envelope and loaded at
   start), plus the time since the restart, with no new draw.

@@ -49,8 +49,10 @@
 //! it was delivered; they show the mailbox's reader when, relative to the
 //! origin, the relay stored each envelope, and a reader who also knows the
 //! time of one SEND in the same run on its own clock (one of its own SENDs,
-//! say) when on that clock, to within the drift of the host's clock. Only
-//! FETCH and FETCH_AFTER show them. A SEND that stores an envelope and a SEND
+//! say) when on that clock, to within that SEND's round trip plus the drift
+//! between the clocks, unless the host slept in between
+//! (`docs/NET-MESSAGING.md`, section 3). Only FETCH and FETCH_AFTER show
+//! them. A SEND that stores an envelope and a SEND
 //! of bytes already stored for that recipient get the same answer, the one
 //! byte OK: the answer does not show whether the bytes were stored before, so
 //! sending the same envelope again does not tell its sender whether the
@@ -66,12 +68,13 @@
 //! Plain TCP, nothing authenticated: anyone who reaches the relay can read or
 //! delete any mailbox and replace any bundle, and a network observer sees
 //! every key and envelope. Reading a mailbox includes its sequence numbers,
-//! so anyone also learns when the relay stored each envelope still in it, to
-//! the microsecond, after the fact, and with one SEND of its own on its own
-//! clock. A V1 relay answers AUTH with BAD_REQUEST, as an
-//! operation it does not know. V1 is for development builds and tests only
-//! (the failure-injection tests inspect plaintext frames); release builds of
-//! the app accept only V2.
+//! so anyone also learns, after the fact, the time between the stores of any
+//! two envelopes still in it (to the microsecond within one run), and, with
+//! one SEND of its own timed on its own clock, when on that clock each was
+//! stored, to within that SEND's round trip. A V1 relay answers AUTH with
+//! BAD_REQUEST, as an operation it does not know. V1 is for development
+//! builds and tests only (the failure-injection tests inspect plaintext
+//! frames); release builds of the app accept only V2.
 //!
 //! # V2
 //!

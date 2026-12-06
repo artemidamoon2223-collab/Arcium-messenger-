@@ -71,9 +71,13 @@ fn v2_round_trip_send_auth_fetch_delete_and_bundle() {
     let (alice, bob) = (identity(1), identity(2));
     let (one, two) = (env(&alice, b"one"), env(&alice, b"two"));
     let mut sender = authed(&addr, &alice);
-    let s1 = sender.send(bob.pk, one.clone()).unwrap();
-    let s2 = sender.send(bob.pk, two.clone()).unwrap();
-    assert_eq!(sender.send(bob.pk, one.clone()).unwrap(), s1, "duplicate");
+    sender.send(bob.pk, one.clone()).unwrap();
+    sender.send(bob.pk, two.clone()).unwrap();
+    sender.send(bob.pk, one.clone()).unwrap();
+    let stored = relay.stored(&bob.pk);
+    assert_eq!(stored.len(), 2, "the duplicate is stored once");
+    let (s1, s2) = (stored[0].0, stored[1].0);
+    assert_eq!(stored, vec![(s1, one.clone()), (s2, two.clone())]);
 
     let mut b = authed(&addr, &bob);
     assert_eq!(b.fetch(bob.pk, 10).unwrap(), vec![(s1, one), (s2, two.clone())]);
@@ -113,7 +117,8 @@ fn a_wrong_identity_or_auth_key_is_unauthorized_and_changes_nothing() {
     let (relay, addr) = start_v2(RelayConfig::default(), &keys);
     let (bob, mallory, carol) = (identity(2), identity(3), identity(4));
     let one = env(&carol, b"one");
-    let s1 = authed(&addr, &carol).send(bob.pk, one.clone()).unwrap();
+    authed(&addr, &carol).send(bob.pk, one.clone()).unwrap();
+    let s1 = relay.stored(&bob.pk)[0].0;
 
     // Bob's key, Mallory's secret.
     let mut m = conn(&addr);
@@ -143,8 +148,10 @@ fn after_auth_another_owners_mailbox_and_bundle_are_unauthorized() {
     let (alice, bob, carol) = (identity(1), identity(2), identity(4));
     let (for_alice, for_bob) = (env(&carol, b"for alice"), env(&carol, b"for bob"));
     let mut sender = authed(&addr, &carol);
-    let to_alice = sender.send(alice.pk, for_alice.clone()).unwrap();
-    let to_bob = sender.send(bob.pk, for_bob.clone()).unwrap();
+    sender.send(alice.pk, for_alice.clone()).unwrap();
+    sender.send(bob.pk, for_bob.clone()).unwrap();
+    let to_alice = relay.stored(&alice.pk)[0].0;
+    let to_bob = relay.stored(&bob.pk)[0].0;
     let mut a = conn(&addr);
     a.authenticate(alice.pk, dh(&alice.sk)).unwrap();
     a.put_bundle(alice.pk, vec![1; 100]).unwrap();
@@ -168,7 +175,8 @@ fn without_auth_only_get_bundle_is_answered() {
     let keys = RelayKeys::generate().unwrap();
     let (relay, addr) = start_v2(RelayConfig::default(), &keys);
     let (bob, carol) = (identity(2), identity(4));
-    let s = authed(&addr, &carol).send(bob.pk, env(&carol, b"x")).unwrap();
+    authed(&addr, &carol).send(bob.pk, env(&carol, b"x")).unwrap();
+    let s = relay.stored(&bob.pk)[0].0;
     let mut c = conn(&addr);
     assert_eq!(c.get_bundle(bob.pk).unwrap(), None);
     assert!(unauthorized(c.send(bob.pk, env(&carol, b"y"))));
@@ -217,23 +225,69 @@ fn a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner() {
     assert!(unauthorized(claiming.send(bob.pk, env(&alice, b"a"))));
 
     // Her own envelopes are stored, up to the mailbox's limit.
-    let s1 = m.send(bob.pk, env(&mallory, b"1")).unwrap();
-    let s2 = m.send(bob.pk, env(&mallory, b"2")).unwrap();
+    m.send(bob.pk, env(&mallory, b"1")).unwrap();
+    m.send(bob.pk, env(&mallory, b"2")).unwrap();
+    let stored = relay.stored(&bob.pk);
+    assert_eq!(stored.len(), 2);
+    let (s1, s2) = (stored[0].0, stored[1].0);
     assert!(matches!(
         m.send(bob.pk, env(&mallory, b"3")),
         Err(ClientError::Refused(ErrorCode::Full))
     ));
     // A refused SEND is answered UNAUTHORIZED, not FULL, and not with the
-    // sequence number of the same bytes stored by their own sender.
+    // OK their own sender gets for the same bytes.
     assert!(unauthorized(m.send(bob.pk, env(&alice, b"forged"))));
     assert!(unauthorized(anonymous.send(bob.pk, env(&mallory, b"m"))));
     assert!(unauthorized(anonymous.send(bob.pk, env(&mallory, b"1"))));
     assert!(unauthorized(authed(&addr, &alice).send(bob.pk, env(&mallory, b"1"))));
-    assert_eq!(m.send(bob.pk, env(&mallory, b"1")).unwrap(), s1, "its own sender: a duplicate");
+    m.send(bob.pk, env(&mallory, b"1")).expect("its own sender: a duplicate, answered OK");
     assert_eq!(
         relay.stored(&bob.pk),
         vec![(s1, env(&mallory, b"1")), (s2, env(&mallory, b"2"))]
     );
+    relay.stop();
+}
+
+/// The probe of tracker R-9 through SEND answers: a stranger stores junk in
+/// the owner's mailbox, and sends the same bytes again before and after the
+/// owner's round (which deletes junk from strangers). Every answer is the
+/// same frame body, the one byte OK, so the stranger cannot tell from it
+/// whether the owner has synced. With a database, so the duplicate's commit
+/// runs too.
+#[test]
+fn resending_junk_does_not_show_whether_the_owner_has_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = RelayConfig {
+        db: Some(dir.path().join("relay.db")),
+        ..RelayConfig::default()
+    };
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(config, &keys);
+    let (bob, mallory) = (identity(2), identity(3));
+    let send = Request::Send {
+        recipient: bob.pk,
+        envelope: env(&mallory, b"junk"),
+    };
+    let mut m = authed(&addr, &mallory);
+    let first = m.raw_answer(&send).unwrap();
+    let before_round = m.raw_answer(&send).unwrap();
+    let stored = relay.stored(&bob.pk);
+    assert_eq!(stored.len(), 1, "stored once");
+
+    // Bob's round: fetch, and delete what came from a stranger.
+    let mut b = authed(&addr, &bob);
+    let items = b.fetch(bob.pk, 10).unwrap();
+    assert_eq!(items, stored);
+    b.delete(bob.pk, items.iter().map(|(s, _)| *s).collect()).unwrap();
+    assert!(relay.stored(&bob.pk).is_empty());
+
+    let after_round = m.raw_answer(&send).unwrap();
+    assert_eq!(before_round, first, "not synced");
+    assert_eq!(after_round, first, "synced");
+    assert_eq!(first, vec![0]);
+    let again = relay.stored(&bob.pk);
+    assert_eq!(again.len(), 1);
+    assert!(again[0].0 > stored[0].0, "stored again under a new number the answer does not show");
     relay.stop();
 }
 
@@ -300,8 +354,10 @@ fn persistence_works_under_v2() {
     let (bob, carol) = (identity(2), identity(4));
     let (relay, addr) = start_v2(config.clone(), &keys);
     let mut sender = authed(&addr, &carol);
-    let s1 = sender.send(bob.pk, env(&carol, b"one")).unwrap();
-    let s2 = sender.send(bob.pk, env(&carol, b"two")).unwrap();
+    sender.send(bob.pk, env(&carol, b"one")).unwrap();
+    sender.send(bob.pk, env(&carol, b"two")).unwrap();
+    let stored = relay.stored(&bob.pk);
+    let (s1, s2) = (stored[0].0, stored[1].0);
     let mut b = conn(&addr);
     b.authenticate(bob.pk, dh(&bob.sk)).unwrap();
     b.put_bundle(bob.pk, vec![5; 204]).unwrap();

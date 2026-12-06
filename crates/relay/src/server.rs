@@ -16,8 +16,15 @@
 //! SEND to a full mailbox is refused with `FULL`, never by dropping an older
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
-//! keys cannot exhaust its memory or disk. A SEND of bytes identical to an envelope still stored returns the
-//! stored sequence number.
+//! keys cannot exhaust its memory or disk. A SEND of bytes identical to an
+//! envelope still stored for that recipient stores nothing new, and is
+//! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
+//! only after a commit (the stored row written again unchanged), so that
+//! neither the answer's bytes nor the disk write it waits for show whether
+//! the bytes were stored before. Its answer time may still differ a little
+//! (a different SQL statement, an earlier end to the duplicate search);
+//! `docs/NET-MESSAGING.md` gives what was measured. FULL still shows a full
+//! mailbox to a new envelope only.
 //!
 //! A full mailbox is a denial of service anyone who can reach the relay can
 //! cause: on V1 SEND is not authenticated, and on V2 any key may
@@ -692,7 +699,12 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                     short(&recipient),
                     envelope.len()
                 ));
-                return Ok(Response::Accepted { seq: existing });
+                // Answered as a new envelope is, and like it only after a
+                // commit, so the answer does not show that it was stored.
+                if let Some(disk) = s.disk.as_mut() {
+                    disk.rewrite_envelope(existing, &recipient, &envelope, seq)?;
+                }
+                return Ok(Response::Ok);
             }
             let mailbox_len = mailbox.len();
             if mailbox_len >= config.max_mailbox
@@ -720,7 +732,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 .expect("inserted above")
                 .insert(seq, (now, envelope));
             s.next_seq = next;
-            Response::Accepted { seq }
+            Response::Ok
         }
         Request::Fetch { recipient, max } => {
             let items = fetch_after(&mut s, &recipient, 0, max, now, config, &log);
@@ -793,25 +805,73 @@ mod tests {
             )
             .unwrap()
         };
+        let numbers = || -> Vec<u64> {
+            state.lock().unwrap().mailboxes[&[1u8; 32]].keys().copied().collect()
+        };
         assert_eq!(send(1), Response::Error(ErrorCode::Full));
-        assert!(state.lock().unwrap().mailboxes[&[1u8; 32]].is_empty());
+        assert!(numbers().is_empty());
         state.lock().unwrap().next_seq = u64::MAX - 1;
-        assert_eq!(send(2), Response::Accepted { seq: u64::MAX - 1 });
+        assert_eq!(send(2), Response::Ok);
+        assert_eq!(numbers(), [u64::MAX - 1]);
         assert_eq!(send(3), Response::Error(ErrorCode::Full));
-        assert_eq!(
-            send(2),
-            Response::Accepted { seq: u64::MAX - 1 },
-            "duplicate"
-        );
+        assert_eq!(send(2), Response::Ok, "duplicate");
+        assert_eq!(numbers(), [u64::MAX - 1], "the duplicate took no number");
+        assert_eq!(state.lock().unwrap().next_seq, u64::MAX);
+    }
+
+    /// The answer to a SEND does not show whether its bytes were stored
+    /// already: a new envelope and the same bytes again get the same answer
+    /// bytes, the one byte OK, with and without a database. The duplicate
+    /// stores nothing and takes no number; another new envelope still does.
+    #[test]
+    fn a_new_and_a_duplicate_send_get_byte_identical_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        for disk in [None, Some(Disk::open(&dir.path().join("relay.db")).unwrap())] {
+            let with_disk = disk.is_some();
+            let state = Mutex::new(State {
+                next_seq: 1,
+                disk,
+                ..State::default()
+            });
+            let config = RelayConfig::default();
+            let send = |e: &[u8]| {
+                handle(
+                    Request::Send {
+                        recipient: [1; 32],
+                        envelope: e.to_vec(),
+                    },
+                    &state,
+                    &config,
+                )
+                .unwrap()
+                .encode()
+            };
+            let new = send(b"junk");
+            let duplicate = send(b"junk");
+            let another = send(b"other");
+            assert_eq!(duplicate, new, "disk: {with_disk}");
+            assert_eq!(another, new, "disk: {with_disk}");
+            assert_eq!(new, vec![0], "disk: {with_disk}");
+            let s = state.lock().unwrap();
+            let stored: Vec<(u64, &[u8])> =
+                s.mailboxes[&[1u8; 32]].iter().map(|(k, (_, v))| (*k, v.as_slice())).collect();
+            assert_eq!(stored, [(1, &b"junk"[..]), (2, &b"other"[..])], "disk: {with_disk}");
+            assert_eq!(s.next_seq, 3, "disk: {with_disk}");
+        }
     }
 
     /// A change the database refuses is not answered and not made in
     /// memory either: no envelope, no sequence number used, no bundle, and a
-    /// stored envelope is not deleted.
+    /// stored envelope is not deleted. A SEND of stored bytes, which changes
+    /// nothing, is not answered either: it waits for a commit as a new one does.
     #[test]
     fn a_change_that_cannot_be_stored_is_neither_answered_nor_made() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("relay.db");
+        Disk::open(&path)
+            .unwrap()
+            .store_envelope(1, &[1; 32], now_ms(), &[9], 2)
+            .unwrap();
         let mut mailbox = BTreeMap::new();
         mailbox.insert(1u64, (Instant::now(), vec![9u8]));
         let state = Mutex::new(State {
@@ -830,6 +890,17 @@ mod tests {
             &config,
         );
         assert!(send.is_err(), "{send:?}");
+        // The same bytes as the stored envelope: answered, like a new one,
+        // only after a commit, so not answered either.
+        let duplicate = handle(
+            Request::Send {
+                recipient: [1; 32],
+                envelope: vec![9],
+            },
+            &state,
+            &config,
+        );
+        assert!(duplicate.is_err(), "{duplicate:?}");
         let put = handle(
             Request::PutBundle {
                 owner: [1; 32],
@@ -908,9 +979,14 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(send(1, 6, 1), Response::Accepted { seq: 1 });
+        let numbers = |to: u8| -> Vec<u64> {
+            state.lock().unwrap().mailboxes[&[to; 32]].keys().copied().collect()
+        };
+        assert_eq!(send(1, 6, 1), Response::Ok);
+        assert_eq!(numbers(1), [1]);
         assert_eq!(send(2, 5, 2), Response::Error(ErrorCode::Full), "another mailbox, same cap");
-        assert_eq!(send(2, 4, 3), Response::Accepted { seq: 2 });
+        assert_eq!(send(2, 4, 3), Response::Ok);
+        assert_eq!(numbers(2), [2]);
         handle(
             Request::Delete {
                 recipient: [1; 32],
@@ -921,6 +997,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.lock().unwrap().total_bytes, 4);
-        assert_eq!(send(3, 6, 4), Response::Accepted { seq: 3 });
+        assert_eq!(send(3, 6, 4), Response::Ok);
+        assert_eq!(numbers(3), [3]);
     }
 }

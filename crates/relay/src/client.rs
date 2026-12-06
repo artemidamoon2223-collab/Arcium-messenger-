@@ -389,16 +389,26 @@ impl Connection {
         }
     }
 
-    /// Stores `envelope` for `recipient`; the relay's sequence number for it.
+    /// Stores `envelope` for `recipient`. `Ok` also when the relay already
+    /// held these bytes for `recipient`: the answer is the same either way.
     /// This is transport acceptance only, not delivery.
-    pub fn send(&mut self, recipient: Key, envelope: Vec<u8>) -> Result<u64, ClientError> {
+    pub fn send(&mut self, recipient: Key, envelope: Vec<u8>) -> Result<(), ClientError> {
         match self.call(&Request::Send {
             recipient,
             envelope,
         })? {
-            Response::Accepted { seq } => Ok(seq),
+            Response::Ok => Ok(()),
             _ => Err(ClientError::Unexpected),
         }
+    }
+
+    /// Test aid: sends `req` and returns the relay's answer body as it came,
+    /// undecoded.
+    #[cfg(test)]
+    pub(crate) fn raw_answer(&mut self, req: &Request) -> Result<Vec<u8>, ClientError> {
+        self.transport.socket().deadline = Instant::now() + self.request_deadline;
+        write_frame(&mut self.transport, &req.encode())?;
+        Ok(read_frame(&mut self.transport)?.ok_or_else(closed)?)
     }
 
     pub fn fetch(&mut self, recipient: Key, max: u16) -> Result<Vec<(u64, Vec<u8>)>, ClientError> {

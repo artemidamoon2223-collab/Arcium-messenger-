@@ -10,7 +10,7 @@
 //! request                                   response
 //! 1 PUT_BUNDLE owner(32) bundle             0 OK
 //! 2 GET_BUNDLE owner(32)                    0 OK bundle | 1 NOT_FOUND
-//! 3 SEND recipient(32) envelope             0 OK seq(8)
+//! 3 SEND recipient(32) envelope             0 OK
 //! 4 FETCH recipient(32) max(2)              0 OK count(2) {seq(8) len(4) envelope}*
 //! 5 DELETE recipient(32) count(2) seq(8)*   0 OK
 //! 6 FETCH_AFTER recipient(32) after(8) max(2)
@@ -34,7 +34,13 @@
 //! Sequence numbers are assigned by one relay, start at 1 and only grow; a
 //! relay that has used `u64::MAX` refuses further SENDs with FULL rather than
 //! wrap. They are transport positions only: they say nothing about who sent
-//! an envelope, whether it is authentic, or whether it was delivered.
+//! an envelope, whether it is authentic, or whether it was delivered. Only
+//! FETCH and FETCH_AFTER show them. A SEND that stores an envelope and a SEND
+//! of bytes already stored for that recipient get the same answer, the one
+//! byte OK: the answer does not show whether the bytes were stored before, so
+//! sending the same envelope again does not tell its sender whether the
+//! recipient has deleted it since. (A full mailbox still answers new bytes
+//! FULL and stored ones OK.)
 //!
 //! FETCH_AFTER was added after FETCH. A relay that predates it answers it
 //! with BAD_REQUEST, as it answers every operation byte it does not know;
@@ -171,10 +177,10 @@ pub enum ErrorCode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
+    /// The answer to PUT_BUNDLE, SEND, DELETE and AUTH.
     Ok,
     Bundle(Vec<u8>),
     NotFound,
-    Accepted { seq: u64 },
     Items(Vec<(u64, Vec<u8>)>),
     Error(ErrorCode),
 }
@@ -363,10 +369,6 @@ impl Response {
                 out.extend_from_slice(b);
             }
             Response::NotFound => out.push(1),
-            Response::Accepted { seq } => {
-                out.push(0);
-                out.extend_from_slice(&seq.to_be_bytes());
-            }
             Response::Items(items) => {
                 out.push(0);
                 out.extend_from_slice(&(items.len() as u16).to_be_bytes());
@@ -391,11 +393,11 @@ impl Response {
         let mut c = Cursor(body);
         let resp = match c.u8()? {
             0 => match req {
-                Request::PutBundle { .. } | Request::Delete { .. } | Request::Auth { .. } => {
-                    Response::Ok
-                }
+                Request::PutBundle { .. }
+                | Request::Send { .. }
+                | Request::Delete { .. }
+                | Request::Auth { .. } => Response::Ok,
                 Request::GetBundle { .. } => Response::Bundle(c.rest().to_vec()),
-                Request::Send { .. } => Response::Accepted { seq: c.u64()? },
                 Request::Fetch { .. } | Request::FetchAfter { .. } => {
                     let n = c.u16()?;
                     let mut items = Vec::with_capacity(n as usize);
@@ -490,8 +492,8 @@ mod tests {
         let items = Response::Items(vec![(1, vec![1, 2]), (9, vec![])]);
         assert_eq!(Response::decode(fetch, &items.encode()).unwrap(), items);
         assert_eq!(Response::decode(&reqs[5], &items.encode()).unwrap(), items);
-        let acc = Response::Accepted { seq: 42 };
-        assert_eq!(Response::decode(&reqs[2], &acc.encode()).unwrap(), acc);
+        assert_eq!(Response::Ok.encode(), vec![0]);
+        assert_eq!(Response::decode(&reqs[2], &[0]).unwrap(), Response::Ok);
         assert_eq!(
             Response::decode(&reqs[1], &Response::NotFound.encode()).unwrap(),
             Response::NotFound
@@ -528,6 +530,14 @@ mod tests {
             tag: [0; 32],
         };
         assert!(Response::decode(&auth, &[0, 0]).is_err());
+        // Nor does a SEND answer: the sequence number it once carried is
+        // refused, not ignored.
+        let send = Request::Send {
+            recipient: [0; 32],
+            envelope: vec![1],
+        };
+        assert!(Response::decode(&send, &[0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err());
+        assert!(Response::decode(&send, &[0, 0]).is_err());
         for hello in [
             vec![],
             vec![2],

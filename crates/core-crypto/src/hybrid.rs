@@ -1,5 +1,6 @@
 // Post-quantum hybrid KEM: X25519 + ML-KEM-768 (FIPS 203).
-// Shared secret = HKDF-SHA256(x25519_ss || ml_kem_ss) → 64 bytes.
+// Shared secret = HKDF-SHA256(x25519_ss || ml_kem_ss || eph_pk || ml_ct ||
+// recipient_x25519_pk || recipient_ml_kem_pk) → 64 bytes (`combine_secrets`).
 // Intended for v1.1; ML-KEM is quantum-resistant, X25519 provides
 // classical security.
 //

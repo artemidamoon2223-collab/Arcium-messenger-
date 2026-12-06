@@ -486,8 +486,11 @@ that falls back to an older version on a refusal of reason 4, or on an older
 bundle the relay replays, gives the relay the means to hold two later builds
 on the older version. A later version must decide and document its own rule
 against that (for example a per-contact minimum version that only goes up).
-Today there is only version 1, so there is no weaker state to fall back to. A bundle is likewise checked for its version and suite before its
-length (`unpack_prekey_bundle`; `unpack_initiator_handshake` the same): a
+Today there is only version 1, so there is no weaker state to fall back to.
+A later build must also keep retransmitting a handshake that is not yet
+confirmed, as this one does: the answer and the note here are limited to
+one per contact per 10 minutes, so a single handshake may get neither. A
+bundle is likewise checked for its version and suite before its length (`unpack_prekey_bundle`; `unpack_initiator_handshake` the same): a
 bundle of another version is `UnsupportedProtocolVersion` at any length, a
 version-1 one of a wrong length still `InvalidPrekeyBundle`.
 
@@ -911,11 +914,16 @@ only the first can be accepted.
   its whole envelope body as received, since this build cannot parse it; it
   carries nothing about this device's own version or build. When a refusal
   is queued (not for a handshake the limit leaves unanswered, so a flood
-  writes nothing), the contact's conversation gets the note "this contact uses a newer version of the app:
-  update this app to talk to them" (shown after "Messages are queued: ");
-  notes are cleared where they always are, so it does not stay while a
-  session with the contact exists. A stranger's such handshake is deleted
-  unanswered and sets no note, as any envelope from a stranger.
+  writes nothing), the contact's conversation gets the note "this contact
+  uses a newer version of the app: update this app to talk to them" (shown
+  after "Messages are queued: "); notes are cleared where they always are,
+  so it does not stay while a session with the contact exists. So the note
+  can lag: a genuine handshake of a later version sets none while the
+  contact's refusal slot is taken (a refusal of any reason in the last 10
+  minutes, or one still queued), and the note appears only when that
+  handshake is retransmitted after the interval. A stranger's such
+  handshake is deleted unanswered and sets no note, as any envelope from a
+  stranger.
 - The initiator acts on a refusal only if its tag checks for the sender's
   pinned identity key and ours, it names those two keys, and it names the
   handshake of our own session with the sender, on which nothing was received
@@ -1087,9 +1095,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   this device show "update this app to write to them", and whoever can store
   an envelope naming a pinned contact as its sender (the operator; on V1,
   anyone) can make it show "update this app to talk to them" (it then stays
-  until a session with that contact exists, or the user resets the session)
-  and draw a
-  refusal of reason 4 to that contact, which the contact drops since it names
+  until a session with that contact exists, the user resets the session or
+  resolves a session conflict, or the missing-bundle note replaces it) and
+  draw a refusal of reason 4 to that contact, which the contact drops since it names
   no handshake of its own. Such a refusal takes the per-contact refusal slot
   for 10 minutes, as a forged version-1 handshake already does. The notes
   carry no link and no version number; withholding the bundle or the

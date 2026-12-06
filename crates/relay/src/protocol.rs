@@ -70,11 +70,12 @@
 //! every key and envelope. Reading a mailbox includes its sequence numbers,
 //! so anyone also learns, after the fact, the time between the stores of any
 //! two envelopes still in it (to the microsecond within one run), and, with
-//! one SEND of its own timed on its own clock, when on that clock each was
-//! stored, to within that SEND's round trip. A V1 relay answers AUTH with
-//! BAD_REQUEST, as an operation it does not know. V1 is for development
-//! builds and tests only (the failure-injection tests inspect plaintext
-//! frames); release builds of the app accept only V2.
+//! one SEND of its own timed on its own clock, when on that clock each
+//! envelope of that run was stored, to within that SEND's round trip plus
+//! the drift between the clocks, unless the host slept in between. A V1
+//! relay answers AUTH with BAD_REQUEST, as an operation it does not know.
+//! V1 is for development builds and tests only (the failure-injection tests
+//! inspect plaintext frames); release builds of the app accept only V2.
 //!
 //! # V2
 //!

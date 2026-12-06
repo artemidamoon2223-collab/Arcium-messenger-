@@ -205,8 +205,8 @@ there, and so when the owner's rounds ran. What still shows:
   which is the relay's time in microseconds, counted from a random origin,
   when it stored the envelope (below). So the mailbox's reader learns when,
   relative to that origin, the relay stored each envelope in it: the time
-  between any two of them stored in one run of the relay, to the
-  microsecond. A number alone shows neither the date nor the wall clock,
+  between any two of them stored in one run of the relay (without the host
+  sleeping in between), to the microsecond. A number alone shows neither the date nor the wall clock,
   but one known point does: a reader who also knows, on its own clock, the
   time of one SEND in the same run (for example, one it made to its own
   mailbox and fetched) can convert every number of that run into time on
@@ -217,8 +217,8 @@ there, and so when the owner's rounds ran. What still shows:
   that reader is the mailbox's owner, who now learns when each envelope
   sent to it was stored, also while it was offline (envelopes carry no
   send time; the app records when it received each), where the counter
-  showed only their order; or the relay's operator, who sees every time
-  anyway. On V1, in development, anyone can read any mailbox, so anyone
+  showed their order and count, not their times; or the relay's operator,
+  who sees every time anyway. On V1, in development, anyone can read any mailbox, so anyone
   learns the same of every envelope still stored in it, also after the
   fact; with the relay-wide counter a V1 reader saw their order and count,
   not their times (except by probing at the time, between its own

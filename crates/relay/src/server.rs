@@ -196,7 +196,8 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 ///   the relay has run: 52 bits wide (about 143 years), far more than any
 ///   uptime. A reader who knows the time of one SEND in a run on its own
 ///   clock can still convert that run's numbers to time on that clock, to
-///   within that SEND's round trip; the host's wall clock does not show
+///   within that SEND's round trip plus the drift between the clocks,
+///   unless the host slept in between; the host's wall clock does not show
 ///   (`docs/NET-MESSAGING.md`, section 3).
 /// - Above every wall-clock time in microseconds until the year 2112 (2^52
 ///   µs after 1970), so a number cannot be mistaken for the present time

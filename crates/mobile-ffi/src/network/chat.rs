@@ -704,6 +704,17 @@ impl NetworkMessenger {
     /// after an error the caller repeats the call with the same id.
     /// `sync_conversations` starts a session if none exists, and transmits.
     /// An id `send_text` used for this peer is refused (see `send_text`).
+    ///
+    /// Once the text is recorded, the entry is returned even if the refresh
+    /// after it fails, for instance in the commit to the outbox, which
+    /// leaves it `Queued` until a later refresh commits it. (Returning that
+    /// error made an application show a recorded text as not saved, and a
+    /// text edited and sent again went out as well as the first.)
+    /// `RepeatableOutcomeUnknown` means the text may have been recorded: the
+    /// commit that records it failed (it may have taken effect all the same),
+    /// or the entry could not be read back after it. Any other error means
+    /// this call did not record the text. In every case the same call with
+    /// the same id reports what is stored.
     pub fn chat_send(
         &self,
         peer: Vec<u8>,
@@ -711,6 +722,9 @@ impl NetworkMessenger {
         text: String,
     ) -> Result<ChatEntry, CoreError> {
         let key = peer_key(&peer)?;
+        let maybe_recorded = || CoreError::RepeatableOutcomeUnknown {
+            session_id: handle_of(&key),
+        };
         self.require_contact(&key)?;
         if app_id.is_empty() || app_id.len() > 63 {
             return Err(invalid("app id must be 1 to 63 bytes"));
@@ -767,14 +781,25 @@ impl NetworkMessenger {
                         open.insert(seq);
                         tx.put(&open_key(&key), &open.encode())?;
                     }
-                    tx.commit()?;
+                    // A failed `COMMIT` may have taken effect
+                    // (`StoreTransaction::commit`).
+                    tx.commit().map_err(|_| maybe_recorded())?;
                     crash_point("chat_after_queue");
+                    #[cfg(test)]
+                    test_hooks::chat_send_after_queue();
                     seq
                 }
             }
         };
-        self.refresh(&key)?;
-        Ok(self.entry(&key, seq)?.public())
+        // Recorded, so no error from here on may read as "not recorded". An
+        // error of this refresh is not returned: the entry stays as far as
+        // the refresh got (`Queued` if not committed), and the next refresh,
+        // in `chat_entries` or in a round, recovers the session if need be
+        // and goes on from there.
+        let _ = self.refresh(&key);
+        self.entry(&key, seq)
+            .map(|e| e.public())
+            .map_err(|_| maybe_recorded())
     }
 
     /// Records that the user has seen everything in the conversation so far.
@@ -1701,6 +1726,7 @@ pub(crate) mod test_hooks {
     thread_local! {
         static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_RECORD: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static AFTER_QUEUE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static META_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
     }
@@ -1714,6 +1740,19 @@ pub(crate) mod test_hooks {
 
     pub(super) fn chat_send_before_record() {
         if let Some(f) = BEFORE_RECORD.with(|h| h.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    /// Runs `f` once, on this thread, in the next `chat_send` on this thread
+    /// that records a new entry, right after the transaction that records it
+    /// committed and before the refresh that commits it to the outbox.
+    pub(crate) fn set_chat_send_after_queue(f: impl FnOnce() + 'static) {
+        AFTER_QUEUE.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn chat_send_after_queue() {
+        if let Some(f) = AFTER_QUEUE.with(|h| h.borrow_mut().take()) {
             f();
         }
     }

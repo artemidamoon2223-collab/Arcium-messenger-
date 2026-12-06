@@ -1,8 +1,9 @@
 # CLAUDE.md — Arcium Messenger
 
-Анонимный E2E-мессенджер для Android: Rust-ядро в `crates/`, Anchor-программа
-и Arcis-circuit в `arcium-psi/`, приложение в `android/`, документация и трекер
-находок в `docs/`. Карта репозитория:
+E2E-мессенджер для Android; анонимность перед релеем — цель, пока не
+обеспечена (`docs/NET-MESSAGING.md`, §8). Rust-ядро в `crates/`,
+Anchor-программа и Arcis-circuit в `arcium-psi/`, приложение в `android/`,
+документация и трекер находок в `docs/`. Карта репозитория:
 `.claude/skills/engineering-code-review/references/repo-map.md`.
 
 С владельцем — по-русски. Код, комментарии, коммиты и PR — по-английски.
@@ -216,8 +217,10 @@ cd arcium-psi/tests && npx mocha --require ts-node/register 'src/crypto.test.ts'
   владельца, называющему PR. Зелёный CI указанием не является. Хук
   `.claude/hooks/guard.py` спрашивает владельца перед известными путями мёрджа
   и записи в `main`; это страховка, а не замена правилу.
-- Состав required status checks на `main` доступными инструментами не читается;
-  не выводи его по косвенным признакам.
+- Состав required status checks на `main` читай из
+  `gh api repos/{owner}/{repo}/branches/main` (поле `protection`) и
+  `gh api repos/{owner}/{repo}/rules/branches/main` (rulesets); подробные пути
+  защиты отвечают 403. Не выводи его по косвенным признакам.
 - RUSTSEC-2023-0071 (rsa 0.9): ignore в `.cargo/audit.toml` снимать, только
   когда upstream выпустит исправление; пересмотреть на security-аудите (как и
   RUSTSEC-2026-0387) и перед тем, как Tor войдёт в приложение (тогда rsa попадёт

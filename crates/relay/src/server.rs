@@ -77,7 +77,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rand_core::{OsRng, RngCore};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -189,64 +189,83 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// Microseconds since the Unix epoch on the wall clock, now: 0 before the
-/// epoch, `u64::MAX` past what a `u64` holds (about the year 586,500).
-fn wall_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+/// Where a relay's numbers start when nothing it holds says otherwise: a
+/// point drawn uniformly from these microseconds, `[2^52, 2^53)`.
+///
+/// - Random, so a number shows neither the wall clock nor how long the relay
+///   has run: 52 bits wide (about 143 years), far more than any uptime.
+/// - Above every wall-clock time in microseconds until the year 2112 (2^52
+///   µs after 1970), so a number cannot be mistaken for the present time
+///   (it reads as a date between 2112 and 2255), and above every number an
+///   earlier build gave (a counter from 1, or the wall clock), so a database
+///   from one goes on upwards ([`origin`]).
+/// - At most 2^53: from there a relay reaches `i64::MAX`, the largest number
+///   SQLite and a Kotlin `Long` hold as a signed value, only after about
+///   292,000 years of running, and `u64::MAX` after about 584,000.
+const ORIGINS: std::ops::Range<u64> = 1 << 52..1 << 53;
+
+/// The number this run of a relay counts from: `next_seq`, one above the
+/// last number its database holds, if that lies in or above [`ORIGINS`]; a
+/// fresh random point of [`ORIGINS`] otherwise. Otherwise means a fresh
+/// relay, a relay without a database (every start draws anew), and a
+/// database an earlier build numbered with a counter from 1 or with the
+/// wall clock: going on from those would show how long the relay has run,
+/// or the wall clock at the upgrade, and every point of [`ORIGINS`] is above
+/// them. So a run never starts below a number given before.
+fn origin(next_seq: u64) -> io::Result<u64> {
+    if next_seq >= ORIGINS.start {
+        return Ok(next_seq);
+    }
+    let mut bytes = [0u8; 8];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|e| io::Error::other(format!("no randomness for the sequence origin: {e}")))?;
+    let width = ORIGINS.end - ORIGINS.start;
+    Ok(ORIGINS.start + (u64::from_le_bytes(bytes) & (width - 1)))
 }
 
-/// The time sequence numbers follow, in microseconds.
-///
-/// Not the wall clock itself: the wall clock is read once, when the relay
-/// starts, and the monotonic clock's time since then is added to it. A step
-/// of the wall clock while the relay runs (backwards or forwards) therefore
-/// changes nothing, and gaps between numbers stay the time that passed
-/// between them. A step backwards between two runs is met by
-/// [`Clock::start`]'s floor.
-///
-/// No test can step the wall clock under `Running`: it reads `SystemTime`
-/// and `Instant` itself, with no point to inject either. That a wall-clock
-/// step while running leaves numbers alone rests on reading this code (a
-/// build that read the wall clock on every SEND, even one keeping the start
-/// offset, would pass every test here); `Fixed` tests only the rule of
-/// [`State::number`].
-enum Clock {
-    /// `start_us` at `start`, then the monotonic time since.
-    Running { start: Instant, start_us: u64 },
-    /// Test aid: stands at this value until a test moves it.
+/// The relay's clocks: the monotonic clock, the only time sequence numbers
+/// read, and the wall clock, read only for the time stored with an envelope
+/// in the database (from which a restart computes its age, `crate::disk`).
+enum TimeSource {
+    /// The operating system's: the monotonic clock since `base`, and the
+    /// wall clock.
+    System { base: Instant },
+    /// Test aid: both clocks stand where a test puts them, so a test can step
+    /// the wall clock while the relay runs.
     #[cfg(test)]
-    Fixed(u64),
+    Fake { monotonic_us: u64, wall_ms: u64 },
 }
 
-impl Clock {
-    /// A clock that reads the wall clock now, or `floor` if that is later,
-    /// and runs from there: a relay that loaded numbers given while its
-    /// wall clock was ahead (or that clock has gone back since) goes on from
-    /// them in time, not one by one.
-    fn start(floor: u64) -> Self {
-        Clock::Running {
-            start: Instant::now(),
-            start_us: wall_us().max(floor),
-        }
+impl TimeSource {
+    fn system() -> Self {
+        TimeSource::System { base: Instant::now() }
     }
 
-    fn now_us(&self) -> u64 {
+    /// Microseconds of monotonic time since this source was made. It never
+    /// goes back, and a step of the wall clock does not move it.
+    fn monotonic_us(&self) -> u64 {
         match self {
-            Clock::Running { start, start_us } => {
-                let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
-                start_us.saturating_add(elapsed)
-            }
+            TimeSource::System { base } => u64::try_from(base.elapsed().as_micros()).unwrap_or(u64::MAX),
             #[cfg(test)]
-            Clock::Fixed(us) => *us,
+            TimeSource::Fake { monotonic_us, .. } => *monotonic_us,
+        }
+    }
+
+    /// Milliseconds since the Unix epoch on the wall clock. Never read for
+    /// a sequence number.
+    fn wall_ms(&self) -> u64 {
+        match self {
+            TimeSource::System { .. } => now_ms(),
+            #[cfg(test)]
+            TimeSource::Fake { wall_ms, .. } => *wall_ms,
         }
     }
 }
 
-impl Default for Clock {
+impl Default for TimeSource {
     fn default() -> Self {
-        Clock::start(0)
+        TimeSource::system()
     }
 }
 
@@ -255,9 +274,11 @@ struct State {
     /// One above the last sequence number given (or loaded): the lowest the
     /// next one may be.
     next_seq: u64,
-    /// A new envelope's number is the larger of `next_seq` and this clock's
-    /// time ([`State::number`]).
-    clock: Clock,
+    /// What this run's numbers count from ([`origin`]).
+    origin: u64,
+    /// A new envelope's number is the larger of `next_seq` and `origin`
+    /// plus this source's monotonic time ([`State::number`]).
+    time: TimeSource,
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
@@ -270,13 +291,14 @@ struct State {
 impl State {
     /// The number for a new envelope, and the `next_seq` that follows it;
     /// `None` once a number would have to pass `u64::MAX`. The number is the
-    /// clock's time in microseconds unless that is not above every number
-    /// given before: then it is one above the last. So numbers only grow,
-    /// across clock steps and restarts, and their gaps are time that
-    /// passed, not envelopes stored for anyone in between, except within a
-    /// burst of more than one envelope per microsecond.
+    /// origin plus the monotonic microseconds since this run started, unless
+    /// that is not above every number given before: then it is one above the
+    /// last. The wall clock is not read. So numbers only grow, whatever the
+    /// wall clock does, and their gaps are time that passed, not envelopes
+    /// stored for anyone in between, except within a burst of more than one
+    /// envelope per microsecond.
     fn number(&self) -> Option<(u64, u64)> {
-        let seq = self.next_seq.max(self.clock.now_us());
+        let seq = self.next_seq.max(self.origin.saturating_add(self.time.monotonic_us()));
         Some((seq, seq.checked_add(1)?))
     }
 
@@ -445,7 +467,8 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
         initial.bundles.extend(loaded.bundles);
         initial.disk = Some(disk);
     }
-    initial.clock = Clock::start(initial.next_seq);
+    initial.origin = origin(initial.next_seq)?;
+    initial.time = TimeSource::system();
     let addr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let conns = Arc::new(Mutex::new(HashMap::new()));
@@ -860,8 +883,9 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 envelope.len()
             ));
             // Committed before it is stored in memory and answered.
+            let stored_at_ms = s.time.wall_ms();
             if let Some(disk) = s.disk.as_mut() {
-                disk.store_envelope(seq, &recipient, now_ms(), &envelope, next)?;
+                disk.store_envelope(seq, &recipient, stored_at_ms, &envelope, next)?;
             }
             s.total_bytes += envelope.len();
             s.mailboxes
@@ -958,7 +982,7 @@ mod tests {
         // A clock at the end of the range refuses too, rather than wrap.
         let state = Mutex::new(State {
             next_seq: 1,
-            clock: Clock::Fixed(u64::MAX),
+            time: fake(u64::MAX),
             ..State::default()
         });
         let refused = handle(
@@ -974,10 +998,19 @@ mod tests {
         assert_eq!(state.lock().unwrap().next_seq, 1);
     }
 
-    /// Sends `envelope` to `to` through [`handle`] with the relay's clock at
-    /// `at` microseconds, and returns the answer.
+    /// A time source whose monotonic clock stands at `monotonic_us`, and
+    /// whose wall clock stands at the real one's time now.
+    fn fake(monotonic_us: u64) -> TimeSource {
+        TimeSource::Fake {
+            monotonic_us,
+            wall_ms: now_ms(),
+        }
+    }
+
+    /// Sends `envelope` to `to` through [`handle`] with the relay's time at
+    /// `at` microseconds past its origin, and returns the answer.
     fn send_at(state: &Mutex<State>, at: u64, to: u8, envelope: &[u8]) -> Response {
-        state.lock().unwrap().clock = Clock::Fixed(at);
+        state.lock().unwrap().time = fake(at);
         handle(
             Request::Send {
                 recipient: [to; 32],
@@ -1006,9 +1039,10 @@ mod tests {
         items.into_iter().map(|(seq, _)| seq).collect()
     }
 
-    /// A new envelope's number is the relay's time in microseconds; within
-    /// one microsecond, and after the clock went back, it is one above the
-    /// last number instead, so numbers never repeat or go back. With a
+    /// A new envelope's number is the relay's time in microseconds (here
+    /// with origin 0); within one microsecond, and when the time read is
+    /// behind the last number, it is one above the last number instead, so
+    /// numbers never repeat or go back. With a
     /// database, the next number is stored with each envelope. A duplicate
     /// takes no number.
     #[test]
@@ -1032,7 +1066,7 @@ mod tests {
             send_at(&state, T + 2, 1, b"behind");
             // The same bytes again: no number taken.
             send_at(&state, T + 3, 1, b"behind");
-            // The clock stepped back an hour.
+            // The time read is an hour behind (the rule holds even then).
             send_at(&state, T - 3_600_000_000, 1, b"stepped back");
             // Past the last number: the clock's time again.
             send_at(&state, T + 1000, 1, b"later");
@@ -1092,25 +1126,79 @@ mod tests {
         assert_eq!(own[1] - own[0], GAP);
     }
 
-    /// The relay's own clock: a number is the wall clock's microseconds
-    /// since the Unix epoch, near when its SEND was answered, and two
-    /// numbers given 20 ms apart are about 20 ms apart, over TCP.
+    /// Numbers count from a random origin, not from the wall clock: each
+    /// relay without a database draws its own origin in `ORIGINS`, its
+    /// numbers lie there (plus the time it has run), far from the wall
+    /// clock's microseconds, and two relays' origins differ. Two numbers given
+    /// 20 ms apart are about 20 ms apart, over TCP.
     #[test]
-    fn numbers_are_microseconds_of_the_relays_clock() {
-        let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
-        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
-        let before = wall_us();
-        c.send([1; 32], vec![1]).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
-        c.send([1; 32], vec![2]).unwrap();
-        let after = wall_us();
-        let numbers: Vec<u64> = c.fetch([1; 32], 10).unwrap().into_iter().map(|(s, _)| s).collect();
-        relay.stop();
-        assert_eq!(numbers.len(), 2);
-        // A second's margin for the monotonic and the wall clock to differ.
-        assert!(numbers[0] + 1_000_000 >= before, "{numbers:?} {before}");
-        assert!(numbers[1] <= after + 1_000_000, "{numbers:?} {after}");
-        assert!(numbers[1] - numbers[0] >= 20_000, "{numbers:?}");
+    fn numbers_count_from_a_random_origin_not_the_wall_clock() {
+        let mut origins = Vec::new();
+        for _ in 0..3 {
+            let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
+            let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+            c.send([1; 32], vec![1]).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            c.send([1; 32], vec![2]).unwrap();
+            let numbers: Vec<u64> = c.fetch([1; 32], 10).unwrap().into_iter().map(|(s, _)| s).collect();
+            let origin = relay.state.lock().unwrap().origin;
+            relay.stop();
+            assert!(ORIGINS.contains(&origin), "{origin}");
+            assert_eq!(numbers.len(), 2);
+            // A minute of running at most, here.
+            assert!(numbers[0] >= origin && numbers[1] < origin + 60_000_000, "{numbers:?} {origin}");
+            let wall_us = now_ms() * 1000;
+            let year_us = 365 * 24 * 3600 * 1_000_000;
+            assert!(numbers[0].abs_diff(wall_us) > year_us, "{numbers:?} near the wall clock {wall_us}");
+            assert!(numbers[1] - numbers[0] >= 20_000, "{numbers:?}");
+            origins.push(origin);
+        }
+        // Equal origins by chance: about one in 2^52 per pair.
+        origins.sort_unstable();
+        origins.dedup();
+        assert_eq!(origins.len(), 3, "{origins:?}");
+    }
+
+    /// The wall clock stepping back and forward while the relay runs moves no
+    /// number: numbers are the origin plus the monotonic time, exactly, with
+    /// and without a database (where the wall clock gives the time stored
+    /// with each envelope, so the relay does read it).
+    #[test]
+    fn a_wall_clock_step_while_running_changes_no_number() {
+        const ORIGIN: u64 = (1 << 52) + 123_456_789;
+        let wall = now_ms();
+        let hour = 3_600_000;
+        let steps = [
+            (100, wall),
+            (250, wall - hour),
+            (400, wall + 24 * hour),
+            (550, wall - 365 * 24 * hour),
+            (700, wall),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for disk in [None, Some(Disk::open(&dir.path().join("relay.db")).unwrap())] {
+            let with_disk = disk.is_some();
+            let state = Mutex::new(State {
+                next_seq: 1,
+                origin: ORIGIN,
+                disk,
+                ..State::default()
+            });
+            for (i, (monotonic_us, wall_ms)) in steps.into_iter().enumerate() {
+                state.lock().unwrap().time = TimeSource::Fake { monotonic_us, wall_ms };
+                let answer = handle(
+                    Request::Send {
+                        recipient: [1; 32],
+                        envelope: vec![i as u8],
+                    },
+                    &state,
+                    &RelayConfig::default(),
+                );
+                assert_eq!(answer.unwrap(), Response::Ok, "disk: {with_disk}");
+            }
+            let want: Vec<u64> = steps.iter().map(|(m, _)| ORIGIN + m).collect();
+            assert_eq!(fetched(&state, 1), want, "disk: {with_disk}");
+        }
     }
 
     /// The numbers' resolution is a microsecond, not a coarser unit: of
@@ -1140,50 +1228,78 @@ mod tests {
         assert!(fine >= 1, "{numbers:?}");
     }
 
-    /// A restart goes on above the last number given, also when every
-    /// envelope was deleted, and also when that number is ahead of the wall
-    /// clock (it was given while the clock was ahead, or the clock went back
-    /// since): numbers then grow with the time that passes from there, not
-    /// one by one.
+    /// Sends `e` to `[1; 32]` on `relay` and returns the number it is
+    /// stored under.
+    fn send_to_one(relay: &RelayHandle, e: &[u8]) -> u64 {
+        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        c.send([1; 32], e.to_vec()).unwrap();
+        let stored = relay.stored(&[1; 32]);
+        stored.iter().find(|(_, b)| b == e).expect("stored").0
+    }
+
+    /// With a database, a restart goes on from the stored next number plus
+    /// the time since the restart, also when every envelope was deleted: no
+    /// new random origin, and no step back. A stored number above `ORIGINS`
+    /// is gone on from too, and numbers then grow with time, not one by one.
     #[test]
-    fn a_restart_goes_on_above_the_last_number_in_time() {
+    fn a_restart_goes_on_from_the_stored_number_in_time() {
         let dir = tempfile::tempdir().unwrap();
         let config = RelayConfig {
             db: Some(dir.path().join("relay.db")),
             ..RelayConfig::default()
         };
         let restart = || serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
-        let send = |relay: &RelayHandle, e: &[u8]| -> u64 {
-            let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
-            c.send([1; 32], e.to_vec()).unwrap();
-            let stored = relay.stored(&[1; 32]);
-            stored.iter().find(|(_, b)| b == e).expect("stored").0
-        };
         let relay = restart();
-        let first = send(&relay, b"one");
+        let first = send_to_one(&relay, b"one");
+        assert!(first >= ORIGINS.start && first < ORIGINS.end + 60_000_000, "{first}");
         let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
         c.delete([1; 32], vec![first]).unwrap();
         relay.stop();
 
         let relay = restart();
-        let second = send(&relay, b"two");
+        let second = send_to_one(&relay, b"two");
+        relay.stop();
         assert!(second > first, "{second} after {first}, none stored");
-        relay.stop();
+        assert!(second - first < 60_000_000, "no new origin: {first} {second}");
 
-        // The last number given is an hour ahead of the wall clock.
-        let ahead = wall_us() + 3_600_000_000;
-        {
-            let mut disk = Disk::open(config.db.as_ref().unwrap()).unwrap();
-            disk.store_envelope(ahead, &[1; 32], now_ms(), b"ahead", ahead + 1).unwrap();
-        }
+        // A stored number above the origins.
+        let above = ORIGINS.end + 1_000_000_000_000_000;
+        Disk::open(config.db.as_ref().unwrap())
+            .unwrap()
+            .store_envelope(above, &[1; 32], now_ms(), b"above", above + 1)
+            .unwrap();
         let relay = restart();
-        let third = send(&relay, b"three");
+        let third = send_to_one(&relay, b"three");
         std::thread::sleep(Duration::from_millis(20));
-        let fourth = send(&relay, b"four");
+        let fourth = send_to_one(&relay, b"four");
         relay.stop();
-        assert!(third > ahead, "{third} after {ahead}");
+        assert!(third > above && third - above < 60_000_000, "{above} {third}");
         assert!(fourth - third >= 20_000, "in time, not one by one: {third} {fourth}");
-        assert!(fourth - ahead < 3_600_000_000, "not the wall clock's: {ahead} {fourth}");
+    }
+
+    /// A database an earlier build numbered, with a counter from 1 or with
+    /// the wall clock in microseconds, is gone on from at a random point of
+    /// `ORIGINS`, above every number it holds: numbers still only grow, and
+    /// show neither how long the relay ran nor the wall clock.
+    #[test]
+    fn a_database_from_an_earlier_build_goes_on_upwards() {
+        for last in [5, now_ms() * 1000] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = RelayConfig {
+                db: Some(dir.path().join("relay.db")),
+                ..RelayConfig::default()
+            };
+            Disk::open(config.db.as_ref().unwrap())
+                .unwrap()
+                .store_envelope(last, &[1; 32], now_ms(), b"old", last + 1)
+                .unwrap();
+            let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+            let origin = relay.state.lock().unwrap().origin;
+            let next = send_to_one(&relay, b"new");
+            relay.stop();
+            assert!(ORIGINS.contains(&origin), "{last}: {origin}");
+            assert!(next > last && next >= origin && next < origin + 60_000_000, "{last}: {next}");
+        }
     }
 
     /// The answer to a SEND does not show whether its bytes were stored
@@ -1198,7 +1314,7 @@ mod tests {
             let state = Mutex::new(State {
                 next_seq: 1,
                 // Stands at 0: each number is one above the last, as below.
-                clock: Clock::Fixed(0),
+                time: fake(0),
                 disk,
                 ..State::default()
             });
@@ -1250,7 +1366,7 @@ mod tests {
         let state = Mutex::new(State {
             next_seq: 2,
             // Stands at 0: each number is one above the last, as below.
-            clock: Clock::Fixed(0),
+            time: fake(0),
             mailboxes: HashMap::from([([1u8; 32], mailbox)]),
             ..State::default()
         });
@@ -1288,7 +1404,7 @@ mod tests {
         let state = Mutex::new(State {
             next_seq: 1,
             // Stands at 0: each number is one above the last, as below.
-            clock: Clock::Fixed(0),
+            time: fake(0),
             disk: Some(Disk::open(config.db.as_ref().unwrap()).unwrap()),
             ..State::default()
         });
@@ -1447,7 +1563,7 @@ mod tests {
         let state = Mutex::new(State {
             next_seq: 1,
             // Stands at 0: each number is one above the last, as below.
-            clock: Clock::Fixed(0),
+            time: fake(0),
             ..State::default()
         });
         let config = RelayConfig {

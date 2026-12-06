@@ -119,8 +119,11 @@ values:
    `engineering-code-review/references/delivery-checklist.md`, "Which CI
    checks a diff actually triggers"); wait until the jobs of `arcium-ci.yml`
    at that SHA are among the runs.
-   Which checks branch protection requires cannot be read with the available
-   tools; do not infer it (`CLAUDE.md`, «Постоянные ограничения»).
+   Read the checks that branch protection requires from
+   `gh api repos/{owner}/{repo}/branches/main` (`protection`) and
+   `gh api repos/{owner}/{repo}/rules/branches/main` (rulesets); the detailed
+   protection endpoints answer 403. Do not infer them (`CLAUDE.md`,
+   «Постоянные ограничения»).
 3. If GitHub refuses the merge because the head is behind its base, or
    reports the PR as behind, update the head by a merge of the base and
    nothing else: `gh api -X PUT repos/{owner}/{repo}/pulls/{n}/update-branch

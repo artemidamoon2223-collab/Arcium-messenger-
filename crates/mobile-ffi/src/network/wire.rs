@@ -6,6 +6,8 @@
 //! ```text
 //! "ARN1"(4) kind(1) sender_identity_dh_pk(32) body
 //!   kind 1: body = INITIATOR_HANDSHAKE_V1 (84 bytes) || zero fill
+//!           (any version: the version byte is body byte 0, the suite
+//!           byte 1; one of another version or suite is refused, below)
 //!   kind 2: body = header(40) || ciphertext   (the unchanged message format)
 //!   kind 3: body = HANDSHAKE_REFUSAL_V1 (129 bytes, with a MAC only the sender and the recipient can make or check) || zero fill
 //! ```
@@ -124,6 +126,16 @@ pub enum Envelope {
         sender: [u8; 32],
         refusal: Vec<u8>,
     },
+    /// A handshake envelope of one of [`BUCKETS`] whose version or cipher
+    /// suite (body bytes 0 and 1) this build does not support: a later
+    /// build's. `body` is everything after the clear part, fill included,
+    /// unparsed; a refusal names it by its sha256
+    /// (`RefusalReason::UnsupportedVersion`, docs/NET-MESSAGING.md,
+    /// section 6).
+    UnsupportedHandshake {
+        sender: [u8; 32],
+        body: Vec<u8>,
+    },
 }
 
 impl Envelope {
@@ -131,7 +143,8 @@ impl Envelope {
         match self {
             Envelope::Handshake { sender, .. }
             | Envelope::Message { sender, .. }
-            | Envelope::Refusal { sender, .. } => *sender,
+            | Envelope::Refusal { sender, .. }
+            | Envelope::UnsupportedHandshake { sender, .. } => *sender,
         }
     }
 
@@ -145,6 +158,7 @@ impl Envelope {
             Envelope::Handshake { sender, handshake } => (KIND_HANDSHAKE, sender, handshake),
             Envelope::Message { sender, wire } => (KIND_MESSAGE, sender, wire),
             Envelope::Refusal { sender, refusal } => (KIND_REFUSAL, sender, refusal),
+            Envelope::UnsupportedHandshake { sender, body } => (KIND_HANDSHAKE, sender, body),
         };
         let len = ENVELOPE_HEADER + body.len();
         let total = match kind {
@@ -163,13 +177,25 @@ impl Envelope {
     /// `None` for anything that is not a well-formed `ENVELOPE_V1`. A
     /// handshake or a refusal must be exactly the bucket of its fixed length,
     /// with only zeros after its body. A message is checked once decrypted
-    /// ([`Payload::decode`]).
+    /// ([`Payload::decode`]). A handshake envelope of one of [`BUCKETS`]
+    /// whose first two body bytes are not the supported version and suite
+    /// is [`Envelope::UnsupportedHandshake`], whatever follows them.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < ENVELOPE_HEADER || &bytes[..4] != MAGIC {
             return None;
         }
         let sender: [u8; 32] = bytes[5..37].try_into().expect("32 bytes");
         match bytes[4] {
+            KIND_HANDSHAKE
+                if on_bucket(bytes.len())
+                    && crate::check_version_and_suite(bytes[ENVELOPE_HEADER], bytes[ENVELOPE_HEADER + 1])
+                        .is_err() =>
+            {
+                Some(Envelope::UnsupportedHandshake {
+                    sender,
+                    body: bytes[ENVELOPE_HEADER..].to_vec(),
+                })
+            }
             KIND_HANDSHAKE => Some(Envelope::Handshake {
                 sender,
                 handshake: fixed_body(bytes, crate::INITIATOR_HANDSHAKE_V1_LEN)?,
@@ -185,6 +211,17 @@ impl Envelope {
             _ => None,
         }
     }
+}
+
+/// The body of the handshake envelope this build sends for `handshake`:
+/// the handshake and its fill, everything after the clear part. What a
+/// refusal of reason 4 names by its sha256.
+pub fn padded_handshake_body(handshake: &[u8]) -> Vec<u8> {
+    let env = Envelope::Handshake {
+        sender: [0; 32],
+        handshake: handshake.to_vec(),
+    };
+    env.encode()[ENVELOPE_HEADER..].to_vec()
 }
 
 /// The body of a handshake or refusal envelope, `len` bytes long: the
@@ -428,12 +465,20 @@ mod tests {
         out
     }
 
+    /// A handshake body of `fill` bytes with the supported version and
+    /// suite first (`decode` sets any other header apart).
+    fn v1_body(fill: u8) -> Vec<u8> {
+        let mut hs = vec![fill; crate::INITIATOR_HANDSHAKE_V1_LEN];
+        (hs[0], hs[1]) = (crate::PROTOCOL_VERSION, crate::CIPHER_SUITE);
+        hs
+    }
+
     #[test]
     fn envelopes_and_payloads_round_trip_and_reject_malformed_bytes() {
         for e in [
             Envelope::Handshake {
                 sender: [1; 32],
-                handshake: vec![2; 84],
+                handshake: v1_body(2),
             },
             Envelope::Message {
                 sender: [3; 32],
@@ -601,7 +646,8 @@ mod tests {
         }
 
         for (kind, body_len) in [(1u8, crate::INITIATOR_HANDSHAKE_V1_LEN), (3, crate::HANDSHAKE_REFUSAL_V1_LEN)] {
-            let good = [b"ARN1".as_slice(), &[kind], &[5; 32], &vec![6; body_len]].concat();
+            let body = if kind == 1 { v1_body(6) } else { vec![6; body_len] };
+            let good = [b"ARN1".as_slice(), &[kind], &[5; 32], &body].concat();
             let mut padded = good.clone();
             padded.resize(256, 0);
             assert!(Envelope::decode(&padded).is_some(), "kind {kind}");
@@ -618,6 +664,51 @@ mod tests {
                 assert_eq!(Envelope::decode(&bad), None, "kind {kind} of {len} bytes");
             }
         }
+    }
+
+    /// A handshake envelope of a bucket length whose version or suite is not
+    /// the supported pair is set apart, whole, for a refusal of reason 4,
+    /// whatever its body holds; one with the supported header is decoded as
+    /// strictly as before, and one of no bucket length is dropped.
+    #[test]
+    fn a_handshake_of_another_version_is_set_apart_whole() {
+        let env = |header: [u8; 2], total: usize, fill: u8| {
+            let mut e = [b"ARN1".as_slice(), &[1], &[5; 32], &header].concat();
+            e.resize(total, fill);
+            e
+        };
+        for header in [[2, 1], [1, 2], [0, 0], [255, 255]] {
+            for total in [256, 512] {
+                for fill in [0, 9] {
+                    let bytes = env(header, total, fill);
+                    assert_eq!(
+                        Envelope::decode(&bytes),
+                        Some(Envelope::UnsupportedHandshake {
+                            sender: [5; 32],
+                            body: bytes[37..].to_vec()
+                        }),
+                        "{header:?} in {total} bytes"
+                    );
+                }
+            }
+            for total in [37 + 2, 121, 255, 257, 300, 511] {
+                assert_eq!(Envelope::decode(&env(header, total, 0)), None, "{header:?} in {total} bytes");
+            }
+        }
+        // The supported header: the same strict rules as before.
+        let v1 = |total: usize, fill: u8| {
+            let mut e = [b"ARN1".as_slice(), &[1], &[5; 32], &v1_body(0)].concat();
+            e.resize(total, fill);
+            e
+        };
+        assert!(matches!(Envelope::decode(&v1(256, 0)), Some(Envelope::Handshake { .. })));
+        for (total, fill) in [(256, 1), (512, 0), (121, 0), (255, 0), (257, 0)] {
+            assert_eq!(Envelope::decode(&v1(total, fill)), None, "v1 in {total} bytes, fill {fill}");
+        }
+        // What this build sends for a handshake is what a refusal of reason 4 names.
+        let hs = vec![7u8; crate::INITIATOR_HANDSHAKE_V1_LEN];
+        let sent = Envelope::Handshake { sender: [5; 32], handshake: hs.clone() }.encode();
+        assert_eq!(padded_handshake_body(&hs), sent[37..].to_vec());
     }
 
     #[test]

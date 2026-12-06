@@ -102,7 +102,10 @@ impl NetworkMessenger {
                     report.fetched += 1;
                 }
                 let env = Envelope::decode(&bytes);
-                let handshake = matches!(env, Some(Envelope::Handshake { .. }));
+                let handshake = matches!(
+                    env,
+                    Some(Envelope::Handshake { .. } | Envelope::UnsupportedHandshake { .. })
+                );
                 if handshake == (pass == Pass::Handshakes) {
                     let fate = match env {
                         None => {

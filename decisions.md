@@ -1497,3 +1497,8 @@ D-252 (2026-12-06, Builder "Arcium 1.1", AGENT record under «Р48 а»): item 7
 - Fable fresh review of `aa70681`: SHOULD-FIX, no code defect (V2-relay and existing-session tests missing; a mutation letting reasons 1–3 accept the padded-body hash survived; docs gaps incl. no downgrade statement; note written before the rate limit). Fixed in `9da2cfa`; re-check APPROVE; two doc notes in `ad14340` (Builder, docs only). mobile-ffi `357 passed; 0 failed; 1 ignored`.
 - Open for the Owner: the responder's note renders as "Messages are queued: …" with nothing queued (`ChatScreen.kt:318`; Kotlin out of scope). `clippy -p mobile-ffi --all-targets` fails in `network/tor.rs:447,452` on main too (not in CI).
 - #297 (7b): 9 of 9 check runs success on `68805b6`; Arcium 2 chat `session_013Fd9w475iYnaDAUgdcXnMV` still waits for the Owner's «Шаг 1».
+
+D-253 (2026-12-06, Owner "REVIEW-RESULT PR #297 head=68805b6… verdict=APPROVE report=workspace/reviews/PR-297-68805b6.md / Мерж 297.", session `013Fd9vynW9zatywT2BMTB1h`): item 7b merged.
+- Arcium 2 (chat `session_013Fd9w475iYnaDAUgdcXnMV`, steps run by the Owner) APPROVE. Merge: head `68805b6`, 9 of 9 check runs success, clean, marked ready, merged pinned: `main` = `345d273f839f111a5e39663a4192ef86e53a4975` (parents `ca58332`, `68805b6`; tree equal to the head's).
+- #298 (7c) updated with main by GitHub's update-branch (merge, no rebase): head `0d9e526`, base `345d273`. Review chat "Arcium 2 · проверка PR #298" `session_013Fd9w2h3aTJfUr41S4UWZE` (opus, D-165 template, outcome `review/pr-298`) created, as told to the Owner after #297; steps only by the Owner. «Р49» (the note's "Messages are queued:" heading on screen) still open.
+- The #297 review chat can be archived on the Owner's word.

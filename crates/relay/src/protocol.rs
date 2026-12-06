@@ -31,10 +31,20 @@
 //! appended meanwhile have larger numbers. FETCH is FETCH_AFTER with
 //! `after = 0`.
 //!
-//! Sequence numbers are assigned by one relay, start at 1 and only grow; a
-//! relay that has used `u64::MAX` refuses further SENDs with FULL rather than
+//! Sequence numbers are assigned by one relay and only grow, across its
+//! restarts too: each is the relay's time in microseconds, unless that is not
+//! above every number given before, and then one above the last. That time
+//! is the relay's wall clock (microseconds since the Unix epoch) when it
+//! started, or the number after the last one it had given if that is later,
+//! plus the monotonic time since; so a step of the wall clock neither moves
+//! numbers back nor makes them count envelopes. Gaps between two numbers are
+//! the time between the two SENDs, not the number of envelopes stored for
+//! anyone in between, except inside a burst of more than one envelope per
+//! microsecond. A relay that would need a number above `u64::MAX` (some
+//! 580,000 years after 1970) refuses further SENDs with FULL rather than
 //! wrap. They are transport positions only: they say nothing about who sent
-//! an envelope, whether it is authentic, or whether it was delivered. Only
+//! an envelope, whether it is authentic, or whether it was delivered, and
+//! they show the mailbox's reader when the relay stored each envelope. Only
 //! FETCH and FETCH_AFTER show them. A SEND that stores an envelope and a SEND
 //! of bytes already stored for that recipient get the same answer, the one
 //! byte OK: the answer does not show whether the bytes were stored before, so

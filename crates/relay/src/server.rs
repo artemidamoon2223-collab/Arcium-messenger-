@@ -77,7 +77,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand_core::{OsRng, RngCore};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -189,9 +189,68 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// Microseconds since the Unix epoch on the wall clock, now: 0 before the
+/// epoch, `u64::MAX` past what a `u64` holds (about the year 586,500).
+fn wall_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+}
+
+/// The time sequence numbers follow, in microseconds.
+///
+/// Not the wall clock itself: the wall clock is read once, when the relay
+/// starts, and the monotonic clock's time since then is added to it. A step
+/// of the wall clock while the relay runs (backwards or forwards) therefore
+/// changes nothing, and gaps between numbers stay the time that passed
+/// between them. A step backwards between two runs is met by
+/// [`Clock::start`]'s floor.
+enum Clock {
+    /// `start_us` at `start`, then the monotonic time since.
+    Running { start: Instant, start_us: u64 },
+    /// Test aid: stands at this value until a test moves it.
+    #[cfg(test)]
+    Fixed(u64),
+}
+
+impl Clock {
+    /// A clock that reads the wall clock now, or `floor` if that is later,
+    /// and runs from there: a relay that loaded numbers given while its
+    /// wall clock was ahead (or that clock has gone back since) goes on from
+    /// them in time, not one by one.
+    fn start(floor: u64) -> Self {
+        Clock::Running {
+            start: Instant::now(),
+            start_us: wall_us().max(floor),
+        }
+    }
+
+    fn now_us(&self) -> u64 {
+        match self {
+            Clock::Running { start, start_us } => {
+                let elapsed = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                start_us.saturating_add(elapsed)
+            }
+            #[cfg(test)]
+            Clock::Fixed(us) => *us,
+        }
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock::start(0)
+    }
+}
+
 #[derive(Default)]
 struct State {
+    /// One above the last sequence number given (or loaded): the lowest the
+    /// next one may be.
     next_seq: u64,
+    /// A new envelope's number is the larger of `next_seq` and this clock's
+    /// time ([`State::number`]).
+    clock: Clock,
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
@@ -202,6 +261,18 @@ struct State {
 }
 
 impl State {
+    /// The number for a new envelope, and the `next_seq` that follows it;
+    /// `None` once a number would have to pass `u64::MAX`. The number is the
+    /// clock's time in microseconds unless that is not above every number
+    /// given before: then it is one above the last. So numbers only grow,
+    /// across clock steps and restarts, and their gaps are time that
+    /// passed, not envelopes stored for anyone in between, except within a
+    /// burst of more than one envelope per microsecond.
+    fn number(&self) -> Option<(u64, u64)> {
+        let seq = self.next_seq.max(self.clock.now_us());
+        Some((seq, seq.checked_add(1)?))
+    }
+
     /// Deletes from the disk the envelopes of `recipient` that expired from
     /// memory. Best effort: an envelope left behind is older than the TTL and
     /// is dropped when the file is next loaded.
@@ -367,6 +438,7 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
         initial.bundles.extend(loaded.bundles);
         initial.disk = Some(disk);
     }
+    initial.clock = Clock::start(initial.next_seq);
     let addr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let conns = Arc::new(Mutex::new(HashMap::new()));
@@ -744,7 +816,6 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                     eprintln!("relay: ALERT plaintext canary found in an envelope");
                 }
             }
-            let seq = s.next_seq;
             // Hashed once on both paths: new bytes and stored ones.
             let envelope_digest = digest(&envelope);
             let mailbox = s.mailboxes.entry(recipient).or_default();
@@ -759,8 +830,9 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 ));
                 // Answered as a new envelope is, and like it only after a
                 // commit, so the answer does not show that it was stored.
+                let next_seq = s.next_seq;
                 if let Some(disk) = s.disk.as_mut() {
-                    disk.rewrite_envelope(existing, &recipient, &envelope, seq)?;
+                    disk.rewrite_envelope(existing, &recipient, &envelope, next_seq)?;
                 }
                 return Ok(Response::Ok);
             }
@@ -772,7 +844,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             }
             // Sequence numbers never wrap: a relay that has used them all
             // stores nothing more.
-            let Some(next) = seq.checked_add(1) else {
+            let Some((seq, next)) = s.number() else {
                 return Ok(Response::Error(ErrorCode::Full));
             };
             log(format!(
@@ -875,6 +947,209 @@ mod tests {
         assert_eq!(send(2), Response::Ok, "duplicate");
         assert_eq!(numbers(), [u64::MAX - 1], "the duplicate took no number");
         assert_eq!(state.lock().unwrap().next_seq, u64::MAX);
+
+        // A clock at the end of the range refuses too, rather than wrap.
+        let state = Mutex::new(State {
+            next_seq: 1,
+            clock: Clock::Fixed(u64::MAX),
+            ..State::default()
+        });
+        let refused = handle(
+            Request::Send {
+                recipient: [1; 32],
+                envelope: vec![1],
+            },
+            &state,
+            &config,
+        );
+        assert_eq!(refused.unwrap(), Response::Error(ErrorCode::Full));
+        assert!(state.lock().unwrap().mailboxes[&[1u8; 32]].entries.is_empty());
+        assert_eq!(state.lock().unwrap().next_seq, 1);
+    }
+
+    /// Sends `envelope` to `to` through [`handle`] with the relay's clock at
+    /// `at` microseconds, and returns the answer.
+    fn send_at(state: &Mutex<State>, at: u64, to: u8, envelope: &[u8]) -> Response {
+        state.lock().unwrap().clock = Clock::Fixed(at);
+        handle(
+            Request::Send {
+                recipient: [to; 32],
+                envelope: envelope.to_vec(),
+            },
+            state,
+            &RelayConfig::default(),
+        )
+        .unwrap()
+    }
+
+    /// The numbers of `to`'s mailbox, as FETCH returns them.
+    fn fetched(state: &Mutex<State>, to: u8) -> Vec<u64> {
+        let items = handle(
+            Request::Fetch {
+                recipient: [to; 32],
+                max: MAX_FETCH,
+            },
+            state,
+            &RelayConfig::default(),
+        )
+        .unwrap();
+        let Response::Items(items) = items else {
+            panic!("{items:?}")
+        };
+        items.into_iter().map(|(seq, _)| seq).collect()
+    }
+
+    /// A new envelope's number is the relay's time in microseconds; within
+    /// one microsecond, and after the clock went back, it is one above the
+    /// last number instead, so numbers never repeat or go back. With a
+    /// database, the next number is stored with each envelope. A duplicate
+    /// takes no number.
+    #[test]
+    fn numbers_follow_the_clock_and_only_grow() {
+        const T: u64 = 1_800_000_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        for disk in [None, Some(Disk::open(&path).unwrap())] {
+            let with_disk = disk.is_some();
+            let state = Mutex::new(State {
+                next_seq: 1,
+                disk,
+                ..State::default()
+            });
+            // A burst within one microsecond.
+            for e in 0..5u8 {
+                assert_eq!(send_at(&state, T, 1, &[e]), Response::Ok);
+            }
+            assert_eq!(fetched(&state, 1), [T, T + 1, T + 2, T + 3, T + 4], "disk: {with_disk}");
+            // The clock moved on, but not past the last number.
+            send_at(&state, T + 2, 1, b"behind");
+            // The same bytes again: no number taken.
+            send_at(&state, T + 3, 1, b"behind");
+            // The clock stepped back an hour.
+            send_at(&state, T - 3_600_000_000, 1, b"stepped back");
+            // Past the last number: the clock's time again.
+            send_at(&state, T + 1000, 1, b"later");
+            assert_eq!(
+                fetched(&state, 1),
+                [T, T + 1, T + 2, T + 3, T + 4, T + 5, T + 6, T + 1000],
+                "disk: {with_disk}"
+            );
+            assert_eq!(state.lock().unwrap().next_seq, T + 1001, "disk: {with_disk}");
+        }
+        let loaded = Disk::open(&path).unwrap().load(Duration::from_secs(3600)).unwrap();
+        assert_eq!(loaded.next_seq, T + 1001, "stored with the last envelope");
+    }
+
+    /// Tracker R-33: the gap between two numbers of one mailbox shows the
+    /// time between the two SENDs, not how many envelopes the relay stored
+    /// for others in between. A sends to herself, B stores `n` envelopes
+    /// (to himself and to a third key), A sends to herself again a
+    /// millisecond later: her two numbers are a millisecond apart whatever
+    /// `n` is (up to one envelope per microsecond). With one relay-wide
+    /// counter the gap was `n + 1`.
+    #[test]
+    fn another_users_traffic_does_not_show_in_the_gap_between_own_numbers() {
+        const T: u64 = 1_800_000_000_000_000;
+        const GAP: u64 = 1000;
+        let (a, b, c) = (1u8, 2u8, 3u8);
+        for n in [0u64, 1, 7, 100, 999] {
+            let state = Mutex::new(State {
+                next_seq: 1,
+                ..State::default()
+            });
+            assert_eq!(send_at(&state, T, a, b"a1"), Response::Ok);
+            for i in 0..n {
+                // B's envelopes, one microsecond apart.
+                let to = if i % 2 == 0 { b } else { c };
+                assert_eq!(send_at(&state, T + 1 + i, to, &i.to_be_bytes()), Response::Ok);
+            }
+            assert_eq!(send_at(&state, T + GAP, a, b"a2"), Response::Ok);
+            let own = fetched(&state, a);
+            assert_eq!(own.len(), 2);
+            assert_eq!(own[1] - own[0], GAP, "B stored {n} in between");
+            let s = state.lock().unwrap();
+            let stored: usize = s.mailboxes.values().map(Mailbox::len).sum();
+            assert_eq!(stored as u64, n + 2);
+        }
+        // B's burst all in one microsecond: the gap is still the time.
+        let state = Mutex::new(State {
+            next_seq: 1,
+            ..State::default()
+        });
+        send_at(&state, T, a, b"a1");
+        for i in 0..100u64 {
+            send_at(&state, T + 1, b, &i.to_be_bytes());
+        }
+        send_at(&state, T + GAP, a, b"a2");
+        let own = fetched(&state, a);
+        assert_eq!(own[1] - own[0], GAP);
+    }
+
+    /// The relay's own clock: a number is the wall clock's microseconds
+    /// since the Unix epoch, near when its SEND was answered, and two
+    /// numbers given 20 ms apart are about 20 ms apart, over TCP.
+    #[test]
+    fn numbers_are_microseconds_of_the_relays_clock() {
+        let relay = serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
+        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        let before = wall_us();
+        c.send([1; 32], vec![1]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        c.send([1; 32], vec![2]).unwrap();
+        let after = wall_us();
+        let numbers: Vec<u64> = c.fetch([1; 32], 10).unwrap().into_iter().map(|(s, _)| s).collect();
+        relay.stop();
+        assert_eq!(numbers.len(), 2);
+        // A second's margin for the monotonic and the wall clock to differ.
+        assert!(numbers[0] + 1_000_000 >= before, "{numbers:?} {before}");
+        assert!(numbers[1] <= after + 1_000_000, "{numbers:?} {after}");
+        assert!(numbers[1] - numbers[0] >= 20_000, "{numbers:?}");
+    }
+
+    /// A restart goes on above the last number given, also when every
+    /// envelope was deleted, and also when that number is ahead of the wall
+    /// clock (it was given while the clock was ahead, or the clock went back
+    /// since): numbers then grow with the time that passes from there, not
+    /// one by one.
+    #[test]
+    fn a_restart_goes_on_above_the_last_number_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            db: Some(dir.path().join("relay.db")),
+            ..RelayConfig::default()
+        };
+        let restart = || serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
+        let send = |relay: &RelayHandle, e: &[u8]| -> u64 {
+            let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+            c.send([1; 32], e.to_vec()).unwrap();
+            let stored = relay.stored(&[1; 32]);
+            stored.iter().find(|(_, b)| b == e).expect("stored").0
+        };
+        let relay = restart();
+        let first = send(&relay, b"one");
+        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        c.delete([1; 32], vec![first]).unwrap();
+        relay.stop();
+
+        let relay = restart();
+        let second = send(&relay, b"two");
+        assert!(second > first, "{second} after {first}, none stored");
+        relay.stop();
+
+        // The last number given is an hour ahead of the wall clock.
+        let ahead = wall_us() + 3_600_000_000;
+        {
+            let mut disk = Disk::open(config.db.as_ref().unwrap()).unwrap();
+            disk.store_envelope(ahead, &[1; 32], now_ms(), b"ahead", ahead + 1).unwrap();
+        }
+        let relay = restart();
+        let third = send(&relay, b"three");
+        std::thread::sleep(Duration::from_millis(20));
+        let fourth = send(&relay, b"four");
+        relay.stop();
+        assert!(third > ahead, "{third} after {ahead}");
+        assert!(fourth - third >= 20_000, "in time, not one by one: {third} {fourth}");
+        assert!(fourth - ahead < 3_600_000_000, "not the wall clock's: {ahead} {fourth}");
     }
 
     /// The answer to a SEND does not show whether its bytes were stored
@@ -888,6 +1163,8 @@ mod tests {
             let with_disk = disk.is_some();
             let state = Mutex::new(State {
                 next_seq: 1,
+                // Stands at 0: each number is one above the last, as below.
+                clock: Clock::Fixed(0),
                 disk,
                 ..State::default()
             });
@@ -938,6 +1215,8 @@ mod tests {
         mailbox.by_digest.insert(digest(b"indexed only"), 1);
         let state = Mutex::new(State {
             next_seq: 2,
+            // Stands at 0: each number is one above the last, as below.
+            clock: Clock::Fixed(0),
             mailboxes: HashMap::from([([1u8; 32], mailbox)]),
             ..State::default()
         });
@@ -974,6 +1253,8 @@ mod tests {
         };
         let state = Mutex::new(State {
             next_seq: 1,
+            // Stands at 0: each number is one above the last, as below.
+            clock: Clock::Fixed(0),
             disk: Some(Disk::open(config.db.as_ref().unwrap()).unwrap()),
             ..State::default()
         });
@@ -1131,6 +1412,8 @@ mod tests {
     fn envelopes_in_all_mailboxes_are_capped() {
         let state = Mutex::new(State {
             next_seq: 1,
+            // Stands at 0: each number is one above the last, as below.
+            clock: Clock::Fixed(0),
             ..State::default()
         });
         let config = RelayConfig {

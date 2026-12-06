@@ -1,6 +1,7 @@
 # Arcium Messenger — Android
 
-Kotlin + Jetpack Compose app for the anonymous E2E messenger.
+Kotlin + Jetpack Compose app for the E2E messenger (anonymity is a goal, not yet
+provided; see the top-level `README.md`).
 
 ## Structure
 

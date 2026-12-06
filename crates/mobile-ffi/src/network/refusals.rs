@@ -39,12 +39,13 @@ impl NetworkMessenger {
     /// is queued for this handshake or peer already, or one was sent to this
     /// peer less than [`REFUSAL_INTERVAL`] ago. A retransmitted handshake
     /// refused before is refused again once the interval has passed.
+    /// Whether a refusal was queued.
     pub(super) fn queue_refusal(
         &self,
         peer: [u8; 32],
         handshake: &[u8],
         reason: RefusalReason,
-    ) -> Result<(), CoreError> {
+    ) -> Result<bool, CoreError> {
         let hash = handshake_hash(handshake);
         {
             let r = self.refusals.lock().expect("refusals");
@@ -53,18 +54,18 @@ impl NetworkMessenger {
                 .get(&peer)
                 .is_some_and(|t| t.elapsed() < r.interval);
             if recent || r.queued.iter().any(|(to, _, h)| *to == peer || *h == hash) {
-                return Ok(());
+                return Ok(false);
             }
         }
         let Some(body) = self.core.make_handshake_refusal(peer, handshake, reason)? else {
-            return Ok(());
+            return Ok(false);
         };
         self.refusals
             .lock()
             .expect("refusals")
             .queued
             .push((peer, body, hash));
-        Ok(())
+        Ok(true)
     }
 
     /// Sends the queued refusals. A refusal stays queued, for the next round,

@@ -94,10 +94,12 @@ impl NetworkMessenger {
             // build. It is refused with reason 4, so that build learns why
             // (instead of retransmitting into silence), within the same
             // per-contact limit as every refusal, and the user is told to
-            // update. A stranger's (above) gets no answer.
+            // update, only when a refusal is queued: a flood within the limit
+            // writes nothing. A stranger's (above) gets no answer.
             Envelope::UnsupportedHandshake { body, .. } => {
-                chat::set_note(self, &sender, chat::NOTE_PEER_NEWER_RESPONDER)?;
-                self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)?;
+                if self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)? {
+                    chat::set_note(self, &sender, chat::NOTE_PEER_NEWER_RESPONDER)?;
+                }
                 report.dropped += 1;
                 Ok(Fate::Delete)
             }

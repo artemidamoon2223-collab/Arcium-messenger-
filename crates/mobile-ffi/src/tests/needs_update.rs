@@ -9,6 +9,8 @@
 use std::time::Duration;
 
 use super::net_harness::*;
+use relay::client::{ClientError, Connection};
+use relay::protocol::ErrorCode;
 use crate::network::chat::{ChatEntryState as S, ChatSessionState};
 use crate::network::wire::{padded_handshake_body, Envelope};
 
@@ -172,10 +174,15 @@ fn a_pinned_contacts_v2_handshake_gets_one_refusal_of_reason_4() {
     assert!(note(&bob, &carol).contains("newer version"), "{}", note(&bob, &carol));
     assert!(relay.stored(&key(&bob)).is_empty(), "the handshake was deleted");
 
-    // Another one, of 512 bytes, within the interval: no second refusal.
+    // The user resets the session, which clears the note. Another one, of
+    // 512 bytes, within the interval: no second refusal, and no note
+    // written, since none is queued.
+    bob.net.reset_session(carol.pk.clone()).unwrap();
+    assert!(note(&bob, &carol).is_empty());
     inject(&addr, &bob, v2_handshake(&carol, 512, 1));
     bob.sync();
     assert_eq!(refusals_for(&relay, &carol).len(), 1, "no second refusal within the interval");
+    assert!(note(&bob, &carol).is_empty(), "the note is written only with a refusal");
     assert!(relay.stored(&key(&bob)).iter().all(|(_, e)| e[4] != 1), "deleted all the same");
 
     // Once the interval has passed, the next one is answered again.
@@ -183,6 +190,7 @@ fn a_pinned_contacts_v2_handshake_gets_one_refusal_of_reason_4() {
     inject(&addr, &bob, v2_handshake(&carol, 512, 2));
     bob.sync();
     assert_eq!(refusals_for(&relay, &carol).len(), 2);
+    assert!(note(&bob, &carol).contains("newer version"));
     relay.stop();
 }
 
@@ -217,6 +225,9 @@ fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once()
                 "the bare handshake's hash, as reasons 1 to 3 name it",
                 tagged(&bob, &carol, &fields(&bob, &carol, &crate::handshake_hash(&hs), 4)),
             ),
+            ("reason 1 naming the padded body", tagged(&bob, &carol, &fields(&bob, &carol, &body_hash, 1))),
+            ("reason 2 naming the padded body", tagged(&bob, &carol, &fields(&bob, &carol, &body_hash, 2))),
+            ("reason 3 naming the padded body", tagged(&bob, &carol, &fields(&bob, &carol, &body_hash, 3))),
         ];
         for (what, refusal) in cases {
             inject(&addr, &carol, refusal_env(&bob, refusal));
@@ -279,5 +290,106 @@ fn a_bundle_of_a_newer_version_leaves_the_text_queued_with_a_note() {
     assert!(note(&alice, &bob).is_empty());
     let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
     assert_eq!(entries[0].state, S::Delivered);
+    relay.stop();
+}
+
+/// Over a V2 relay: Carol, authenticated as herself, stores a handshake of
+/// version 2 and draws exactly one refusal of reason 4. Neither a third
+/// party authenticated as itself nor an unauthenticated connection can
+/// store one naming Carol (`Unauthorized`), so nothing answers them.
+#[test]
+fn over_a_v2_relay_only_the_contact_itself_draws_a_refusal_of_reason_4() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let (relay, addr) = start_relay_v2();
+    let text = addr.to_string();
+    let (bob, carol, mallory) = (Device::new(&text, 2), Device::new(&text, 3), Device::new(&text, 4));
+    meet(&bob, &carol);
+    bob.net.publish_prekeys().unwrap();
+    let auth_as = |conn: &mut Connection, d: &Device| {
+        conn.authenticate(key(d), |auth_pk, out| assert!(d.core.identity_dh(auth_pk, out).unwrap()))
+    };
+    let unauthorized = |r: Result<(), ClientError>| matches!(r, Err(ClientError::Refused(ErrorCode::Unauthorized)));
+
+    let forged = v2_handshake(&carol, 256, 0);
+    let mut anonymous = Connection::connect_v2(&addr, TIMEOUT).unwrap();
+    assert!(unauthorized(anonymous.send(key(&bob), forged.clone())));
+    let mut as_mallory = Connection::connect_v2(&addr, TIMEOUT).unwrap();
+    auth_as(&mut as_mallory, &mallory).unwrap();
+    assert!(unauthorized(as_mallory.send(key(&bob), forged.clone())));
+    assert!(relay.stored(&key(&bob)).is_empty());
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(refusals_for(&relay, &carol).is_empty() && refusals_for(&relay, &mallory).is_empty());
+    assert!(note(&bob, &carol).is_empty());
+
+    let mut as_carol = Connection::connect_v2(&addr, TIMEOUT).unwrap();
+    auth_as(&mut as_carol, &carol).unwrap();
+    as_carol.send(key(&bob), forged.clone()).unwrap();
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let refusals = refusals_for(&relay, &carol);
+    assert_eq!(refusals.len(), 1);
+    let opened = carol.core.open_handshake_refusal(&refusals[0], &key(&bob)).unwrap().expect("checks");
+    assert_eq!(opened.reason, crate::RefusalReason::UnsupportedVersion);
+    assert_eq!(opened.handshake_hash, crate::handshake_hash(&forged[37..]));
+    assert!(note(&bob, &carol).contains("newer version"));
+    relay.stop();
+}
+
+/// Bob has an established session with Carol when a handshake of version 2
+/// "from" her arrives: it is still refused with reason 4, the session
+/// survives on both sides, Carol drops the refusal (it names no handshake
+/// of hers), and Bob's note, written by the round's `sync`, is cleared by
+/// the same `sync_conversations` round because a session exists, as every
+/// note is.
+#[test]
+fn beside_an_established_session_reason_4_is_sent_and_the_session_survives() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, carol) = (Device::new(&addr, 2), Device::new(&addr, 3));
+    meet(&bob, &carol);
+    bob.net.publish_prekeys().unwrap();
+    carol.net.chat_send(bob.pk.clone(), b"t1".to_vec(), "hello".into()).unwrap();
+    for _ in 0..4 {
+        carol.net.sync_conversations();
+        bob.net.sync_conversations();
+    }
+    let session = |a: &Device, b: &Device| a.net.conversation(b.pk.clone()).unwrap().session;
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established);
+    assert_eq!(session(&carol, &bob), ChatSessionState::Established);
+
+    // `sync` alone: the refusal is queued and sent, the note written.
+    inject(&addr, &bob, v2_handshake(&carol, 256, 0));
+    bob.sync();
+    assert_eq!(refusals_for(&relay, &carol).len(), 1);
+    assert!(note(&bob, &carol).contains("newer version"));
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established);
+
+    // A whole round: another one is refused once the interval allows, and
+    // the note is set by its `sync`, then cleared in the same round.
+    bob.net.set_refusal_interval(Duration::ZERO);
+    inject(&addr, &bob, v2_handshake(&carol, 256, 1));
+    bob.net.sync_conversations();
+    assert_eq!(refusals_for(&relay, &carol).len(), 2);
+    assert!(note(&bob, &carol).is_empty(), "cleared in the same round: a session exists");
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established);
+
+    // Carol drops both refusals; texts still flow both ways.
+    let r = carol.sync();
+    assert!(r.dropped >= 2);
+    assert_eq!(session(&carol, &bob), ChatSessionState::Established);
+    carol.net.chat_send(bob.pk.clone(), b"t2".to_vec(), "again".into()).unwrap();
+    for _ in 0..3 {
+        carol.net.sync_conversations();
+        bob.net.sync_conversations();
+    }
+    let delivered = carol
+        .net
+        .chat_entries(bob.pk.clone())
+        .unwrap()
+        .iter()
+        .filter(|e| e.state == S::Delivered)
+        .count();
+    assert_eq!(delivered, 2);
     relay.stop();
 }

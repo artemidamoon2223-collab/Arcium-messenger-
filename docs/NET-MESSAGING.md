@@ -470,11 +470,23 @@ deleted (section 6); from anyone else it is deleted unanswered. A kind-1
 envelope with the supported header that is malformed (wrong length, a fill
 that is not zero), one of no listed size, and an envelope of an unknown kind
 are still deleted in silence. The rules every later version keeps, so that
-this build can recognise and answer it: the handshake stays kind 1; its
-version byte is body byte 0 (envelope byte 37) and its suite body byte 1;
-the sender stays at envelope bytes 5..37; and a refusal of reason 4 names the
-handshake by the sha256 of the whole envelope body after byte 37, fill
-included. A bundle is likewise checked for its version and suite before its
+this build can recognise and answer it: an envelope starts with the magic
+`ARN1` and is one of the eight sizes (anything else is deleted in silence);
+the handshake stays kind 1; its version byte is body byte 0 (envelope byte
+37) and its suite body byte 1; the sender stays at envelope bytes 5..37 and
+is the sender's X25519 identity key, the one pinned from its card; a refusal
+of reason 4 names the handshake by the sha256 of the whole envelope body
+after byte 37, fill included; the refusal stays kind 3 with the 129-byte
+layout and the MAC of section 6, keyed by the two pinned X25519 identity
+keys, so a later build can still read and check one from this build; and a
+bundle keeps its version at byte 0 and its suite at byte 1, and stays within
+the relay's `MAX_BUNDLE` (1 KiB). Downgrade: neither a bundle's nor a
+handshake's version is authenticated before it is read, so a later build
+that falls back to an older version on a refusal of reason 4, or on an older
+bundle the relay replays, gives the relay the means to hold two later builds
+on the older version. A later version must decide and document its own rule
+against that (for example a per-contact minimum version that only goes up).
+Today there is only version 1, so there is no weaker state to fall back to. A bundle is likewise checked for its version and suite before its
 length (`unpack_prekey_bundle`; `unpack_initiator_handshake` the same): a
 bundle of another version is `UnsupportedProtocolVersion` at any length, a
 version-1 one of a wrong length still `InvalidPrekeyBundle`.
@@ -897,8 +909,9 @@ only the first can be accepted.
   (one refusal per contact per 10 minutes, one queued per contact or
   handshake), and deleted. The refusal names the handshake by the sha256 of
   its whole envelope body as received, since this build cannot parse it; it
-  carries nothing about this device's own version or build. The contact's
-  conversation gets the note "this contact uses a newer version of the app:
+  carries nothing about this device's own version or build. When a refusal
+  is queued (not for a handshake the limit leaves unanswered, so a flood
+  writes nothing), the contact's conversation gets the note "this contact uses a newer version of the app:
   update this app to talk to them" (shown after "Messages are queued: ");
   notes are cleared where they always are, so it does not stay while a
   session with the contact exists. A stranger's such handshake is deleted
@@ -933,11 +946,15 @@ only the first can be accepted.
   treats reasons 1 to 3 exactly as before. No two builds need to update
   together. A build without this change still sends no answer to a
   handshake of another version: one of another length or fill it deletes as
-  malformed; one of 84 bytes filled with zeros to 256 it refuses as
-  `UnsupportedProtocolVersion`, sets its "could not be accepted" flag and
-  deletes it, since its `RefusalReason::of` maps that error to no refusal
-  (INFERRED from the source at `ca58332`; not run against an old build).
-- A genuine refusal is final: the responder sends it only where the
+  malformed; one of 84 bytes filled with zeros to 256 whose bytes 4..36 are
+  not the sender, or that arrives while it holds a session with the sender,
+  it drops; otherwise it refuses it as `UnsupportedProtocolVersion`, sets
+  its "could not be accepted" flag and deletes it, since its
+  `RefusalReason::of` maps that error to no refusal (INFERRED from the
+  source at `ca58332`; not run against an old build).
+- A genuine refusal is final (except reason 4: the refused handshake
+  becomes answerable once the refuser updates, and the initiator restarts
+  on it all the same): the responder sends it only where the
   handshake cannot become answerable later (a consumed one-time prekey is
   never reissued; a handshake is refused as stale only when it names
   neither signed prekey held, a previous key never becomes current again,
@@ -1069,7 +1086,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   development, anyone, since PUT_BUNDLE is unauthenticated there) can make
   this device show "update this app to write to them", and whoever can store
   an envelope naming a pinned contact as its sender (the operator; on V1,
-  anyone) can make it show "update this app to talk to them" and draw a
+  anyone) can make it show "update this app to talk to them" (it then stays
+  until a session with that contact exists, or the user resets the session)
+  and draw a
   refusal of reason 4 to that contact, which the contact drops since it names
   no handshake of its own. Such a refusal takes the per-contact refusal slot
   for 10 minutes, as a forged version-1 handshake already does. The notes
@@ -1435,7 +1454,11 @@ entry per logical message, never written by the ratchet.
   `Established` means a message from the contact authenticated under the
   session here, and nothing else. A bundle that does not match the pinned
   card is refused and flagged (`identity_mismatch`); a missing bundle leaves
-  the text queued with a note.
+  the text queued with a note, and so does a bundle of a version or suite
+  this build does not support ("update this app to write to them", section
+  6); a contact's handshake of such a version sets a like note ("update this
+  app to talk to them"). Every note is cleared once a session with the
+  contact exists.
 - **Conflict.** A handshake from a contact whose session here is an
   unconfirmed start of our own raises nothing by itself: its bytes are
   public, so a mailbox writer (section 3) can send one "from" the contact
@@ -1667,7 +1690,7 @@ entry per logical message, never written by the ratchet.
 | conversation history, states, repeats, replays, forged bundle, conflict | `tests::chat` | runtime |
 | a conflict raised only by an authenticated first message (R-13 option A): a forged handshake and first message beside an own session raise nothing, in both key orders; a genuine simultaneous start is flagged only once its first message authenticates and resolves as before, in both key orders; an unanswerable handshake beside an own session is refused; the record beside goes on confirmation, removal and deletion; stores from earlier builds (the old conflict flag, a stale record beside an established session); process death after recording and after flagging; the dead end now reached only by a replay, and its way out | `tests::false_conflict`, `tests::delete_contact` | runtime, local relay over TCP; process crash |
 | first contact to an offline recipient: 2, 3 and 5 contenders, both key orders, a conflict after a refusal; refusal limits; a refusal lost on the relay, sent again after the interval; forged, foreign, mismatched, swapped-role, replayed and late refusals; an elicited refusal the initiator can make alone and a third party cannot check; a refusal the relay refuses or whose connection breaks, sent later; process death at each restart step | `tests::first_contact` | runtime, local relay over TCP; process crash |
-| a contact on a later build: a bundle or handshake of version 2 (or suite 2) unsupported at lengths 204, 205, 300, 1024 (84, 85, 200, 1024), too short to carry a version invalid, a version-1 one of every other length invalid; a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens, reasons 0, 5, 6 and 255 do not; a pinned contact's version-2 handshake draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), restarts once, a replay changes nothing; a restart, and a round, against a version-2 bundle leave the text `Queued` with the note, cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
+| a contact on a later build: a bundle or handshake of version 2 (or suite 2) unsupported at lengths 204, 205, 300, 1024 (84, 85, 200, 1024), too short to carry a version invalid, a version-1 one of every other length invalid; a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens, reasons 0, 5, 6 and 255 do not; a pinned contact's version-2 handshake draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the note written only with a refusal; over a V2 relay only the contact authenticated as itself stores one, a third party or an unauthenticated connection is refused (`Unauthorized`) and nothing answers; beside an established session the refusal is still sent, the session survives on both sides and the note is cleared in the same round; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), and on reasons 1 to 3 never by that hash, restarts once, a replay changes nothing; a restart, and a round, against a version-2 bundle leave the text `Queued` with the note, cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |
 | process death while sending from or receiving into the history | `tests::network_crash` (`chat_*` points) | process crash |

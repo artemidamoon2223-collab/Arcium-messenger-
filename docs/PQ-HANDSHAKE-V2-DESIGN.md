@@ -183,14 +183,17 @@ Why each part is there:
   the two users verified out of band, not only to the DH keys. This needs
   the pinned card inside the core: the functions that build a session look
   the peer's card up in the store by its identity key and refuse a peer that
-  is not pinned. Today only the network path does that lookup; the exported
-  entry points that take no card are changed or removed in the formats PR.
+  is not pinned. A bundle whose `identity_dh_pk` or `signing_pk` differs
+  from the pinned card is refused there too, before any key is derived
+  (today the network layer does this). Today only the network path does the
+  lookup; the exported entry points that take no card are changed or
+  removed.
 - **`EK_A` enters as its bytes.** Version 1 has to treat different encodings
   of one ephemeral key as the same handshake (`handshake_identity`,
   `crates/mobile-ffi/src/prekeys.rs:40-56`), because the relay can swap them
   without changing any key. In version 2 a swapped encoding changes `T`, so
   it yields another root key and no session; "the same handshake" can then be
-  the SHA-256 of the handshake's bytes. To be confirmed in the formats PR.
+  the SHA-256 of the handshake's bytes. To be confirmed in the switch PR.
 - **`AD` does not change.** Every message key descends from `root`, which
   already binds the version, the suite and the transcript, so the AD adds
   nothing by repeating them, and the stored session format
@@ -224,7 +227,9 @@ Why each part is there:
   `SS`, breaks the X25519 terms from public values, and reads every message
   of every session started under that pair, for the whole life of those
   sessions: the ratchet adds only X25519. Rotation and deletion bound which
-  sessions are exposed, not how long each stays exposed. The classical
+  sessions are exposed, not how long each stays exposed; and rotation
+  happens only when the device runs a round, so a device that stays offline
+  keeps its seed with no time limit. The classical
   one-time prekey keeps its present role against replay.
 
 ## 7. Limits, the switch and old sessions (K2, K3)
@@ -244,49 +249,83 @@ Why each part is there:
   (`crates/relay/src/client.rs:384-390`).
 
 **Old sessions: retired once, never used again.** A version-2 build does not
-send or accept anything on a session made by version 1. The first start of a
-version-2 build runs one migration, in one transaction, guarded by a marker
-record so that it runs once:
+send or accept anything on a session made by version 1. Because the session
+format does not change (section 5), a version-2 build could read a stored
+version-1 session without complaint; the only thing that separates the two
+is a one-time migration, so it is specified here and is new code, not
+today's `reset_session`.
+
+*Gate.* The migration runs during start-up, before the core accepts any
+call that syncs, sends or receives: no round, no `chat_send`, none of the
+exported send, receive or session functions works until the marker record
+exists. A crash before the marker leaves the gate closed, and the next start
+runs the migration again; every step is safe to repeat.
+
+*What it does.* After it, a contact has its pinned card, its chat history,
+the messages already received and not yet taken into the history
+(`inbox:v1`, kept), and nothing else:
 
 - every stored session is retired (all of them are version 1: no earlier
   build could make another kind);
-- this device's own unconfirmed sessions, their stored version-1 handshakes
-  (`hsout:v1`), the provisional and "beside" handshake records (`hsin:v1`)
-  and the accepted-handshake records (`hsacc:v1`) are deleted: none of them
-  can be answered or continued under version 2;
+- every stored handshake of this device (`hsout:v1`), every provisional and
+  "beside" handshake record (`hsin:v1`) and every accepted-handshake record
+  (`hsacc:v1`) is deleted: none can be answered or continued under
+  version 2;
+- every far-skip wait record (`farwait:v1`) is deleted: it names chains of
+  sessions that no longer exist;
+- the per-contact session flags are cleared (conflict, accept-only,
+  restart, handshake refused, peer reset: `network/chat.rs:51-74`). A flag
+  left behind would describe a session that is gone; "accept-only" in
+  particular would keep this device from ever starting the new session;
+- queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
   old signature covers a version-1 object and nothing fetched from a
-  version-1 bundle can be answered any more.
+  version-1 bundle can be answered any more;
+- texts not yet delivered are handled as the owner decides before the
+  switch PR (below);
+- last, the marker is written.
 
-After it, each contact is in the state "no session", exactly as after adding
-the contact. A session is made the usual way, by whoever sends next, under
-version 2. This is the automatic re-creation of K2.
+A store transaction cannot list keys, so the records are listed first and
+the list is checked again inside the transaction that deletes them; the
+gate guarantees nothing else writes meanwhile. The switch PR proves the
+list complete with a test on a store written by a version-1 build that
+holds every kind of record, and shows that a send and a receive attempted
+before the marker are refused.
+
+After the migration each contact is in the state "no session, no flags",
+as after adding the contact, except that its history is there. A session is
+made the usual way, by whoever sends next, under version 2. This is the
+automatic re-creation of K2.
 
 Why not "keep the old session until a version-2 one can be made": the relay
 hands out bundles, and it could keep serving a contact's last version-1
 bundle (genuine and signed) and drop version-2 handshakes, holding the
 conversation on the X25519-only session for as long as it liked, with at
 most a note on the screen. Retiring at the switch turns that into a denial
-of service, which the relay can cause anyway: no text travels on a
-version-1 session after the update.
+of service, which the relay can cause anyway: an updated device puts no
+text on a version-1 session. A contact that has not updated yet still does,
+until it updates; those messages are as exposed as today's.
 
-What the switch costs, to be told to the owner before the formats PR:
+What the switch costs, to be told to the owner before the switch PR:
 
-- A text committed to a version-1 session and not yet delivered when the
-  device updates is given up the way a reset gives it up today (shown as
-  not delivered); whether it can instead be re-queued is decided in the PR
-  of step 4.
-- Messages a not-yet-updated contact sends after this device has updated
-  cannot be read here and are deleted from the relay; the contact sees them
-  as sent, never as delivered. Hence the order of K2: both phones are
-  updated before the conversation continues.
-- Each contact's chat shows the existing "the secure session was restarted"
-  kind of notice once.
-- If both users write first at the same moment after the update, the result
-  is the existing "Conflict" case of first contacts
-  (`docs/NET-MESSAGING.md` section 10), unchanged and no more likely than
-  for two new contacts.
+- **Texts of this device not yet delivered** when it updates. Either they
+  are given up the way a reset gives them up today (shown as not
+  delivered), or they are put back in the queue and sent on the new
+  session. The migration runs once, so this is decided before the switch PR
+  (step 3), not after it.
+- **Messages from the contact that this device has not fetched yet**, sent
+  before or after the update, cannot be read: with no session they stay on
+  the relay, and once the new session exists they fail to decrypt and are
+  handled like any message whose key is gone. Receipts this device still
+  owed are not sent, so the contact may see a text as not delivered that
+  was in fact received.
+- Each contact's chat shows a notice once.
+- If both users write first after the update, the result is the existing
+  "Conflict" case (`docs/NET-MESSAGING.md` section 10). In a conversation
+  that is active on both sides this is likely, not rare; avoiding it (for
+  example, only the device with the greater identity key starts) is a
+  question for the switch PR.
 - The decision of 2026-11-18 that only the user starts a reset is overridden
   for this one migration, by K2.
 
@@ -313,8 +352,8 @@ What the switch costs, to be told to the owner before the formats PR:
    signature verified under the pinned key, or a message that authenticated
    in a session of that version. It is lowered only by deleting the contact
    and adding it again from its card. In a version-2 build the floor of
-   every contact is 2 from the first start, because the build has no
-   version-1 path at all.
+   every contact is 2 from the first start: that is the build's own minimum
+   (it has no version-1 path at all), not a value raised from data.
 
 Three consequences that are part of the rules:
 
@@ -418,19 +457,21 @@ Each step is its own PR; steps 2 to 4 change cryptography or protocol and go
 through the full review ladder of `CLAUDE.md`, one owner decision each.
 `main` works after each step and is never weaker than before it.
 
-1. Relay: `MAX_BUNDLE` 2048 (NETWORK).
+1. Relay: `MAX_BUNDLE` 2048 (NETWORK). Phone: `MAX_PROVISIONAL_HANDSHAKE_LEN`
+   2048 may go with it or with step 3.
 2. `core-crypto`: ML-KEM-1024 through the existing `ml-kem` types with
    Wycheproof vectors; `SIGNED_PREKEY_OBJECT_V2`; the version-2 derivation
    with golden vectors and one test per transcript field. Nothing calls it
    yet (CRYPTO).
 3. The switch, in one PR so that no build speaks half of each version:
    `PREKEY_BUNDLE_V2`, `INITIATOR_HANDSHAKE_V2`, the new prekey record, the
-   provisional limit, the pinned card inside the core, the one-time
-   migration of section 7, the two "contact has to update" notes; version-1
-   parsing and derivation are removed (PROTOCOL, DURABLE_STATE).
-4. What is left of the network layer: the stored per-contact floor (rule 5,
-   needed before any version 3), and re-queueing of undelivered texts at the
-   switch if the owner wants it (PROTOCOL, DURABLE_STATE).
+   start-up gate and the one-time migration of section 7, the two "contact
+   has to update" notes; version-1 parsing and derivation are removed
+   (PROTOCOL, DURABLE_STATE). The pinned card inside the core only narrows
+   an API and can be done under version 1 in a PR of its own before this
+   one, to keep the switch smaller.
+4. The stored per-contact floor (rule 5), needed before any version 3
+   (PROTOCOL, DURABLE_STATE).
 5. `docs/NET-MESSAGING.md` and the findings tracker.
 
 Each of steps 2 to 4 names in its PR the command and output that mean
@@ -440,8 +481,9 @@ Each of steps 2 to 4 names in its PR the command and output that mean
 Mutations each code PR should show its tests catch: drop `SS` from the IKM;
 drop any one transcript field; accept a wrong key type byte; accept a bundle
 whose signature covers only the signed prekey; accept a set flag bit; build
-a session with a peer that is not pinned; send on a session that existed
-before the migration; let the floor go down.
+a session with a peer that is not pinned; send or receive on a session that
+existed before the migration; leave one kind of version-1 record or one
+contact flag in place; let the floor go down.
 
 `crates/core-crypto/src/hybrid.rs` (ML-KEM-768 with its own combiner) has no
 caller outside `core-crypto` today and gets none from this design. Removing

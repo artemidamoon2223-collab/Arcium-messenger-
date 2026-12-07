@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.arcium.messenger.messaging.BackgroundReceive
 import com.arcium.messenger.startup.StartupState
+import com.arcium.messenger.ui.NoPersonalizedLearning
 import com.arcium.messenger.ui.navigation.AppNavigation
 import com.arcium.messenger.ui.startup.StartupGate
 import com.arcium.messenger.ui.theme.ArciumTheme
@@ -40,7 +41,11 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             ArciumTheme {
-                StartupGate(ArciumApp.startup) { AppNavigation() }
+                // Wraps every screen, so every text field, present and future,
+                // asks the keyboard not to learn from what is typed.
+                NoPersonalizedLearning {
+                    StartupGate(ArciumApp.startup) { AppNavigation() }
+                }
             }
         }
     }

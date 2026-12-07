@@ -1576,3 +1576,8 @@ D-266 (2026-12-07, Owner «Мерж 304», session `013Fd9w1uC3nB3Ve4XckeGeS`): 
 - Carry into the next design touch, before the switch PR: the four notes of Arcium 2 (D-265). Ask the Owner before the switch PR: undelivered texts at the switch; avoiding the Conflict case.
 - Next by «Р54 а»: step 2, relay `MAX_BUNDLE` 2048 (rung 3 NETWORK), on the Owner's word. No open PR.
 - The review chat for #304 (`session_013Fd9vyt2nw6nbfM4u3hnSB`) can be archived on the Owner's word.
+
+D-267 (2026-12-07, Owner «Да» to step 2 of «Р54 а», then «Р56 б», session `013Fd9w1uC3nB3Ve4XckeGeS`): #305, relay `MAX_BUNDLE` 2048, without Arcium 2.
+- #305 `relay/max-bundle-2048`, head `acd6504`, draft: `MAX_BUNDLE` 1024 → 2048 (`crates/relay/src/protocol.rs`), the test `bundles_limits_and_full_mailboxes` stores and reads back 1773 bytes and exactly the limit, two sentences of `docs/NET-MESSAGING.md` section 3. Local: workspace tests all `0 failed` (relay `82 passed; 0 failed; 2 ignored`), clippy exit 0; mutation with 1024 fails the test at `lib.rs:82`.
+- `qc.py classify`: NETWORK and PROTOCOL (the relay crate's paths), owner-gated PROTOCOL: rung 4. The Builder had first told the Owner rung 3 by mistake and corrected it before asking. «Р56 б»: the Owner lowers the rung for this PR only; no Arcium 2. The fresh-context review and CI still apply; merge on the Owner's word.
+- Residual stated in the PR: the relay keeps bundles with no cap on the number of owners (pre-existing); the largest bundle doubles.

@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.arcium.messenger.ui.SecureDialogProperties
 import com.arcium.messenger.ui.contacts.LinkBanner
 import java.text.DateFormat
 import java.util.Date
@@ -203,6 +204,7 @@ private fun CancelTextDialog(name: String, onConfirm: () -> Unit, onDismiss: () 
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmCancelText"),
+        properties = SecureDialogProperties,
         title = { Text("Stop sending?") },
         text = {
             Text(
@@ -230,6 +232,7 @@ private fun DeleteContactDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmDeleteContact"),
+        properties = SecureDialogProperties,
         title = { Text("Delete contact?") },
         text = {
             Text(
@@ -260,6 +263,7 @@ private fun ResetSessionDialog(name: String, onConfirm: () -> Unit, onDismiss: (
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmResetSession"),
+        properties = SecureDialogProperties,
         title = { Text("Reset secure session?") },
         text = {
             Text(

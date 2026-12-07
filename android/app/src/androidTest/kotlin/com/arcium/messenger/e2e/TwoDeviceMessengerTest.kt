@@ -4,6 +4,9 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -131,6 +134,14 @@ class TwoDeviceMessengerTest {
         tap("createIdentity")
         waitFor("openAddContact")
         tap("openSettings")
+        // The app as MainActivity builds it asks the keyboard not to learn
+        // from input (ui/NoPersonalizedLearning.kt): checked on a real field.
+        tap("relayInput")
+        assertNotEquals(
+            "a text field of the app must set IME_FLAG_NO_PERSONALIZED_LEARNING",
+            0,
+            focusedEditorInfo("relayInput").imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING,
+        )
         rule.onNodeWithTag("relayInput").performTextClearance()
         rule.onNodeWithTag("relayInput").performTextInput(arg("relay"))
         tap("saveRelay")
@@ -794,6 +805,25 @@ class TwoDeviceMessengerTest {
     private fun shell(command: String) {
         val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
         ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
+    }
+
+    /**
+     * The EditorInfo the Compose view of the focused field [tag] hands the
+     * keyboard, read the way the system reads it. Waits for the field's input
+     * session, so the result is the field's and not an empty one.
+     */
+    private fun focusedEditorInfo(tag: String): EditorInfo {
+        val view = (rule.onNodeWithTag(tag).fetchSemanticsNode().root as ViewRootForTest).view
+        val deadline = SystemClock.uptimeMillis() + UI_MS
+        while (true) {
+            rule.waitForIdle()
+            val info = rule.runOnUiThread<EditorInfo?> {
+                EditorInfo().takeIf { view.onCreateInputConnection(it) != null }
+            }
+            if (info != null) return info
+            check(SystemClock.uptimeMillis() < deadline) { "$tag never opened an input connection" }
+            SystemClock.sleep(50)
+        }
     }
 
     private fun tap(tag: String) {

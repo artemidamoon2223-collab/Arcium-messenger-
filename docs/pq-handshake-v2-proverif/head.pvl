@@ -1,0 +1,24 @@
+free c: channel.
+type exponent.  type G.  type sigsk.  type sigpk.  type kemsk.  type kempk.  type key.
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun sigpkof(sigsk): sigpk.
+fun sign(bitstring, sigsk): bitstring.
+reduc forall m: bitstring, k: sigsk; verify(sign(m, k), m, sigpkof(k)) = true.
+fun kpk(kemsk): kempk.
+fun kenc(kempk, bitstring): bitstring.
+reduc forall s: kemsk, m: bitstring; kdec(kenc(kpk(s), m), s) = m.
+fun hkdf(G, G, G, G, bitstring, bitstring): key.
+fun kopen(key): key.  fun kreply(key): key.  fun kdataI(key): key.  fun kdataR(key): key.
+fun aead(key, bitstring, bitstring): bitstring.
+reduc forall k: key, ad: bitstring, m: bitstring; adec(aead(k, ad, m), k, ad) = m.
+const v2: bitstring.  const open: bitstring.  const receipt: bitstring.
+free pubdata: bitstring.
+free secretI, secretR: bitstring [private].
+free ikA, ikB: exponent [private].
+free sgkA, sgkB: sigsk [private].
+event IInit(G, sigpk, G, sigpk, kempk, key).
+event RAccept(G, sigpk, G, sigpk, kempk, key).
+event IConfirm(G, sigpk, G, sigpk, kempk, key).
+event Published(G, kempk).

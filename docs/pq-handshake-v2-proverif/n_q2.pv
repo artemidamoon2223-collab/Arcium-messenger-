@@ -1,0 +1,62 @@
+free c: channel.
+type exponent.  type G.  type sigsk.  type sigpk.  type kemsk.  type kempk.  type key.
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun sigpkof(sigsk): sigpk.
+fun sign(bitstring, sigsk): bitstring.
+reduc forall m: bitstring, k: sigsk; verify(sign(m, k), m, sigpkof(k)) = true.
+fun kpk(kemsk): kempk.
+fun kenc(kempk, bitstring): bitstring.
+reduc forall s: kemsk, m: bitstring; kdec(kenc(kpk(s), m), s) = m.
+fun hkdf(G, G, G, G, bitstring, bitstring): key.
+fun kopen(key): key.  fun kreply(key): key.  fun kdataI(key): key.  fun kdataR(key): key.
+fun aead(key, bitstring, bitstring): bitstring.
+reduc forall k: key, ad: bitstring, m: bitstring; adec(aead(k, ad, m), k, ad) = m.
+const v2: bitstring.  const open: bitstring.  const receipt: bitstring.
+free pubdata: bitstring.
+free secretI, secretR: bitstring [private].
+free ikA, ikB: exponent [private].
+free sgkA, sgkB: sigsk [private].
+event IInit(G, sigpk, G, sigpk, kempk, key).
+event RAccept(G, sigpk, G, sigpk, kempk, key).
+event IConfirm(G, sigpk, G, sigpk, kempk, key).
+event Published(G, kempk).
+query sa: sigpk, sb: sigpk, p: kempk, k: key; event(RAccept(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> event(IInit(exp(g,ikA), sa, exp(g,ikB), sb, p, k)).
+let InitiatorA(ik: exponent, mysig: sigpk, peerIK: G, peerSig: sigpk, sdata: bitstring) =
+  in(c, (spkB: G, pq: kempk, sg: bitstring, opkB: G));
+  if verify(sg, (v2, peerIK, peerSig, spkB, pq), peerSig) = true then
+  new ek: exponent; new ss: bitstring;
+  let ct = kenc(pq, ss) in
+  let myIK = exp(g, ik) in
+  let EK = exp(g, ek) in
+  let T = (v2, myIK, mysig, peerIK, peerSig, spkB, pq, opkB, EK, ct) in
+  let root = hkdf(exp(spkB, ik), exp(peerIK, ek), exp(spkB, ek), exp(opkB, ek), ss, T) in
+  let ad = (myIK, peerIK) in
+  event IInit(myIK, mysig, peerIK, peerSig, pq, root);
+  out(c, (myIK, EK, ct, aead(kopen(root), ad, open)));
+  out(c, aead(kdataI(root), ad, sdata)).
+
+let ResponderA(ik: exponent, sgk: sigsk, peerIK: G, peerSig: sigpk, sdata: bitstring) =
+  new spk: exponent; new pqs: kemsk; new opk: exponent;
+  let myIK = exp(g, ik) in
+  let mysig = sigpkof(sgk) in
+  let SPK = exp(g, spk) in
+  let OPK = exp(g, opk) in
+  let pq = kpk(pqs) in
+  event Published(myIK, pq);
+  out(c, (SPK, pq, sign((v2, myIK, mysig, SPK, pq), sgk), OPK));
+  
+  in(c, (=peerIK, EK: G, ct: bitstring, om: bitstring));
+  let ss = kdec(ct, pqs) in
+  let T = (v2, peerIK, peerSig, myIK, mysig, SPK, pq, OPK, EK, ct) in
+  let root = hkdf(exp(peerIK, spk), exp(EK, ik), exp(EK, spk), exp(EK, opk), ss, T) in
+  let ad = (peerIK, myIK) in
+  let (=open) = adec(om, kopen(root), ad) in
+  event RAccept(peerIK, peerSig, myIK, mysig, pq, root).
+
+process
+  out(c, (exp(g,ikA), sigpkof(sgkA), exp(g,ikB), sigpkof(sgkB)));
+  ( !InitiatorA(ikA, sigpkof(sgkA), exp(g,ikB), sigpkof(sgkB), secretI)
+  | !ResponderA(ikB, sgkB, exp(g,ikA), sigpkof(sgkA), secretR)
+  )

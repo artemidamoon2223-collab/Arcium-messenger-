@@ -1,0 +1,11 @@
+query attacker(secretI); attacker(secretR).
+query sa: sigpk, sb: sigpk, p: kempk, k: key;
+  inj-event(RAccept(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> inj-event(IInit(exp(g,ikA), sa, exp(g,ikB), sb, p, k)).
+query sa: sigpk, sb: sigpk, p: kempk, k: key;
+  event(IConfirm(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> event(RAccept(exp(g,ikA), sa, exp(g,ikB), sb, p, k)).
+query sa: sigpk, sb: sigpk, p: kempk, k: key;
+  event(IInit(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> event(Published(exp(g,ikB), p)).
+query sa: sigpk, sb: sigpk, p: kempk, k: key;
+  event(RAccept(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> sa = sigpkof(sgkA).
+query sa: sigpk, sb: sigpk, p: kempk, k: key;
+  event(IConfirm(exp(g,ikA), sa, exp(g,ikB), sb, p, k)) ==> sb = sigpkof(sgkB).

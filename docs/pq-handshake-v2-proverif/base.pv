@@ -1,0 +1,127 @@
+(* Arcium handshake version 2 (docs/PQ-HANDSHAKE-V2-DESIGN.md at main aff9836).
+   Symbolic model for ProVerif 2.x.  NOT RUN: no ProVerif could be installed
+   in the sandbox, so this file may still hold syntax or modelling errors.
+
+   What is modelled: the bundle (one signature over IK, signing key, SPK and
+   PQ prekey), the handshake, the root key with the transcript, OPEN as key
+   confirmation, one reply, first-flight data. Both roles for both parties,
+   sessions with attacker-made cards, and a responder / initiator that pinned
+   a card with the honest DH key and a signing key of the attacker's choice.
+
+   The KEM is deliberately weak: the shared secret is chosen by the sender
+   and does not depend on the public key, so re-encapsulation is possible.
+
+   What is not modelled: the Double Ratchet, refusals, prekey rotation and the
+   "previous" pair, X25519 encodings and low-order points, implicit rejection,
+   the relay protocol, the migration, lengths and type bytes (tuples are
+   unambiguous by construction), any computational assumption. *)
+
+free c: channel.
+
+type exponent.  type G.
+type sigsk.     type sigpk.
+type kemsk.     type kempk.
+type key.
+
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+fun sigpkof(sigsk): sigpk.
+fun sign(bitstring, sigsk): bitstring.
+reduc forall m: bitstring, k: sigsk; verify(sign(m, k), m, sigpkof(k)) = true.
+
+fun kpk(kemsk): kempk.
+fun kenc(kempk, bitstring): bitstring.
+reduc forall s: kemsk, m: bitstring; kdec(kenc(kpk(s), m), s) = m.
+
+fun hkdf(G, G, G, G, bitstring, bitstring): key.
+fun kopen(key): key.  fun kreply(key): key.  fun kdataI(key): key.  fun kdataR(key): key.
+fun aead(key, bitstring, bitstring): bitstring.
+reduc forall k: key, ad: bitstring, m: bitstring; adec(aead(k, ad, m), k, ad) = m.
+
+const v2: bitstring.  const open: bitstring.  const receipt: bitstring.
+free pubdata: bitstring.
+free secretAB, secretBA, secretAB2, secretBA2: bitstring [private].
+
+(* initiator IK, initiator signing pk, responder IK, responder signing pk, PQ prekey, root *)
+event IInit(G, sigpk, G, sigpk, kempk, key).
+event RAccept(G, sigpk, G, sigpk, kempk, key).
+event IConfirm(G, sigpk, G, sigpk, kempk, key).
+event Published(G, kempk).
+
+(* 1. Secrecy of first-flight data and of the responder's data. *)
+query attacker(secretAB); attacker(secretBA); attacker(secretAB2); attacker(secretBA2).
+
+(* 2. Responder authenticates the initiator, agreeing on both cards, the PQ
+      prekey and the root; injective because the one-time prekey is one-time. *)
+query a: G, sa: sigpk, b: G, sb: sigpk, p: kempk, k: key;
+  inj-event(RAccept(a, sa, b, sb, p, k)) ==> inj-event(IInit(a, sa, b, sb, p, k)).
+
+(* 3. Initiator's confirmation implies the responder accepted the same session. *)
+query a: G, sa: sigpk, b: G, sb: sigpk, p: kempk, k: key;
+  event(IConfirm(a, sa, b, sb, p, k)) ==> event(RAccept(a, sa, b, sb, p, k)).
+
+(* 4. The PQ prekey an initiator encapsulates to was published by the peer. *)
+query a: G, sa: sigpk, b: G, sb: sigpk, p: kempk, k: key;
+  event(IInit(a, sa, b, sb, p, k)) ==> event(Published(b, p)).
+
+let Initiator(ik: exponent, mysig: sigpk, peerIK: G, peerSig: sigpk, claim: bool, data: bitstring) =
+  in(c, (spkB: G, pq: kempk, sg: bitstring, opkB: G));
+  if verify(sg, (v2, peerIK, peerSig, spkB, pq), peerSig) = true then
+  new ek: exponent; new ss: bitstring;
+  let ct = kenc(pq, ss) in
+  let myIK = exp(g, ik) in
+  let EK = exp(g, ek) in
+  let T = (v2, myIK, mysig, peerIK, peerSig, spkB, pq, opkB, EK, ct) in
+  let root = hkdf(exp(spkB, ik), exp(peerIK, ek), exp(spkB, ek), exp(opkB, ek), ss, T) in
+  let ad = (myIK, peerIK) in
+  ( if claim = true then event IInit(myIK, mysig, peerIK, peerSig, pq, root) ) |
+  out(c, (myIK, EK, ct, aead(kopen(root), ad, open)));
+  out(c, aead(kdataI(root), ad, data));
+  ( in(c, r: bitstring);
+    let (=receipt) = adec(r, kreply(root), ad) in
+    if claim = true then event IConfirm(myIK, mysig, peerIK, peerSig, pq, root) )
+  (* HNDL variant: add here   | (phase 1; out(c, ek))   *)
+  .
+
+let Responder(ik: exponent, sgk: sigsk, peerIK: G, peerSig: sigpk, claim: bool, data: bitstring) =
+  new spk: exponent; new pqs: kemsk; new opk: exponent;
+  let myIK = exp(g, ik) in
+  let mysig = sigpkof(sgk) in
+  let SPK = exp(g, spk) in
+  let OPK = exp(g, opk) in
+  let pq = kpk(pqs) in
+  event Published(myIK, pq);
+  out(c, (SPK, pq, sign((v2, myIK, mysig, SPK, pq), sgk), OPK));
+  (* Re-encapsulation variant: add here   out(c, pqs);   *)
+  in(c, (=peerIK, EK: G, ct: bitstring, om: bitstring));
+  let ss = kdec(ct, pqs) in
+  let T = (v2, peerIK, peerSig, myIK, mysig, SPK, pq, OPK, EK, ct) in
+  let root = hkdf(exp(peerIK, spk), exp(EK, ik), exp(EK, spk), exp(EK, opk), ss, T) in
+  let ad = (peerIK, myIK) in
+  let (=open) = adec(om, kopen(root), ad) in
+  ( if claim = true then event RAccept(peerIK, peerSig, myIK, mysig, pq, root) ) |
+  out(c, aead(kreply(root), ad, receipt));
+  out(c, aead(kdataR(root), ad, data))
+  (* HNDL variant: add here   | (phase 1; out(c, (spk, opk)))   but never pqs *)
+  .
+
+process
+  new ikA: exponent; new sgkA: sigsk; new ikB: exponent; new sgkB: sigsk;
+  let IKA = exp(g, ikA) in let SA = sigpkof(sgkA) in
+  let IKB = exp(g, ikB) in let SB = sigpkof(sgkB) in
+  out(c, (IKA, SA, IKB, SB));
+  (   !Initiator(ikA, SA, IKB, SB, true, secretAB)
+    | !Responder(ikB, sgkB, IKA, SA, true, secretBA)
+    | !Initiator(ikB, SB, IKA, SA, true, secretBA2)
+    | !Responder(ikA, sgkA, IKB, SB, true, secretAB2)
+    (* honest parties talking to cards the attacker made *)
+    | !(in(c, (x: G, y: sigpk)); if x <> IKB then Initiator(ikA, SA, x, y, false, pubdata))
+    | !(in(c, (x: G, y: sigpk)); if x <> IKA then Responder(ikB, sgkB, x, y, false, pubdata))
+    (* identity misbinding: the honest DH key pinned with a signing key the attacker chose *)
+    | !(in(c, y: sigpk); Responder(ikB, sgkB, IKA, y, true, secretBA))
+    | !(in(c, y: sigpk); Initiator(ikA, SA, IKB, y, true, secretAB))
+    (* HNDL variant: add   | (phase 1; out(c, (ikA, sgkA, ikB, sgkB)))   and keep only query 1.
+       Forward-secrecy variant: the same line, without the per-session leaks. *)
+  )

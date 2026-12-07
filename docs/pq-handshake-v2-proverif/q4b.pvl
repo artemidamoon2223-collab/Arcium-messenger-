@@ -1,0 +1,1 @@
+query sa: sigpk, p: kempk, k: key; event(IInit(exp(g,ikA), sa, exp(g,ikB), sigpkof(sgkB), p, k)) ==> event(Published(exp(g,ikB), p)).

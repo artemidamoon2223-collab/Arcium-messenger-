@@ -915,8 +915,9 @@ only the first can be accepted.
   carries nothing about this device's own version or build. When a refusal
   is queued (not for a handshake the limit leaves unanswered, so a flood
   writes nothing), the contact's conversation gets the note "this contact
-  uses a newer version of the app: update this app to talk to them" (shown
-  after "Messages are queued: "); notes are cleared where they always are,
+  uses a newer version of the app: update this app to talk to them" (the
+  app heads a note "Messages are queued:" only while an own text is queued,
+  so this one usually stands alone); notes are cleared where they always are,
   so it does not stay while a session with the contact exists. So the note
   can lag: a genuine handshake of a later version sets none while the
   contact's refusal slot is taken (a refusal of any reason in the last 10

@@ -77,6 +77,12 @@ mod tests {
         c.put_bundle([1; 32], vec![5; 204]).unwrap();
         assert_eq!(c.get_bundle([1; 32]).unwrap(), Some(vec![5; 204]));
         assert!(c.put_bundle([1; 32], vec![0; MAX_BUNDLE + 1]).is_err());
+        // A version-2 bundle (docs/PQ-HANDSHAKE-V2-DESIGN.md, 1773 bytes) and
+        // one of exactly the limit are stored and returned unchanged.
+        c.put_bundle([1; 32], vec![6; 1773]).unwrap();
+        assert_eq!(c.get_bundle([1; 32]).unwrap(), Some(vec![6; 1773]));
+        c.put_bundle([1; 32], vec![7; MAX_BUNDLE]).unwrap();
+        assert_eq!(c.get_bundle([1; 32]).unwrap(), Some(vec![7; MAX_BUNDLE]));
         assert!(c.send([2; 32], vec![0; MAX_ENVELOPE + 1]).is_err());
         c.send([2; 32], vec![1]).unwrap();
         c.send([2; 32], vec![2]).unwrap();

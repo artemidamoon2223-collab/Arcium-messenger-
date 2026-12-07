@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-07 UTC (after D-258), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
+Updated: 2026-12-07 UTC (after D-259), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -18,7 +18,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-259.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-260.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,7 +27,8 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 
 ## Open now
 - No open PR (Arcium, 2026-12-07). The D-239 plan is complete (D-257).
-- Current order, «Р52 а» (D-258): (1) records: done; (2) screen-reading AI protection on Android (check `main`, propose the missing parts); (3) "laws and release" section, facts re-checked (where the plan lives: ask the Owner); (4) Duet's stage B anti-spam research against the code, read-only; (5) home phone test options with prices. No PQ handshake code until the Owner decides on the "Arcium · криптография" report.
+- Now (D-259): (1) «Р53 а» PR: keyboard no-learning flag on the four text fields, secure flag pinned on the three chat dialogs, tests; no Arcium 2 advised. (2) Then read the PQ report https://claude.ai/artifact/1XzoQadRHHSvoVdWTLHBUc with its English appendix and propose the order of the handshake PRs; each handshake code PR is rung 4 with Arcium 2 and the Owner's merge word. PQ decisions: «К1 а» ML-KEM-1024 inside X3DH, no separate combiner, no new libraries; «К2 а» hard switch, relay first, then both phones, sessions re-created; «К3 а» 2048 bytes for the bundle and for the handshake record; «К4 а» five rules for the future into the docs.
+- After that, «Р52 а» (D-258): "laws and release" section, facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.
 - Owner decisions (D-258): text only, no pictures or attachments (security rule); emoji are plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints with stages B and C.
 - Earlier merges (#274 to #284): D-201 to D-218.
 - Claude Code Projects: not now («Р24 а», D-216); Arcium 2 stays out (D-214). Revisit with a computer, when cloud threads run hooks, or with parallel work (D-215).

@@ -22,6 +22,11 @@ on purpose: its secret does not depend on the public key, so
 re-encapsulation is possible in the model and any binding has to come from
 the transcript.
 
+Every responder session in the models publishes a fresh signed prekey, PQ
+prekey and one-time prekey. Reuse of a PQ prekey across handshakes (design
+section 6) and replay of a handshake are therefore not modelled, and the
+injective result of `n_q2i.pv` holds under that simplification.
+
 Two shapes of model:
 
 - **full** (`procs.pvl` processes; files `m1_base`, `a_*`, `s_*`): honest A
@@ -48,7 +53,7 @@ Two shapes of model:
 | `l_hndl_seed.pv` | the same, PQ seeds published too | secrecy | false (expected control) |
 | `l_hndl_noss.pv` | as `l_hndl`, KEM secret left out of the derivation | secrecy | false (expected control: version 1's exposure) |
 | `l_fs.pv` | two-party; later, identity and signing secrets are published | secrecy (forward secrecy) | true |
-| `la_base.pv`, `la_ctrl_nobind.pv`, `la_reencap.pv` | two-party with both misbinding instances | secrecy | true (their authentication queries gave no result) |
+| `la_base.pv`, `la_ctrl_nobind.pv`, `la_reencap.pv` | two-party with both misbinding instances | secrecy | true (their authentication queries gave no result). `la_reencap` and `la_ctrl_nobind` also publish the PQ seed; `la_ctrl_nobind` drops the PQ prekey and the ciphertext from the transcript |
 | `a_q2.pv`, `a_q2_reencap.pv`, `lq2.pv`, `lq2i.pv`, `lq2_reencap.pv`, `lq2_ctrl_nobind.pv`, `n_ctrl.pv`, `s_fs.pv`, `s_hndl.pv`, `s_hndl_seed.pv`, `base.pv` | various | | no result (timeouts of 4 to 27 minutes, by the report) |
 
 `base.pv` is the first draft, which did not terminate; its header comment
@@ -70,9 +75,11 @@ The `.pvl` files are the fragments the variants were assembled from
   "previous" pair, X25519 low-order points, implicit rejection, the relay,
   the migration of design section 7, version downgrade (a version-2 build
   has no second version).
-- Responder authentication and the two "later compromise" properties were
-  proved only in the two-party shape; in the full shape those queries timed
-  out.
+- That the responder accepts only a session the initiator started
+  (`n_q2*`), and the two "later compromise" properties, were proved only in
+  the two-party shape; in the full shape those queries timed out. The
+  converse, the initiator's confirmation (`a_q3.pv`), was proved in the full
+  shape.
 - The control that should break without the PQ binding (`n_ctrl.pv`,
   `la_ctrl_nobind.pv`, `lq2_ctrl_nobind.pv`) did not finish or broke
   nothing, so it does not confirm that the binding queries can fail.

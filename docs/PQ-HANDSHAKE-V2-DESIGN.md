@@ -244,13 +244,19 @@ Why each part is there:
   present role against replay.
 - **Failed first messages are counted (N2).** A handshake whose first
   message does not authenticate consumes no one-time prekey and rotates
-  nothing, so a pinned contact could make this device decapsulate under one
-  seed any number of times. ML-KEM is designed for that (IND-CCA), but a
+  nothing, so this device can be made to decapsulate under one seed any
+  number of times: by a pinned contact, and also by the relay, which can
+  send handshakes naming any pinned contact, since an envelope's sender
+  field is not authenticated. ML-KEM is designed for that (IND-CCA), but a
   timing leak in the unaudited `ml-kem` crate would not be covered by it.
   The device therefore counts, per contact and per prekey pair, the
   handshakes whose first message failed to authenticate, and rotates the
-  pair early once the count passes a small bound. The bound, where the
-  count is stored and how it is reset belong to the switch PR.
+  pair early once the count passes a small bound. Because the relay can
+  drive that count, the early rotation must itself be limited (for example
+  to once per period), so that all it can cost is what the relay can cause
+  anyway: a denial of service, never an unbounded churn of prekeys. The
+  bound, the limit, where the count is stored and how it is reset belong to
+  the switch PR.
 
 ## 7. Limits, the switch and old sessions (K2, K3)
 
@@ -285,7 +291,11 @@ runs the migration again; every step is safe to repeat.
 that describe messages, not sessions, and nothing else. Kept: the chat
 history, the messages already received and not yet taken into the history
 (`inbox:v1`), the marks of messages already seen (`seen:v1`) and the ids of
-texts already sent (`sendid:v1`), so that nothing is shown or sent twice.
+texts already delivered (`sendid:v1`), so that nothing is shown or sent
+twice. The send-id records of texts not yet delivered follow the owner's
+decision on those texts (below): marked abandoned if the texts are given
+up, removed or rewritten if they are sent again, because a kept record
+makes `send` return the old version-1 message instead of encrypting anew.
 The switch PR lists every key prefix of the store and says "kept" or
 "deleted" for each; a prefix it does not name fails its test. Deleted or
 replaced:
@@ -303,8 +313,9 @@ replaced:
   pre-option-A conflict bit: `network/chat.rs:51-74`). A flag left behind
   would describe a session or a bundle that is gone; "accept-only" in
   particular would keep this device from ever starting the new session.
-  "Identity mismatch" is set again the next time a fetched bundle differs
-  from the pinned card;
+  "Identity mismatch" is set again when this device next tries to start a
+  session (a text is waiting or a restart was asked for) and the bundle it
+  fetches differs from the pinned card;
 - queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
@@ -480,7 +491,9 @@ These notes arrive in the same PR that removes version 1 (step 3), so that
   the design, not a hole in it: a card has to be verified whole. The
   fingerprint users compare covers both keys of the card
   (`docs/NET-MESSAGING.md`, section 2), so comparing fingerprints catches
-  it. Found by ProVerif (`a_q4.pv`).
+  it. ProVerif found the substituted PQ prekey (`a_q4.pv`) and that no
+  confirmed session results (`a_q3.pv`); that the first texts become
+  readable later is inferred from that, not a result of the tool.
 - **A relay can still prevent a session** (replaying an old bundle, dropping
   handshakes) and can stop a version-2 session from being made after the
   switch. It cannot make one weaker.

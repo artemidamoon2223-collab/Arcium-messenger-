@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-07 UTC (after D-265), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
+Updated: 2026-12-07 UTC (after D-266), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -18,16 +18,16 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-266.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-267.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `11ddf031f481408e0099f789100fbf9dc8c2341a` (merge of PR #302, keyboard no-learning and secure dialogs, 2026-12-07, D-263; #303 serde_json `cb841b6` (D-262); #301 tracker `5b5218b` (D-257); #300 docs `6e7e599`; #298 reason 4 `cf416af`; #299 note heading `88b04b5`; #297 hybrid `345d273`; #296 ml-kem `ca58332`; #295 S2b `d1cfd0a`; #294 S1 `e3ad4cd`; #293 `9162a0a`; #292 padding `f0c1c60`; #290 `7d18265`; #291 tracker `d95baaf`; #289 wording `61fdded`; #285 guard.py `1d82c03`; #288 tracker `777e884`; #287 arti 0.49 `fa153a1`; #286 RUSTSEC fix `08114ce`)
+- `main` = `aff98368d176ed0a16bf79ceb814870a6a9ec0c6` (merge of PR #304, PQ handshake v2 design, 2026-12-07, D-266; #302 keyboard and dialogs `11ddf03` (D-263); #303 serde_json `cb841b6` (D-262); #301 tracker `5b5218b` (D-257); #300 docs `6e7e599`; #298 reason 4 `cf416af`; #299 note heading `88b04b5`; #297 hybrid `345d273`; #296 ml-kem `ca58332`; #295 S2b `d1cfd0a`; #294 S1 `e3ad4cd`; #293 `9162a0a`; #292 padding `f0c1c60`; #290 `7d18265`; #291 tracker `d95baaf`; #289 wording `61fdded`; #285 guard.py `1d82c03`; #288 tracker `777e884`; #287 arti 0.49 `fa153a1`; #286 RUSTSEC fix `08114ce`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open PR (D-263): #304 PQ handshake v2 design (docs only), draft, updated with main after #302; two fresh reviews, the last commit not re-reviewed; Arcium 2 APPROVE at head `3439b4b` (D-265; four minor notes to carry into the next design touch); waits for «Мерж 304».
-- PQ handshake order «Р54 а» (D-260), as revised in #304 section 10: (1) the design (#304); (2) relay limit 2048; (3) core-crypto ML-KEM-1024 + v2 derivation; (4) the switch in one PR (formats, start-up gate, one-time migration that retires v1 sessions, notes); (5) stored contact floor; (6) docs and tracker. Ask the Owner before (4): undelivered texts at the switch (give up or re-queue); avoiding the Conflict case.
+- No open PR (D-266). #304 (v2 design, docs) merged after Arcium 2 APPROVE; its four minor notes go into the next design touch. Review chat `session_013Fd9vyt2nw6nbfM4u3hnSB` can be archived on the Owner's word.
+- PQ handshake order «Р54 а» (D-260), as revised in #304 section 10: (1) the design: done, #304; (2) relay limit 2048, next, on the Owner's word; (3) core-crypto ML-KEM-1024 + v2 derivation; (4) the switch in one PR (formats, start-up gate, one-time migration that retires v1 sessions, notes); (5) stored contact floor; (6) docs and tracker. Ask the Owner before (4): undelivered texts at the switch (give up or re-queue); avoiding the Conflict case.
 - PQ decisions (D-259): «К1 а» ML-KEM-1024 inside X3DH, no separate combiner, no new libraries; «К2 а» hard switch, relay first, then both phones, sessions re-created; «К3 а» 2048 bytes for the bundle and the handshake record; «К4 а» five rules into the docs. Report: https://claude.ai/artifact/1XzoQadRHHSvoVdWTLHBUc. Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
 - After that, «Р52 а» (D-258): "laws and release" section, facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.
 - Owner decisions (D-258): text only, no pictures or attachments (security rule); emoji are plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints with stages B and C.

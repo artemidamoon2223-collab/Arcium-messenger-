@@ -4,8 +4,8 @@ Two sets, both from outside the `ml-kem` crate under test, so they check it
 against independent sources:
 
 - ML-KEM-768, from Wycheproof, read by
-  `crates/core-crypto/src/hybrid/ml_kem_vectors.rs` (this section and the
-  next three);
+  `crates/core-crypto/src/hybrid/ml_kem_vectors.rs` (section "ML-KEM-768
+  test vectors" and its subsections);
 - ML-KEM-1024, from Wycheproof and NIST ACVP, read by
   `crates/core-crypto/src/x3dh_v2/ml_kem_1024_vectors.rs` (section
   "ML-KEM-1024" below).
@@ -140,8 +140,19 @@ Cases taken (by `tcId`):
   the tip of `master` when they were taken). Each case is read from the
   directory's `internalProjection.json`, which holds inputs and expected
   outputs together.
-- Licence: these files are works of the United States Government (NIST) and
-  are in the public domain in the United States.
+- Licence: the notice in the ACVP-Server `README.md` at that commit
+  (section "License"; SHA-256 of that `README.md`
+  `46e2f346d7ba4755427bd34dac35b091567ebc6778838ab839565d5724525e39`) is
+  copied verbatim in `NIST-ACVP-LICENSE` here. It covers NIST-developed
+  software, which it provides "AS IS"; it states that software developed by
+  NIST employees is not subject to copyright protection within the United
+  States, and asks that modified works say how they were changed and that
+  NIST be acknowledged as the source.
+- Acknowledgement: these test vectors come from the National Institute of
+  Standards and Technology (NIST), ACVP-Server.
+- Modified form: on 2026-12-07 a selection of the ML-KEM-1024 cases below was
+  converted from JSON to the TSV files here (fields copied verbatim, unused
+  fields written `-`, see "Format"); nothing else was changed.
 
 | upstream file | SHA-256 of the upstream file | here |
 |---|---|---|
@@ -165,6 +176,25 @@ Cases taken (by `tcId`; only ML-KEM-1024 groups):
 - encapDecap, group 11 (decapsulation key check), all 10: 146 to 155 (5
   valid, 5 "modified H"), checked through `from_expanded_bytes`; `dk` only.
   This checks the crate; `x3dh_v2` never parses an expanded key.
+
+## Modulus-check boundaries (made in the test)
+
+Leaving out Wycheproof's `CCTV/modulus` group loses its single-coefficient
+cases. The upstream invalid keys that are kept do not pin the modulus check
+at its boundaries: Wycheproof 118 and 119 have hundreds of coefficients
+above q spread over all four polynomials, so a check of one polynomial or
+one coefficient would still refuse them; ACVP 156, 157, 159, 162 and 165
+each have one bad coefficient, always the first of the first polynomial,
+always 3330. None has a coefficient of exactly q = 3329 or of 4095, none has
+a single bad coefficient in polynomials 1 to 3 or at the last position, and
+none shows that q - 1 = 3328 is accepted there.
+
+`modulus_check_boundaries_on_every_polynomial` in `ml_kem_1024_vectors.rs`
+covers that with cases it makes itself, from no external source: it takes
+the valid encapsulation key of Wycheproof encapsulation tcId 18 and sets one
+coefficient, at the first and the last coefficient of each of the four
+polynomials, to 3329 and to 4095 (both must be refused) and to 3328 (must be
+accepted), through `PqPublicKey::from_bytes` and `ml_kem` directly.
 
 ## Format
 

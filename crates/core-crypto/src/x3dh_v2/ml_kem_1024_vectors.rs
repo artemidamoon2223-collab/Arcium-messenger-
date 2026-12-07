@@ -3,7 +3,8 @@
 //! licences, the files' SHA-256 and which cases were taken:
 //! `tests/data/README.md`). Where `x3dh_v2` has its own call, the case goes
 //! through it: `PqPrekeySecret::from_seed`, `public_key`, `decapsulate` and
-//! `PqPublicKey::from_bytes`. Encapsulation with a vector's `m`, and the
+//! `PqPublicKey::from_bytes`. The modulus-check boundary cases at the end are
+//! made in the test from a valid key, not taken from an external source. Encapsulation with a vector's `m`, and the
 //! expanded decapsulation keys of ACVP, go through the `ml_kem` calls
 //! directly: `x3dh_v2` encapsulates only with system randomness and keeps
 //! only seeds.
@@ -17,7 +18,7 @@ use std::convert::Infallible;
 
 const WP_KEYGEN: &str = include_str!("../../tests/data/mlkem_1024_keygen.tsv");
 const WP_ENCAPS: &str = include_str!("../../tests/data/mlkem_1024_encaps.tsv");
-const WP_DECAPS: &str = include_str!("../../tests/data/mlkem_1024_decaps.tsv");
+pub(super) const WP_DECAPS: &str = include_str!("../../tests/data/mlkem_1024_decaps.tsv");
 const ACVP_KEYGEN: &str = include_str!("../../tests/data/acvp_mlkem_1024_keygen.tsv");
 const ACVP_ENCAP: &str = include_str!("../../tests/data/acvp_mlkem_1024_encap.tsv");
 const ACVP_DECAP: &str = include_str!("../../tests/data/acvp_mlkem_1024_decap.tsv");
@@ -25,7 +26,7 @@ const ACVP_KEYCHECK: &str = include_str!("../../tests/data/acvp_mlkem_1024_keych
 
 /// The rows of a vector file, each a map from the column names of its
 /// `# tcId ...` header line to the field.
-fn cases(file: &str) -> Vec<HashMap<&str, &str>> {
+pub(super) fn cases(file: &str) -> Vec<HashMap<&str, &str>> {
     let columns: Vec<&str> = file
         .lines()
         .find_map(|l| l.strip_prefix("# ").filter(|h| h.starts_with("tcId\t")))
@@ -47,7 +48,7 @@ fn with<'a>(file: &'a str, column: &str, value: &str) -> Vec<HashMap<&'a str, &'
 }
 
 /// A hex field, either case; "-" (an empty or absent field) is empty.
-fn unhex(s: &str) -> Vec<u8> {
+pub(super) fn unhex(s: &str) -> Vec<u8> {
     if s == "-" {
         return Vec::new();
     }
@@ -164,7 +165,7 @@ fn wycheproof_decapsulation_including_implicit_rejection() {
     for case in &cases {
         let sk = secret_from(&unhex(case["seed"]));
         assert_eq!(sk.public_key().as_bytes().as_slice(), unhex(case["ek"]), "tcId {}", case["tcId"]);
-        let k = sk.decapsulate(&unhex(case["c"])).expect("right length");
+        let k = decapsulate(&sk.decapsulation_key(), &unhex(case["c"])).expect("right length");
         assert_eq!(k.as_slice(), unhex(case["K"]), "tcId {}", case["tcId"]);
     }
 }
@@ -179,7 +180,10 @@ fn wycheproof_wrong_length_ciphertexts_are_refused() {
         assert_ne!(c.len(), PQ_CIPHERTEXT_LEN, "tcId {}", case["tcId"]);
         let sk = secret_from(&unhex(case["seed"]));
         assert!(
-            matches!(sk.decapsulate(&c), Err(X3dhV2Error::WrongCiphertextLength)),
+            matches!(
+                decapsulate(&sk.decapsulation_key(), &c),
+                Err(X3dhV2Error::WrongCiphertextLength)
+            ),
             "tcId {}",
             case["tcId"]
         );
@@ -254,5 +258,50 @@ fn acvp_decapsulation_key_check() {
     for case in &cases {
         let expected = case["testPassed"] == "true";
         assert_eq!(from_expanded(&unhex(case["dk"])).is_some(), expected, "tcId {}", case["tcId"]);
+    }
+}
+
+// ─── Modulus-check boundaries, made here ────────────────────────────────────
+
+/// Sets coefficient `j` (0..256) of polynomial `p` (0..4) of an encoded
+/// encapsulation key to `value` (12 bits), leaving every other bit as it was
+/// (FIPS 203 ByteEncode12: two coefficients in three bytes, little-endian).
+fn set_coefficient(ek: &mut [u8], p: usize, j: usize, value: u16) {
+    assert!(value < 4096);
+    let at = p * 384 + (j / 2) * 3;
+    if j % 2 == 0 {
+        ek[at] = (value & 0xFF) as u8;
+        ek[at + 1] = (ek[at + 1] & 0xF0) | (value >> 8) as u8;
+    } else {
+        ek[at + 1] = (ek[at + 1] & 0x0F) | ((value & 0x0F) << 4) as u8;
+        ek[at + 2] = (value >> 4) as u8;
+    }
+}
+
+/// Cases made in the test, not from an external source: one coefficient of
+/// a valid key (Wycheproof encapsulation tcId 18) set to q = 3329 or to
+/// 4095, at the first and the last coefficient of each of the four
+/// polynomials, must be refused; set to q - 1 = 3328 there, accepted. The
+/// upstream cases kept here do not pin these boundaries (README, section
+/// "Modulus-check boundaries").
+#[test]
+fn modulus_check_boundaries_on_every_polynomial() {
+    let base = unhex(with(WP_ENCAPS, "tcId", "18")[0]["ek"]);
+    assert!(PqPublicKey::from_bytes(&base).is_ok());
+    for p in 0..4 {
+        for j in [0, 255] {
+            for (value, accepted) in [(3328u16, true), (3329, false), (4095, false)] {
+                let mut ek = base.clone();
+                set_coefficient(&mut ek, p, j, value);
+                assert_ne!(ek, base, "polynomial {p} coefficient {j}");
+                assert_eq!(
+                    PqPublicKey::from_bytes(&ek).is_ok(),
+                    accepted,
+                    "polynomial {p} coefficient {j} = {value}"
+                );
+                let key: Key<EncapsulationKey1024> = ek.as_slice().try_into().expect("length");
+                assert_eq!(EncapsulationKey1024::new(&key).is_ok(), accepted);
+            }
+        }
     }
 }

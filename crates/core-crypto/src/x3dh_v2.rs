@@ -86,13 +86,20 @@ pub enum X3dhV2Error {
     /// implicitly, giving another shared secret.
     #[error("ML-KEM-1024 ciphertext has the wrong length")]
     WrongCiphertextLength,
+    /// The bundle's identity key or signing key is not the one on the
+    /// responder's pinned card (design section 5). Checked before the
+    /// signature and before any key is derived.
+    #[error("bundle identity does not match the pinned card")]
+    IdentityMismatch,
 }
 
 /// The two identity keys of a pinned contact card: the X25519 identity key
 /// and the Ed25519 signing key a user verified out of band. Both cards of an
-/// exchange enter the transcript. Looking the card up in the store, and
-/// refusing a peer that is not pinned, is the caller's job (design section
-/// 5; not part of this step).
+/// exchange enter the transcript, taken from the cards, not from the bundle.
+/// [`x3dh_initiate_v2`] refuses a bundle whose keys differ from the
+/// responder's card. Looking the card up in the store, and refusing a peer
+/// that is not pinned, is the caller's job (design section 5; not part of
+/// this step).
 #[derive(Clone, Copy, Debug)]
 pub struct PinnedIdentity {
     pub identity_pk: PublicKey,
@@ -119,8 +126,9 @@ impl PqPrekeySecret {
         Self { seed }
     }
 
-    /// `ml_kem` takes the seed by value; that copy is not wiped here (as in
-    /// `hybrid.rs`), the key it builds wipes its `d` and `z` on drop.
+    /// Expands the seed. `ml_kem` takes the seed by value; that copy is not
+    /// wiped here (as in `hybrid.rs`), the key it builds wipes its `d`, `z`
+    /// and decryption key on drop. A handshake expands it once.
     fn decapsulation_key(&self) -> DecapsulationKey1024 {
         let mut seed = Zeroizing::new(Seed::default());
         seed.copy_from_slice(&self.seed[..]);
@@ -129,26 +137,33 @@ impl PqPrekeySecret {
 
     /// The encapsulation key, derived from the seed.
     pub fn public_key(&self) -> PqPublicKey {
-        let dk = self.decapsulation_key();
-        let ek = dk.encapsulation_key().clone();
-        let mut bytes = [0u8; PQ_PUBLIC_KEY_LEN];
-        bytes.copy_from_slice(&ml_kem::KeyExport::to_bytes(&ek));
-        PqPublicKey { bytes, ek }
+        public_key_of(&self.decapsulation_key())
     }
+}
 
-    /// ML-KEM-1024.Decaps. Refuses a ciphertext of the wrong length; any
-    /// ciphertext of the right length gives a shared secret (implicit
-    /// rejection: a modified one gives an unrelated secret).
-    fn decapsulate(&self, kem_ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>, X3dhV2Error> {
-        let ct: Ciphertext<MlKem1024> = kem_ciphertext
-            .try_into()
-            .map_err(|_| X3dhV2Error::WrongCiphertextLength)?;
-        let mut ss = self.decapsulation_key().decapsulate(&ct);
-        let mut out = Zeroizing::new([0u8; 32]);
-        out.copy_from_slice(&ss);
-        ss.zeroize();
-        Ok(out)
-    }
+/// The encapsulation key of an expanded decapsulation key.
+fn public_key_of(dk: &DecapsulationKey1024) -> PqPublicKey {
+    let ek = dk.encapsulation_key().clone();
+    let mut bytes = [0u8; PQ_PUBLIC_KEY_LEN];
+    bytes.copy_from_slice(&ml_kem::KeyExport::to_bytes(&ek));
+    PqPublicKey { bytes, ek }
+}
+
+/// ML-KEM-1024.Decaps. Refuses a ciphertext of the wrong length; any
+/// ciphertext of the right length gives a shared secret (implicit rejection:
+/// a modified one gives an unrelated secret).
+fn decapsulate(
+    dk: &DecapsulationKey1024,
+    kem_ciphertext: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, X3dhV2Error> {
+    let ct: Ciphertext<MlKem1024> = kem_ciphertext
+        .try_into()
+        .map_err(|_| X3dhV2Error::WrongCiphertextLength)?;
+    let mut ss = dk.decapsulate(&ct);
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&ss);
+    ss.zeroize();
+    Ok(out)
 }
 
 /// Formatting never shows the seed; this guards against accidental
@@ -284,9 +299,11 @@ pub fn prekey_id_v2(
 }
 
 /// A version-2 prekey bundle, as the initiator has it after parsing. Every
-/// part is mandatory. `identity_pk` and `signing_pk` must be the responder's
-/// pinned card: the caller refuses a bundle that differs from it (design
-/// section 5) before calling [`x3dh_initiate_v2`].
+/// part is mandatory. `identity_pk` and `signing_pk` must equal the
+/// responder's pinned card: [`x3dh_initiate_v2`] refuses the bundle
+/// otherwise, before the signature and before any key is derived (design
+/// section 5). [`verify_signed_prekey_v2`] alone checks only the signature,
+/// under the bundle's own signing key.
 pub struct PrekeyBundleV2 {
     pub identity_pk: PublicKey,
     pub signing_pk: VerifyingKey,
@@ -389,22 +406,31 @@ impl std::fmt::Debug for AliceSessionV2 {
     }
 }
 
-/// Starts a version-2 session: verifies the bundle's signature, refuses
-/// low-order X25519 keys, encapsulates to the PQ prekey and derives the root
-/// key. `our_card` is the initiator's own pinned card (`IK_A`, its signing
-/// key). Returns the ciphertext to send with the ephemeral key.
+/// Starts a version-2 session: refuses a bundle whose identity key or
+/// signing key differs from the responder's pinned card `their_card`,
+/// verifies the bundle's signature, refuses low-order X25519 keys,
+/// encapsulates to the PQ prekey and derives the root key. `our_card` is the
+/// initiator's own pinned card (`IK_A`, its signing key). Returns the
+/// ciphertext to send with the ephemeral key.
 pub fn x3dh_initiate_v2(
     our_identity_sk: &StaticSecret,
     our_card: &PinnedIdentity,
+    their_card: &PinnedIdentity,
     bob: &PrekeyBundleV2,
 ) -> Result<AliceSessionV2, X3dhV2Error> {
+    // Public values only: a variable-time comparison reveals nothing secret.
+    if bob.identity_pk.as_bytes() != their_card.identity_pk.as_bytes()
+        || bob.signing_pk.as_bytes() != their_card.signing_pk.as_bytes()
+    {
+        return Err(X3dhV2Error::IdentityMismatch);
+    }
     verify_signed_prekey_v2(bob)?;
 
     let ephemeral_sk = StaticSecret::random_from_rng(&mut os_rng());
     let ephemeral_pk = PublicKey::from(&ephemeral_sk);
 
     let dh1 = our_identity_sk.diffie_hellman(&bob.signed_prekey_pk);
-    let dh2 = ephemeral_sk.diffie_hellman(&bob.identity_pk);
+    let dh2 = ephemeral_sk.diffie_hellman(&their_card.identity_pk);
     let dh3 = ephemeral_sk.diffie_hellman(&bob.signed_prekey_pk);
     let dh4 = ephemeral_sk.diffie_hellman(&bob.one_time_prekey_pk);
     check_contributory([&dh1, &dh2, &dh3, &dh4])?;
@@ -414,8 +440,8 @@ pub fn x3dh_initiate_v2(
     let transcript = Transcript {
         ik_a: our_card.identity_pk.as_bytes(),
         signing_pk_a: our_card.signing_pk.as_bytes(),
-        ik_b: bob.identity_pk.as_bytes(),
-        signing_pk_b: bob.signing_pk.as_bytes(),
+        ik_b: their_card.identity_pk.as_bytes(),
+        signing_pk_b: their_card.signing_pk.as_bytes(),
         spk_b: bob.signed_prekey_pk.as_bytes(),
         pqpk_b: bob.pq_prekey_pk.as_bytes(),
         opk_id: bob.one_time_prekey_id,
@@ -435,7 +461,7 @@ pub fn x3dh_initiate_v2(
         ephemeral_pk,
         their_signed_prekey_pk: bob.signed_prekey_pk,
         kem_ciphertext,
-        ad: session_ad(&our_card.identity_pk, &bob.identity_pk),
+        ad: session_ad(&our_card.identity_pk, &their_card.identity_pk),
     })
 }
 
@@ -489,10 +515,11 @@ pub fn x3dh_respond_v2(
     let dh4 = our_prekeys.one_time_prekey_sk.diffie_hellman(&their_ephemeral_pk);
     check_contributory([&dh1, &dh2, &dh3, &dh4])?;
 
-    let ss = our_prekeys.pq_prekey_sk.decapsulate(ct)?;
+    let dk = our_prekeys.pq_prekey_sk.decapsulation_key();
+    let ss = decapsulate(&dk, ct)?;
 
     let spk_b = PublicKey::from(our_prekeys.signed_prekey_sk);
-    let pqpk_b = our_prekeys.pq_prekey_sk.public_key();
+    let pqpk_b = public_key_of(&dk);
     let opk_b = PublicKey::from(our_prekeys.one_time_prekey_sk);
     let transcript = Transcript {
         ik_a: their_card.identity_pk.as_bytes(),

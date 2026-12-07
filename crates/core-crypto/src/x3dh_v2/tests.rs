@@ -389,8 +389,23 @@ impl Alice {
         }
     }
 
+    /// Initiates with the bundle's own identity keys as the pinned card, as
+    /// when the bundle matches the card; tests of the card check use
+    /// [`Alice::initiate_pinned`].
     fn initiate(&self, bundle: &PrekeyBundleV2) -> Result<AliceSessionV2, X3dhV2Error> {
-        x3dh_initiate_v2(&self.identity_sk, &self.card, bundle)
+        let card = PinnedIdentity {
+            identity_pk: bundle.identity_pk,
+            signing_pk: bundle.signing_pk,
+        };
+        self.initiate_pinned(&card, bundle)
+    }
+
+    fn initiate_pinned(
+        &self,
+        their_card: &PinnedIdentity,
+        bundle: &PrekeyBundleV2,
+    ) -> Result<AliceSessionV2, X3dhV2Error> {
+        x3dh_initiate_v2(&self.identity_sk, &self.card, their_card, bundle)
     }
 }
 
@@ -695,4 +710,184 @@ fn debug_output_shows_no_secret() {
         }
         assert!(text.contains("<redacted>"), "{text}");
     }
+}
+
+// ─── The pinned card of the responder ───────────────────────────────────────
+
+/// A bundle whose identity key or signing key differs from the responder's
+/// pinned card is refused before the signature is checked and before any key
+/// is derived, including when it carries a valid signature under its own
+/// (substituted) signing key.
+#[test]
+fn a_bundle_that_differs_from_the_pinned_card_is_refused() {
+    let (alice, bob, other) = (Alice::new(), Bob::new(), Bob::new());
+    assert!(alice.initiate_pinned(&bob.card, &bob.bundle()).is_ok());
+
+    // Another identity key (the signature no longer matches either; the card
+    // check comes first).
+    let mut b = bob.bundle();
+    b.identity_pk = other.card.identity_pk;
+    assert!(matches!(
+        alice.initiate_pinned(&bob.card, &b),
+        Err(X3dhV2Error::IdentityMismatch)
+    ));
+
+    // Another signing key with a signature that is valid under it: only the
+    // card check stands between this bundle and a session.
+    let mut b = bob.bundle();
+    b.signing_pk = other.card.signing_pk;
+    b.signed_prekey_signature = other.signing_sk.sign(&signed_prekey_object_v2(
+        &b.identity_pk,
+        &b.signing_pk,
+        &b.signed_prekey_pk,
+        &b.pq_prekey_pk,
+    ));
+    assert!(verify_signed_prekey_v2(&b).is_ok());
+    assert!(matches!(
+        alice.initiate_pinned(&bob.card, &b),
+        Err(X3dhV2Error::IdentityMismatch)
+    ));
+
+    // A whole bundle of another contact.
+    assert!(matches!(
+        alice.initiate_pinned(&bob.card, &other.bundle()),
+        Err(X3dhV2Error::IdentityMismatch)
+    ));
+}
+
+// ─── Strict signature verification ──────────────────────────────────────────
+
+/// The identity point as signing key with `R` = identity and `S` = 0 passes
+/// non-strict `verify` for any message (`[0]B = R + [k]A`); `verify_strict`
+/// refuses it. The pinned card holds the same key, so only the signature
+/// check can refuse the bundle.
+#[test]
+fn the_identity_point_signature_is_refused() {
+    use ed25519_dalek::Verifier;
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    let signing_pk = VerifyingKey::from_bytes(&identity).expect("identity point decodes");
+    let mut sig = [0u8; 64];
+    sig[0] = 1;
+    let signature = Signature::from_bytes(&sig);
+
+    let bob = Bob::new();
+    let mut bundle = bob.bundle();
+    bundle.signing_pk = signing_pk;
+    bundle.signed_prekey_signature = signature;
+    let object = signed_prekey_object_v2(
+        &bundle.identity_pk,
+        &bundle.signing_pk,
+        &bundle.signed_prekey_pk,
+        &bundle.pq_prekey_pk,
+    );
+    assert!(
+        signing_pk.verify(&object, &signature).is_ok(),
+        "non-strict verification must accept this, or the test proves nothing"
+    );
+
+    assert!(matches!(verify_signed_prekey_v2(&bundle), Err(X3dhV2Error::BadSignature)));
+    let card = PinnedIdentity {
+        identity_pk: bundle.identity_pk,
+        signing_pk,
+    };
+    assert!(matches!(
+        Alice::new().initiate_pinned(&card, &bundle),
+        Err(X3dhV2Error::BadSignature)
+    ));
+}
+
+// ─── Wiring of each side, checked on its own ────────────────────────────────
+
+/// The initiator's root, recomputed from the responder's secrets with the
+/// DH roles and the transcript slots written out here (design section 5),
+/// not taken from `x3dh_respond_v2`.
+#[test]
+fn initiator_root_matches_a_recomputation_with_named_roles() {
+    let (alice, bob) = (Alice::new(), Bob::new());
+    let a = alice.initiate_pinned(&bob.card, &bob.bundle()).unwrap();
+
+    let ik_a = alice.card.identity_pk;
+    let ek_a = a.ephemeral_pk;
+    let dh1 = bob.spk_sk.diffie_hellman(&ik_a); // DH(SPK_B, IK_A)
+    let dh2 = bob.identity_sk.diffie_hellman(&ek_a); // DH(IK_B, EK_A)
+    let dh3 = bob.spk_sk.diffie_hellman(&ek_a); // DH(SPK_B, EK_A)
+    let dh4 = bob.opk_sk.diffie_hellman(&ek_a); // DH(OPK_B, EK_A)
+    let ss = decapsulate(&bob.pq_sk.decapsulation_key(), &a.kem_ciphertext).unwrap();
+
+    let spk_b = PublicKey::from(&bob.spk_sk);
+    let opk_b = PublicKey::from(&bob.opk_sk);
+    let pqpk_b = bob.pq_sk.public_key();
+    let t = Transcript {
+        ik_a: ik_a.as_bytes(),
+        signing_pk_a: alice.card.signing_pk.as_bytes(),
+        ik_b: bob.card.identity_pk.as_bytes(),
+        signing_pk_b: bob.card.signing_pk.as_bytes(),
+        spk_b: spk_b.as_bytes(),
+        pqpk_b: pqpk_b.as_bytes(),
+        opk_id: bob.opk_id,
+        opk_b: opk_b.as_bytes(),
+        ek_a: ek_a.as_bytes(),
+        ct: &a.kem_ciphertext,
+    }
+    .encode();
+    let expected = derive_root_v2(
+        [dh1.as_bytes(), dh2.as_bytes(), dh3.as_bytes(), dh4.as_bytes()],
+        &ss,
+        &t,
+    );
+    assert_eq!(*a.root_key, *expected);
+}
+
+fn h32(s: &str) -> [u8; 32] {
+    super::ml_kem_1024_vectors::unhex(s).try_into().expect("32 bytes")
+}
+
+/// Known answer for the responder: fixed X25519 secrets, Wycheproof
+/// ML-KEM-1024 decapsulation case tcId 2 as the PQ part, and RFC 8032 public
+/// keys as the two signing keys. The expected root was computed by an
+/// independent Python script (stdlib only, pure-Python X25519 checked
+/// against RFC 7748, HKDF against RFC 5869 case 1, DH roles and transcript
+/// slots written out from the design text); it is in the pull request that
+/// added this test.
+#[test]
+fn responder_known_answer() {
+    use super::ml_kem_1024_vectors::{cases, unhex, WP_DECAPS};
+    let case = cases(WP_DECAPS).into_iter().find(|c| c["tcId"] == "2").expect("tcId 2");
+
+    let alice_ik_sk =
+        StaticSecret::from(h32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"));
+    let bob_ik_sk =
+        StaticSecret::from(h32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"));
+    let bob_spk_sk = StaticSecret::from([0x31; 32]);
+    let bob_opk_sk = StaticSecret::from([0x32; 32]);
+    let alice_ek_sk = StaticSecret::from([0x33; 32]);
+    let signing = |s: &str| VerifyingKey::from_bytes(&h32(s)).expect("RFC 8032 public key");
+    let alice_card = PinnedIdentity {
+        identity_pk: PublicKey::from(&alice_ik_sk),
+        signing_pk: signing("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+    };
+    let bob_card = PinnedIdentity {
+        identity_pk: PublicKey::from(&bob_ik_sk),
+        signing_pk: signing("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+    };
+    let pq_sk = PqPrekeySecret::from_seed(Zeroizing::new(
+        unhex(case["seed"]).try_into().expect("64-byte seed"),
+    ));
+    assert_eq!(pq_sk.public_key().as_bytes().as_slice(), unhex(case["ek"]));
+    let prekeys = ResponderPrekeysV2 {
+        signed_prekey_sk: &bob_spk_sk,
+        pq_prekey_sk: &pq_sk,
+        one_time_prekey_id: 0x1122_3344_5566_7788,
+        one_time_prekey_sk: &bob_opk_sk,
+    };
+    let ek_a = PublicKey::from(&alice_ek_sk);
+    assert_eq!(hex(ek_a.as_bytes()), "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14");
+
+    let b = x3dh_respond_v2(&bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &unhex(case["c"]))
+        .expect("respond");
+    assert_eq!(
+        hex(&*b.root_key),
+        "9ddecbde77b91f4e580f445e2fc96c028eebc3368a40dc23c6255d35d7d290fd"
+    );
 }

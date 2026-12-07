@@ -1,0 +1,38 @@
+let InitiatorA(ik: exponent, mysig: sigpk, peerIK: G, peerSig: sigpk, sdata: bitstring) =
+  in(c, (spkB: G, pq: kempk, sg: bitstring, opkB: G));
+  if verify(sg, (v2, peerIK, peerSig, spkB, pq), peerSig) = true then
+  new ek: exponent; new ss: bitstring;
+  let ct = kenc(pq, ss) in
+  let myIK = exp(g, ik) in
+  let EK = exp(g, ek) in
+  let T = (v2, myIK, mysig, peerIK, peerSig, spkB, pq, opkB, EK, ct) in
+  let root = hkdf(exp(spkB, ik), exp(peerIK, ek), exp(spkB, ek), exp(opkB, ek), ss, T) in
+  let ad = (myIK, peerIK) in
+  event IInit(myIK, mysig, peerIK, peerSig, pq, root);
+  out(c, (myIK, EK, ct, aead(kopen(root), ad, open)));
+  out(c, aead(kdataI(root), ad, sdata)).
+
+let ResponderA(ik: exponent, sgk: sigsk, peerIK: G, peerSig: sigpk, sdata: bitstring) =
+  new spk: exponent; new pqs: kemsk; new opk: exponent;
+  let myIK = exp(g, ik) in
+  let mysig = sigpkof(sgk) in
+  let SPK = exp(g, spk) in
+  let OPK = exp(g, opk) in
+  let pq = kpk(pqs) in
+  event Published(myIK, pq);
+  out(c, (SPK, pq, sign((v2, myIK, mysig, SPK, pq), sgk), OPK));
+  LEAKPQ
+  in(c, (=peerIK, EK: G, ct: bitstring, om: bitstring));
+  let ss = kdec(ct, pqs) in
+  let T = (v2, peerIK, peerSig, myIK, mysig, SPK, pq, OPK, EK, ct) in
+  let root = hkdf(exp(peerIK, spk), exp(EK, ik), exp(EK, spk), exp(EK, opk), ss, T) in
+  let ad = (peerIK, myIK) in
+  let (=open) = adec(om, kopen(root), ad) in
+  event RAccept(peerIK, peerSig, myIK, mysig, pq, root).
+
+process
+  out(c, (exp(g,ikA), sigpkof(sgkA), exp(g,ikB), sigpkof(sgkB)));
+  ( !InitiatorA(ikA, sigpkof(sgkA), exp(g,ikB), sigpkof(sgkB), secretI)
+  | !ResponderA(ikB, sgkB, exp(g,ikA), sigpkof(sgkA), secretR)
+  | !(in(c, y: sigpk); ResponderA(ikB, sgkB, exp(g,ikA), y, secretR))
+  )

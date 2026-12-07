@@ -1,10 +1,17 @@
 # Post-quantum handshake, version 2: design
 
-**Status: a design, not implemented.** Nothing in `crates/` does any of this
-yet. `docs/NET-MESSAGING.md` describes what the code does today (version 1)
-and stays the reference for it until the code PRs listed in section 10 land
-and update it. This document was written against `main` `5b5218b`; every
-`path:line` below was read at that commit.
+**Status: a design; the application does not use it yet.** Section 10 says
+which steps have landed. `docs/NET-MESSAGING.md` describes what the code
+does today (version 1) and stays the reference for it until the switch
+(step 3 of section 10) lands and updates it. This document was written
+against `main` `5b5218b`; every `path:line` below was read at that commit
+unless it says otherwise, and `main` has moved since.
+
+Reviews so far, none of them a proof: two fresh-context readings and an
+Arcium 2 review of the first text (PR #304); a paper analysis and symbolic
+ProVerif models by the research chat (2026-12-07; findings N1 to N7, taken
+into sections 6, 8, 9 and 10 below; the models and their recorded results
+are in `pq-handshake-v2-proverif/`).
 
 It records four decisions of the owner (2026-12-07) and turns them into a
 design that can be reviewed before any code is written:
@@ -151,10 +158,10 @@ T = "arcium/x3dh-transcript/v2"(25) ‖ 0x02 ‖ 0x02
     ‖ opk_id(8) ‖ 0x01 ‖ OPK_B(32)
     ‖ 0x01 ‖ EK_A(32) ‖ ct(1568)                    fixed length: 3403 bytes
 
-root = HKDF-SHA256(
+root = HKDF-SHA256(                                      output: 32 bytes
          salt = 0x00×32,
          ikm  = 0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4 ‖ SS,                   192 bytes
-         info = "arcium/x3dh-root/v2"(19) ‖ 0x02 ‖ 0x02 ‖ SHA-256(T))   32 bytes
+         info = "arcium/x3dh-root/v2"(19) ‖ 0x02 ‖ 0x02 ‖ SHA-256(T))   53 bytes
 
 AD   = IK_A ‖ IK_B                                  unchanged, 64 bytes
 ```
@@ -229,8 +236,21 @@ Why each part is there:
   sessions: the ratchet adds only X25519. Rotation and deletion bound which
   sessions are exposed, not how long each stays exposed; and rotation
   happens only when the device runs a round, so a device that stays offline
-  keeps its seed with no time limit. The classical
-  one-time prekey keeps its present role against replay.
+  keeps its seed with no time limit. This covers the texts sent with the
+  handshake too, not only the handshake: until the responder confirms, the
+  initiator's first texts rest on that one reusable PQ prekey for their
+  protection against a recording quantum adversary (N3). Nothing short of
+  one-time PQ prekeys removes this. The classical one-time prekey keeps its
+  present role against replay.
+- **Failed first messages are counted (N2).** A handshake whose first
+  message does not authenticate consumes no one-time prekey and rotates
+  nothing, so a pinned contact could make this device decapsulate under one
+  seed any number of times. ML-KEM is designed for that (IND-CCA), but a
+  timing leak in the unaudited `ml-kem` crate would not be covered by it.
+  The device therefore counts, per contact and per prekey pair, the
+  handshakes whose first message failed to authenticate, and rotates the
+  pair early once the count passes a small bound. The bound, where the
+  count is stored and how it is reset belong to the switch PR.
 
 ## 7. Limits, the switch and old sessions (K2, K3)
 
@@ -261,9 +281,14 @@ exported send, receive or session functions works until the marker record
 exists. A crash before the marker leaves the gate closed, and the next start
 runs the migration again; every step is safe to repeat.
 
-*What it does.* After it, a contact has its pinned card, its chat history,
-the messages already received and not yet taken into the history
-(`inbox:v1`, kept), and nothing else:
+*What it does.* After it, a contact has its pinned card and the records
+that describe messages, not sessions, and nothing else. Kept: the chat
+history, the messages already received and not yet taken into the history
+(`inbox:v1`), the marks of messages already seen (`seen:v1`) and the ids of
+texts already sent (`sendid:v1`), so that nothing is shown or sent twice.
+The switch PR lists every key prefix of the store and says "kept" or
+"deleted" for each; a prefix it does not name fails its test. Deleted or
+replaced:
 
 - every stored session is retired (all of them are version 1: no earlier
   build could make another kind);
@@ -273,10 +298,13 @@ the messages already received and not yet taken into the history
   version 2;
 - every far-skip wait record (`farwait:v1`) is deleted: it names chains of
   sessions that no longer exist;
-- the per-contact session flags are cleared (conflict, accept-only,
-  restart, handshake refused, peer reset: `network/chat.rs:51-74`). A flag
-  left behind would describe a session that is gone; "accept-only" in
-  particular would keep this device from ever starting the new session;
+- the per-contact session flags are cleared (conflict, identity mismatch,
+  accept-only, handshake refused, peer reset, restart, and the unused
+  pre-option-A conflict bit: `network/chat.rs:51-74`). A flag left behind
+  would describe a session or a bundle that is gone; "accept-only" in
+  particular would keep this device from ever starting the new session.
+  "Identity mismatch" is set again the next time a fetched bundle differs
+  from the pinned card;
 - queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
@@ -342,11 +370,18 @@ What the switch costs, to be told to the owner before the switch PR:
    conversation at version N with a contact whose signature-verified bundle
    is of version N, if N is not below that contact's floor (rule 5). It
    never answers at N (rule 2), and nobody starts at a version two below
-   their own. Version 1 is not kept alive by this rule: it has no
-   post-quantum protection and ends with the hard switch.
+   their own. On a session started below the build's own version, only the
+   handshake and OPEN are sent until the peer has confirmed the session;
+   texts wait for that confirmation (N1, below). Version 1 is not kept alive
+   by this rule: it has no post-quantum protection and ends with the hard
+   switch.
 4. **Every key carries a type byte** in the data that is signed or hashed
    (the signed object, the transcript, the prekey id), so a key of one kind
-   can never be presented as a key of another.
+   can never be presented as a key of another. The type byte names the
+   algorithm, not the role: which X25519 key is the identity key and which
+   the signed prekey is fixed by its position, which is sound only while
+   every structure has a fixed width. A format of variable width would need
+   a role byte as well (N6).
 5. **A per-contact floor that only rises.** Each contact has a "version not
    below N" mark. It is raised only from authenticated data: a bundle whose
    signature verified under the pinned key, or a message that authenticated
@@ -373,12 +408,20 @@ Three consequences that are part of the rules:
   2 a device answers one version only: the signed version byte of its bundle
   is that list. If a device ever answered two versions, the list would have
   to go into the signed object and the transcript.
-- **What rule 3 leaves open.** While a contact's floor is still N, the relay
-  can keep serving that contact's last genuine version-N bundle after the
-  contact has moved to N+1. The build of version N+1 then starts at N; the
-  contact, now answering only N+1, refuses with reason 4, and no session is
-  made: a denial of service and a wrong note, not a weaker session. A
-  session at N is made only with a contact that really still answers N.
+- **What rule 3 leaves open (N1).** While a contact's floor is still N, the
+  relay can keep serving that contact's last genuine version-N bundle after
+  the contact has moved to N+1. The build of version N+1 then starts at N;
+  the contact, now answering only N+1, refuses with reason 4, and no session
+  is made. That is not only a denial of service: today the application
+  sends the queued texts right behind the handshake, before the peer has
+  confirmed anything (`crates/mobile-ffi/src/network/outbox.rs:146-165`), so
+  those texts would already lie on the relay encrypted under version N,
+  unreadable to the contact but readable to whoever later breaks version N.
+  Hence the addition to rule 3: below its own version a build sends only the
+  handshake and OPEN until the peer confirms. This is a change of code
+  before any version 3; it does not touch version 2, which has no version-1
+  path at all. A session at N is made only with a contact that really still
+  answers N.
 
 Order of introduction for a later version N+1, once other people use the
 app: a build of N+1 is released (it publishes N+1 and may start at N under
@@ -412,7 +455,10 @@ These notes arrive in the same PR that removes version 1 (step 3), so that
 - **That it is secure.** It follows a published and analysed pattern
   (PQXDH; analyses by Bhargavan, Jacomme, Kiefer and Schmidt, and by Fiedler
   and Günther; from memory), with the departures listed below. It has no
-  proof and no review of its own yet.
+  proof. The reviews named at the top found no break; the ProVerif results
+  hold in a symbolic model with perfect primitives and say nothing about
+  the algorithms, the libraries or the code
+  (`pq-handshake-v2-proverif/README.md`).
 - **Post-quantum authentication: none.** Ed25519 signatures, the identity DH
   terms, the refusal MAC and the relay's AUTH are classical. An adversary
   with a quantum computer at the time of the handshake, able to interfere
@@ -422,8 +468,19 @@ These notes arrive in the same PR that removes version 1 (step 3), so that
   recording quantum adversary; the ratchet adds only X25519. A session lives
   until it is reset.
 - **Key-compromise impersonation is unchanged.** Whoever holds a device's
-  signed-prekey secret (and, in version 2, its PQ prekey seed, stored beside
-  it) can impersonate any contact to that device, as in version 1.
+  signed-prekey secret can impersonate any contact to that device, as in
+  version 1. The PQ prekey seed is not needed for that: the impersonator is
+  the one who encapsulates (N4).
+- **The post-quantum protection rests on the pinned signing key (N7).** If a
+  user pins a card whose DH key is the contact's and whose signing key is
+  someone else's, that someone can present their own PQ prekey under a valid
+  signature. They cannot read the first texts today, and no full session
+  results (the real contact does not accept it), but with a quantum
+  computer later they can read those first texts. This is a condition of
+  the design, not a hole in it: a card has to be verified whole. The
+  fingerprint users compare covers both keys of the card
+  (`docs/NET-MESSAGING.md`, section 2), so comparing fingerprints catches
+  it. Found by ProVerif (`a_q4.pv`).
 - **A relay can still prevent a session** (replaying an old bundle, dropping
   handshakes) and can stop a version-2 session from being made after the
   switch. It cannot make one weaker.
@@ -457,21 +514,31 @@ Each step is its own PR; steps 2 to 4 change cryptography or protocol and go
 through the full review ladder of `CLAUDE.md`, one owner decision each.
 `main` works after each step and is never weaker than before it.
 
-1. Relay: `MAX_BUNDLE` 2048 (NETWORK). Phone: `MAX_PROVISIONAL_HANDSHAKE_LEN`
-   2048 may go with it or with step 3.
-2. `core-crypto`: ML-KEM-1024 through the existing `ml-kem` types with
-   Wycheproof vectors; `SIGNED_PREKEY_OBJECT_V2`; the version-2 derivation
-   with golden vectors and one test per transcript field. Nothing calls it
-   yet (CRYPTO).
+1. Relay: `MAX_BUNDLE` 2048 (NETWORK). **Done**, PR #305. Phone:
+   `MAX_PROVISIONAL_HANDSHAKE_LEN` 2048 goes with step 3.
+2. `core-crypto`: ML-KEM-1024 through the existing `ml-kem` types;
+   `SIGNED_PREKEY_OBJECT_V2`; the version-2 derivation with golden vectors
+   and one test per transcript field; the initiator refuses a bundle that
+   differs from the pinned card. Test vectors only from NIST ACVP and
+   Wycheproof (owner's rule, 2026-12-07; not from C2SP/CCTV, which follows
+   the FIPS 203 draft). Nothing calls it yet (CRYPTO). In review as PR #306
+   when this was written.
 3. The switch, in one PR so that no build speaks half of each version:
    `PREKEY_BUNDLE_V2`, `INITIATOR_HANDSHAKE_V2`, the new prekey record, the
    start-up gate and the one-time migration of section 7, the two "contact
-   has to update" notes; version-1 parsing and derivation are removed
-   (PROTOCOL, DURABLE_STATE). The pinned card inside the core only narrows
-   an API and can be done under version 1 in a PR of its own before this
-   one, to keep the switch smaller.
-4. The stored per-contact floor (rule 5), needed before any version 3
-   (PROTOCOL, DURABLE_STATE).
+   has to update" notes, the count of failed first messages with early
+   rotation (section 6, N2); version-1 parsing and derivation are removed
+   (PROTOCOL, DURABLE_STATE). Its tests include: a responder that pinned a
+   card with the initiator's DH key and another signing key makes no
+   session (N5: version 1 binds the initiator's signing key to nothing, so
+   such a card would attribute one person's session to another; INFERRED by
+   the research chat from the version-1 formats, not reproduced; version 2
+   closes it, and the tracker records it). The pinned-card lookup in the store
+   only narrows an API and can be done under version 1 in a PR of its own
+   before this one, to keep the switch smaller.
+4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
+   below one's own version" rule (rule 3, N1), both needed before any
+   version 3 (PROTOCOL, DURABLE_STATE).
 5. `docs/NET-MESSAGING.md` and the findings tracker.
 
 Each of steps 2 to 4 names in its PR the command and output that mean
@@ -483,7 +550,9 @@ drop any one transcript field; accept a wrong key type byte; accept a bundle
 whose signature covers only the signed prekey; accept a set flag bit; build
 a session with a peer that is not pinned; send or receive on a session that
 existed before the migration; leave one kind of version-1 record or one
-contact flag in place; let the floor go down.
+contact flag in place; never rotate the pair however many first messages
+fail; accept a session from a contact pinned with another signing key; let
+the floor go down.
 
 `crates/core-crypto/src/hybrid.rs` (ML-KEM-768 with its own combiner) has no
 caller outside `core-crypto` today and gets none from this design. Removing

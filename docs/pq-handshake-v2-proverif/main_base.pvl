@@ -1,0 +1,4 @@
+process
+  out(c, (exp(g,ikA), sigpkof(sgkA), exp(g,ikB), sigpkof(sgkB)));
+  ( !Initiator(ikA, sigpkof(sgkA), exp(g,ikB), secretI)
+  | !Responder(ikB, sgkB, exp(g,ikA), secretR) MAINLEAK )

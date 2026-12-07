@@ -1,0 +1,490 @@
+# Post-quantum handshake, version 2: design
+
+**Status: a design, not implemented.** Nothing in `crates/` does any of this
+yet. `docs/NET-MESSAGING.md` describes what the code does today (version 1)
+and stays the reference for it until the code PRs listed in section 10 land
+and update it. This document was written against `main` `5b5218b`; every
+`path:line` below was read at that commit.
+
+It records four decisions of the owner (2026-12-07) and turns them into a
+design that can be reviewed before any code is written:
+
+- **K1.** ML-KEM-1024 goes inside the present first contact (X3DH), in the
+  way PQXDH does it: its shared secret is one more input of the existing key
+  derivation. No separate combiner, no new crate.
+- **K2.** Hard switch. A version-2 build speaks only version 2. The relay is
+  updated first, then both phones; sessions made by version 1 are retired
+  automatically and made again under version 2 (section 7).
+- **K3.** The relay stores a prekey bundle of up to 2048 bytes; the phone
+  stores a provisional handshake of up to 2048 bytes.
+- **K4.** The five rules of section 8 are project rules from now on.
+
+Evidence labels are those of `CLAUDE.md`. Where a statement about a standard
+or a paper is from memory and was not re-read, it says so.
+
+## 1. What version 2 is for, and what it is not
+
+Goal: an attacker who records the relay's traffic today and gets a quantum
+computer later must not be able to compute the session keys of a session
+that was started with version 2 ("harvest now, decrypt later").
+
+Version 2 does not provide, and section 9 repeats this:
+
+- post-quantum authentication (signatures, identity keys and the refusal MAC
+  stay classical);
+- post-quantum protection after a device compromise (the ratchet stays
+  X25519 only);
+- anything about metadata.
+
+## 2. Today (version 1), in the terms this design changes
+
+| Fact | Where | Label |
+|---|---|---|
+| Root key: HKDF-SHA256, salt 32 zero bytes, IKM `0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 ‖ [DH4]`, info `"X3DH/v1"`. No key, version or transcript enters the derivation. | `crates/core-crypto/src/x3dh.rs:224-247` | SOURCE_VERIFIED |
+| Session AD is `IK_A ‖ IK_B`. | `x3dh.rs:159-161`, `:199-201` | SOURCE_VERIFIED |
+| The signed-prekey object is `domain(18) ‖ version ‖ suite ‖ IK_dh ‖ signing_pk ‖ SPK`, 116 bytes, checked with `verify_strict`. | `x3dh.rs:16-20`, `:76-89`, `:98-109` | SOURCE_VERIFIED |
+| `PREKEY_BUNDLE_V1` is 204 bytes, `INITIATOR_HANDSHAKE_V1` 84 bytes, both fixed width. | `crates/mobile-ffi/src/handshake.rs:16-43` | SOURCE_VERIFIED |
+| Unknown flag bits are refused; version and suite are checked first. | `crates/mobile-ffi/src/prekeys.rs:148-168` | SOURCE_VERIFIED |
+| The relay refuses a bundle over `MAX_BUNDLE` = 1024 bytes. | `crates/relay/src/protocol.rs:142`, `server.rs:816` | SOURCE_VERIFIED |
+| A provisional handshake record holds at most 1024 bytes. | `crates/core-protocol/src/messaging/records.rs:79` | SOURCE_VERIFIED |
+| A version-1 build answers a handshake of another version from a pinned contact with a refusal of reason 4 and shows a note; it treats a bundle of another version as `UnsupportedProtocolVersion` at any length. | `docs/NET-MESSAGING.md` section 3, "A handshake of another version" | SOURCE_VERIFIED by trace, not run against a version-1 build: a 2048-byte kind-1 envelope with header `0x02 0x02` decodes as `UnsupportedHandshake` (`crates/mobile-ffi/src/network/wire.rs:84`, `:108-111`, `:183-197`) and a pinned sender is answered with reason 4 (`network/inbox.rs:99-104`); a 1773-byte bundle fails `check_version_and_suite` before the length check (`handshake.rs:85-86`) |
+| Downgrade is named as open for the next version. | `docs/NET-MESSAGING.md` section 3, "Downgrade" | SOURCE_VERIFIED |
+| A handshake without a one-time prekey is always refused (reason 2). | `crates/mobile-ffi/src/responder.rs:36-40` | SOURCE_VERIFIED |
+| A stored session's AD is fixed at 64 bytes and must equal the two identity keys. | `crates/core-protocol/src/checkpoint.rs:47`, `:271-274` | SOURCE_VERIFIED |
+| The exported `establish_session_initiator` and `establish_session_responder` take no contact card; only the network path looks the pinned card up. | `crates/mobile-ffi/src/lib.rs:231-235`, `:355-359`; `network/inbox.rs:9-20` | SOURCE_VERIFIED (the signatures and the lookup; the bodies of the two entry points were not read in full) |
+
+## 3. Version 2 in one paragraph
+
+Each device adds one ML-KEM-1024 encapsulation key (the "PQ prekey") to its
+bundle. It lives and dies with the signed prekey: made with it, rotated with
+it, kept as "previous" with it, and covered by the same single signature.
+The initiator encapsulates to it and sends the ciphertext in the handshake.
+Both sides append the KEM shared secret to the four X25519 outputs and derive
+the root key, binding the version, the suite and every public value of the
+exchange through a transcript hash. Version 2 has exactly one suite and no
+optional parts: the one-time prekey, which version 1 already requires for
+every answered handshake, is mandatory in the format too. There is nothing
+to negotiate and nothing to strip.
+
+- `protocol_version` = `0x02`.
+- `cipher_suite` = `0x02`: X25519 · Ed25519 · ML-KEM-1024 ·
+  XChaCha20-Poly1305 · HKDF-SHA256.
+
+## 4. Formats
+
+All integers big-endian, all structures fixed width, as in version 1.
+
+Key type bytes (rule 4 of section 8): `0x01` X25519 public key, `0x02`
+Ed25519 public key, `0x03` ML-KEM-1024 encapsulation key.
+
+```text
+PREKEY_BUNDLE_V2, exactly 1773 bytes
+   0     1  protocol_version = 0x02
+   1     1  cipher_suite     = 0x02
+   2     1  flags            = 0x00 (no bit is defined)
+   3     1  reserved         = 0x00
+   4    32  identity_dh_pk
+  36    32  signing_pk
+  68    32  signed_prekey_pk
+ 100    64  prekey_signature            over SIGNED_PREKEY_OBJECT_V2
+ 164     8  opk_id                      ┐ always present
+ 172    32  opk_pk                      ┘
+ 204     1  pq_key_type      = 0x03
+ 205  1568  pq_prekey_pk                ML-KEM-1024 encapsulation key
+
+SIGNED_PREKEY_OBJECT_V2, exactly 1688 bytes (rebuilt on both sides, never sent)
+   "arcium/x3dh-spk/v2"(18) ‖ 0x02 ‖ 0x02
+   ‖ 0x01 ‖ identity_dh_pk(32) ‖ 0x02 ‖ signing_pk(32)
+   ‖ 0x01 ‖ signed_prekey_pk(32) ‖ 0x03 ‖ pq_prekey_pk(1568)
+
+INITIATOR_HANDSHAKE_V2, exactly 1652 bytes
+   0     1  protocol_version = 0x02
+   1     1  cipher_suite     = 0x02
+   2     1  flags            = 0x00 (no bit is defined)
+   3     1  reserved         = 0x00
+   4    32  initiator_identity_dh_pk
+  36    32  initiator_ephemeral_pk
+  68     8  prekey_id                   names the pair (signed prekey, PQ prekey)
+  76     8  opk_id                      the one-time prekey used, always present
+  84  1568  kem_ciphertext              ML-KEM-1024
+```
+
+- The first 204 bytes of the bundle and the first 84 of the handshake keep
+  the version-1 offsets. The envelope rules that every version keeps
+  (`docs/NET-MESSAGING.md` section 3) hold: handshake kind 1, version at body
+  byte 0, suite at body byte 1, sender at envelope bytes 5..37.
+- `prekey_id` = the first 8 bytes of
+  `SHA-256("arcium/x3dh-prekey-id/v2"(24) ‖ 0x01 ‖ signed_prekey_pk ‖ 0x03 ‖ pq_prekey_pk)`,
+  kept as bytes, with the same role and the same limits as today's `spk_id`
+  (`crates/core-crypto/src/spk_id.rs`): it selects, it does not authenticate.
+- No flag exists: not "has PQ", and no longer "has a one-time prekey". Any
+  set flag bit is refused, as unknown bits are today. A device that holds no
+  one-time prekey makes one before it publishes; a version-2 handshake always
+  names one, so refusal reason 2 ("one-time prekey required") cannot arise
+  for it. The reason codes keep their numbers.
+- `HANDSHAKE_REFUSAL_V1` is unchanged (kind 3, 129 bytes, the same MAC). For
+  reasons 1 and 3 its hash is the SHA-256 of the 1652 handshake bytes; for
+  reason 4 it stays the hash of the whole envelope body.
+- Envelope: 37 + 1652 = 1689 bytes, so the 2048-byte size
+  (`network/wire.rs`, `BUCKETS`), zero-filled and outside any AEAD, as today.
+  A receiver drops one whose body length or fill is wrong.
+- Every received `pq_prekey_pk` is checked the way FIPS 203 requires of an
+  encapsulation key (the `ml-kem` crate's `EncapsulationKey::new`, as
+  `crates/core-crypto/src/hybrid.rs` does for ML-KEM-768 today); a failing
+  key makes the bundle invalid. The signature is checked before the key is
+  used.
+
+## 5. Key agreement
+
+```text
+initiator                                    responder
+verify prekey_signature (verify_strict)      look up the prekey pair by prekey_id
+check pq_prekey_pk                           (current, or previous under today's rule)
+(ct, SS) = ML-KEM-1024.Encaps(pq_prekey_pk)  SS = ML-KEM-1024.Decaps(pq_prekey_sk, ct)
+DH1..DH4 as in version 1                     DH1..DH4 as in version 1
+check_contributory(DH1..DH4), as today       check_contributory(DH1..DH4), as today
+
+T = "arcium/x3dh-transcript/v2"(25) ‖ 0x02 ‖ 0x02
+    ‖ 0x01 ‖ IK_A(32) ‖ 0x02 ‖ signing_pk_A(32)     the initiator's pinned card
+    ‖ 0x01 ‖ IK_B(32) ‖ 0x02 ‖ signing_pk_B(32)     the responder's pinned card
+    ‖ 0x01 ‖ SPK_B(32) ‖ 0x03 ‖ PQPK_B(1568)
+    ‖ opk_id(8) ‖ 0x01 ‖ OPK_B(32)
+    ‖ 0x01 ‖ EK_A(32) ‖ ct(1568)                    fixed length: 3403 bytes
+
+root = HKDF-SHA256(
+         salt = 0x00×32,
+         ikm  = 0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4 ‖ SS,                   192 bytes
+         info = "arcium/x3dh-root/v2"(19) ‖ 0x02 ‖ 0x02 ‖ SHA-256(T))   32 bytes
+
+AD   = IK_A ‖ IK_B                                  unchanged, 64 bytes
+```
+
+Why each part is there:
+
+- **`SS` appended to the DH outputs** is PQXDH's construction (from memory:
+  `SK = KDF(DH1 ‖ DH2 ‖ DH3 ‖ [DH4] ‖ SS)`). The claim "the root key is
+  secret if either the X25519 terms or the KEM secret are" rests on the
+  assumption the PQXDH analyses use (from memory): HKDF-Extract (HMAC-SHA256)
+  behaves as a random oracle, or as a PRF keyed through either part of its
+  input. It is an assumption, not something this document shows.
+- **The IKM has one length**, 192 bytes, since `DH4` is always present.
+- **The transcript hash in `info`** closes the gap of version 1, where no
+  public value entered the derivation. A change by the relay to the version,
+  the suite, any key or the ciphertext gives the two sides different root
+  keys, and the first message (OPEN) fails to authenticate: that message is
+  the key confirmation, as today. The transcript has a fixed length and each
+  key carries its type byte (rule 4), so no two different exchanges encode
+  to the same bytes. Not in `T`, and why: the signature (the responder never
+  sees the bytes the initiator checked, and keeps none for a previous
+  prekey); `prekey_id` (a function of `SPK_B` and `PQPK_B`); flags, reserved
+  bytes and fill (checked to be zero); the envelope's sender field (must
+  equal `IK_A`).
+- **Both pinned cards in the transcript** bind the session to the identities
+  the two users verified out of band, not only to the DH keys. This needs
+  the pinned card inside the core: the functions that build a session look
+  the peer's card up in the store by its identity key and refuse a peer that
+  is not pinned. A bundle whose `identity_dh_pk` or `signing_pk` differs
+  from the pinned card is refused there too, before any key is derived
+  (today the network layer does this). Today only the network path does the
+  lookup; the exported entry points that take no card are changed or
+  removed.
+- **`EK_A` enters as its bytes.** Version 1 has to treat different encodings
+  of one ephemeral key as the same handshake (`handshake_identity`,
+  `crates/mobile-ffi/src/prekeys.rs:40-56`), because the relay can swap them
+  without changing any key. In version 2 a swapped encoding changes `T`, so
+  it yields another root key and no session; "the same handshake" can then be
+  the SHA-256 of the handshake's bytes. To be confirmed in the switch PR.
+- **`AD` does not change.** Every message key descends from `root`, which
+  already binds the version, the suite and the transcript, so the AD adds
+  nothing by repeating them, and the stored session format
+  (`SESSION_CHECKPOINT_V1`, AD of 64 bytes) stays as it is. Consequence: a
+  stored session does not say which version made it; section 7 deals with
+  that once, at the switch. A later version that keeps two versions alive
+  will need a session format that records the version.
+- **Decapsulation does not fail** on a well-formed ciphertext of the right
+  length (ML-KEM rejects implicitly): a wrong one gives another `SS`, another
+  root, and OPEN does not authenticate.
+- **ML-KEM does not by itself bind** the ciphertext and the public key to
+  the shared secret in every sense an application may need; `T` contains
+  both, so the root key is bound to them whatever the KEM guarantees.
+
+## 6. Lifecycle of the PQ prekey
+
+- Generated with the signed prekey, rotated with it (7 days, or when the
+  one-time prekey changed), kept as "previous" with it, under the rules of
+  `docs/NET-MESSAGING.md` section 6, "Signed prekey", unchanged.
+- One signature covers the pair. A signed prekey from one bundle cannot be
+  combined with a PQ prekey from another.
+- The secret is stored as the 64-byte ML-KEM seed, in a new version of the
+  prekey record beside the signed-prekey secrets (current and previous: 128
+  bytes more than `PERSISTED_PREKEY_RECORD_V3`). The previous pair keeps no
+  signature, as today; its public PQ key, needed for `T`, is derived again
+  from the seed.
+- The PQ prekey is reusable, like the signed prekey; there are no one-time
+  PQ prekeys. Consequence: whoever obtains a PQ prekey seed before it is
+  deleted (a device compromise within the life of the pair, up to two
+  periods), and has a quantum computer and the recorded traffic, computes
+  `SS`, breaks the X25519 terms from public values, and reads every message
+  of every session started under that pair, for the whole life of those
+  sessions: the ratchet adds only X25519. Rotation and deletion bound which
+  sessions are exposed, not how long each stays exposed; and rotation
+  happens only when the device runs a round, so a device that stays offline
+  keeps its seed with no time limit. The classical
+  one-time prekey keeps its present role against replay.
+
+## 7. Limits, the switch and old sessions (K2, K3)
+
+- Relay: `MAX_BUNDLE` 1024 → 2048. The relay is updated first: a version-1
+  relay answers the 1773-byte PUT with `TOO_LARGE`, and a round whose PUT
+  fails ends before the mailbox is read, so a version-2 phone on a version-1
+  relay neither sends nor receives.
+- Phone: `MAX_PROVISIONAL_HANDSHAKE_LEN` 1024 → 2048 (its length field is
+  already 16 bits).
+- No envelope limit changes. Every handshake envelope becomes 2048 bytes
+  instead of 256. The relay learns nothing new from that: it already tells a
+  handshake by its kind byte.
+- The sentence in `docs/NET-MESSAGING.md` section 3 that a later bundle
+  "stays within the relay's `MAX_BUNDLE` (1 KiB)" is replaced when the relay
+  PR lands; no version-1 build checks a bundle's size when it fetches one
+  (`crates/relay/src/client.rs:384-390`).
+
+**Old sessions: retired once, never used again.** A version-2 build does not
+send or accept anything on a session made by version 1. Because the session
+format does not change (section 5), a version-2 build could read a stored
+version-1 session without complaint; the only thing that separates the two
+is a one-time migration, so it is specified here and is new code, not
+today's `reset_session`.
+
+*Gate.* The migration runs during start-up, before the core accepts any
+call that syncs, sends or receives: no round, no `chat_send`, none of the
+exported send, receive or session functions works until the marker record
+exists. A crash before the marker leaves the gate closed, and the next start
+runs the migration again; every step is safe to repeat.
+
+*What it does.* After it, a contact has its pinned card, its chat history,
+the messages already received and not yet taken into the history
+(`inbox:v1`, kept), and nothing else:
+
+- every stored session is retired (all of them are version 1: no earlier
+  build could make another kind);
+- every stored handshake of this device (`hsout:v1`), every provisional and
+  "beside" handshake record (`hsin:v1`) and every accepted-handshake record
+  (`hsacc:v1`) is deleted: none can be answered or continued under
+  version 2;
+- every far-skip wait record (`farwait:v1`) is deleted: it names chains of
+  sessions that no longer exist;
+- the per-contact session flags are cleared (conflict, accept-only,
+  restart, handshake refused, peer reset: `network/chat.rs:51-74`). A flag
+  left behind would describe a session that is gone; "accept-only" in
+  particular would keep this device from ever starting the new session;
+- queued refusals are dropped;
+- the prekey record is replaced by a new one with a fresh signed prekey, a
+  fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
+  old signature covers a version-1 object and nothing fetched from a
+  version-1 bundle can be answered any more;
+- texts not yet delivered are handled as the owner decides before the
+  switch PR (below);
+- last, the marker is written.
+
+A store transaction cannot list keys, so the records are listed first and
+the list is checked again inside the transaction that deletes them; the
+gate guarantees nothing else writes meanwhile. The switch PR proves the
+list complete with a test on a store written by a version-1 build that
+holds every kind of record, and shows that a send and a receive attempted
+before the marker are refused.
+
+After the migration each contact is in the state "no session, no flags",
+as after adding the contact, except that its history is there. A session is
+made the usual way, by whoever sends next, under version 2. This is the
+automatic re-creation of K2.
+
+Why not "keep the old session until a version-2 one can be made": the relay
+hands out bundles, and it could keep serving a contact's last version-1
+bundle (genuine and signed) and drop version-2 handshakes, holding the
+conversation on the X25519-only session for as long as it liked, with at
+most a note on the screen. Retiring at the switch turns that into a denial
+of service, which the relay can cause anyway: an updated device puts no
+text on a version-1 session. A contact that has not updated yet still does,
+until it updates; those messages are as exposed as today's.
+
+What the switch costs, to be told to the owner before the switch PR:
+
+- **Texts of this device not yet delivered** when it updates. Either they
+  are given up the way a reset gives them up today (shown as not
+  delivered), or they are put back in the queue and sent on the new
+  session. The migration runs once, so this is decided before the switch PR
+  (step 3), not after it.
+- **Messages from the contact that this device has not fetched yet**, sent
+  before or after the update, cannot be read: with no session they stay on
+  the relay, and once the new session exists they fail to decrypt and are
+  handled like any message whose key is gone. Receipts this device still
+  owed are not sent, so the contact may see a text as not delivered that
+  was in fact received.
+- Each contact's chat shows a notice once.
+- If both users write first after the update, the result is the existing
+  "Conflict" case (`docs/NET-MESSAGING.md` section 10). In a conversation
+  that is active on both sides this is likely, not rare; avoiding it (for
+  example, only the device with the greater identity key starts) is a
+  question for the switch PR.
+- The decision of 2026-11-18 that only the user starts a reset is overridden
+  for this one migration, by K2.
+
+## 8. Rules for this and every later version (K4)
+
+1. **One suite per version.** A version names exactly one set of algorithms.
+   No optional algorithm, no flag that removes one. In version 2 the PQ
+   prekey and the ciphertext are mandatory; a bundle or handshake without
+   them is malformed.
+2. **A device publishes one version, its own, and answers only handshakes
+   of that version.** It answers a handshake of another version with a
+   refusal of reason 4 and never with a session of that version.
+3. **At most two live versions.** A build of version N+1 may *start* a
+   conversation at version N with a contact whose signature-verified bundle
+   is of version N, if N is not below that contact's floor (rule 5). It
+   never answers at N (rule 2), and nobody starts at a version two below
+   their own. Version 1 is not kept alive by this rule: it has no
+   post-quantum protection and ends with the hard switch.
+4. **Every key carries a type byte** in the data that is signed or hashed
+   (the signed object, the transcript, the prekey id), so a key of one kind
+   can never be presented as a key of another.
+5. **A per-contact floor that only rises.** Each contact has a "version not
+   below N" mark. It is raised only from authenticated data: a bundle whose
+   signature verified under the pinned key, or a message that authenticated
+   in a session of that version. It is lowered only by deleting the contact
+   and adding it again from its card. In a version-2 build the floor of
+   every contact is 2 from the first start: that is the build's own minimum
+   (it has no version-1 path at all), not a value raised from data.
+
+Three consequences that are part of the rules:
+
+- **Nothing unauthenticated chooses a version or writes the floor**: not the
+  version byte of a bundle before its signature is checked, not a refusal,
+  not an answer of the relay. (The flaw fixed in rustls 0.23.46,
+  RUSTSEC-2026-0349, was of this kind; secondary sources only.)
+- **A refusal never lowers anything.** The MAC of every refusal (reasons 1
+  to 4) is keyed by a static X25519 of the two identity keys
+  (`crates/core-crypto/src/refusal_mac.rs`), which a quantum adversary can
+  forge, as can whoever holds the initiator's identity secret today. What a
+  genuine or forged refusal can do is what it does today: the initiator
+  gives up its unconfirmed session, its texts for that session are shown as
+  not delivered, a note appears, and a new handshake of the same version is
+  sent. It never selects a version and never touches the floor.
+- **A signed list of supported versions is not needed**, because under rule
+  2 a device answers one version only: the signed version byte of its bundle
+  is that list. If a device ever answered two versions, the list would have
+  to go into the signed object and the transcript.
+- **What rule 3 leaves open.** While a contact's floor is still N, the relay
+  can keep serving that contact's last genuine version-N bundle after the
+  contact has moved to N+1. The build of version N+1 then starts at N; the
+  contact, now answering only N+1, refuses with reason 4, and no session is
+  made: a denial of service and a wrong note, not a weaker session. A
+  session at N is made only with a contact that really still answers N.
+
+Order of introduction for a later version N+1, once other people use the
+app: a build of N+1 is released (it publishes N+1 and may start at N under
+rule 3); contacts update and floors rise; the build of N+2 drops N. For
+version 2 there is no such overlap (K2).
+
+**Stop condition.** The freedom to change formats without compatibility
+ends with the first installation by anyone other than the owner. By then
+rules 1 to 5 are implemented, not only written.
+
+What a user sees when versions differ. A version-1 build that receives a
+version-2 handshake already answers with reason 4 and shows "update the app"
+(PR #298). A version-2 build has two cases, and its notes must say "the
+contact has to update", not today's "update this app"
+(`NOTE_PEER_NEWER`, `NOTE_PEER_NEWER_RESPONDER` in
+`crates/mobile-ffi/src/network/chat.rs`):
+
+- it fetches a contact's version-1 bundle: no session is started, the text
+  stays queued, the note says the contact's app is older;
+- it receives a version-1 handshake from a pinned contact: it refuses with
+  reason 4 and shows the same note.
+
+The direction ("older" or "newer") is read from the version byte of the
+bundle or handshake. It only chooses the wording of a note, so it may be
+unauthenticated; a relay that forges it gets a wrong note and nothing else.
+These notes arrive in the same PR that removes version 1 (step 3), so that
+`main` never tells a version-2 user to update an app that is already newer.
+
+## 9. What this design does not establish
+
+- **That it is secure.** It follows a published and analysed pattern
+  (PQXDH; analyses by Bhargavan, Jacomme, Kiefer and Schmidt, and by Fiedler
+  and Günther; from memory), with the departures listed below. It has no
+  proof and no review of its own yet.
+- **Post-quantum authentication: none.** Ed25519 signatures, the identity DH
+  terms, the refusal MAC and the relay's AUTH are classical. An adversary
+  with a quantum computer at the time of the handshake, able to interfere
+  with it, can impersonate a contact.
+- **Post-compromise security against a quantum adversary: none.** The single
+  KEM secret in the root key is the session's whole protection against a
+  recording quantum adversary; the ratchet adds only X25519. A session lives
+  until it is reset.
+- **Key-compromise impersonation is unchanged.** Whoever holds a device's
+  signed-prekey secret (and, in version 2, its PQ prekey seed, stored beside
+  it) can impersonate any contact to that device, as in version 1.
+- **A relay can still prevent a session** (replaying an old bundle, dropping
+  handshakes) and can stop a version-2 session from being made after the
+  switch. It cannot make one weaker.
+- **Metadata.** The connection to the relay is classical TLS
+  (`crates/relay/src/tls.rs`); what the relay sees today, whoever recorded
+  that connection sees later.
+- **The `ml-kem` crate** (0.3.4 in `Cargo.lock`) has had no independent
+  audit, and side-channel fixes landed in it as late as October 2026. X25519
+  stays in the derivation, so a failure of ML-KEM alone leaves version 1's
+  strength. Constant-time behaviour on arm64 and speed on a phone:
+  NOT_VERIFIED.
+- **The texts of FIPS 203 and PQXDH were not re-read** for this document
+  (the hosts are outside the sandbox's network policy); sizes were taken
+  from the `ml-kem` crate's parameter set and from memory.
+
+Departures from PQXDH, for the reviewer:
+
+1. One signature over the signed prekey and the PQ prekey together, where
+   PQXDH signs each separately. Reason: they share one lifecycle here, and
+   one object forbids mixing them.
+2. No one-time PQ prekeys: only the signed, reusable one (PQXDH's "last
+   resort" case as the only case). Reason: one device, one bundle on the
+   relay, and the relay limit of K3.
+3. The transcript hash in the HKDF `info`, which PQXDH leaves to the
+   application.
+4. The classical one-time prekey is mandatory, not optional.
+
+## 10. Order of work
+
+Each step is its own PR; steps 2 to 4 change cryptography or protocol and go
+through the full review ladder of `CLAUDE.md`, one owner decision each.
+`main` works after each step and is never weaker than before it.
+
+1. Relay: `MAX_BUNDLE` 2048 (NETWORK). Phone: `MAX_PROVISIONAL_HANDSHAKE_LEN`
+   2048 may go with it or with step 3.
+2. `core-crypto`: ML-KEM-1024 through the existing `ml-kem` types with
+   Wycheproof vectors; `SIGNED_PREKEY_OBJECT_V2`; the version-2 derivation
+   with golden vectors and one test per transcript field. Nothing calls it
+   yet (CRYPTO).
+3. The switch, in one PR so that no build speaks half of each version:
+   `PREKEY_BUNDLE_V2`, `INITIATOR_HANDSHAKE_V2`, the new prekey record, the
+   start-up gate and the one-time migration of section 7, the two "contact
+   has to update" notes; version-1 parsing and derivation are removed
+   (PROTOCOL, DURABLE_STATE). The pinned card inside the core only narrows
+   an API and can be done under version 1 in a PR of its own before this
+   one, to keep the switch smaller.
+4. The stored per-contact floor (rule 5), needed before any version 3
+   (PROTOCOL, DURABLE_STATE).
+5. `docs/NET-MESSAGING.md` and the findings tracker.
+
+Each of steps 2 to 4 names in its PR the command and output that mean
+"done", including a test of the migration from a store written by version 1
+(step 3).
+
+Mutations each code PR should show its tests catch: drop `SS` from the IKM;
+drop any one transcript field; accept a wrong key type byte; accept a bundle
+whose signature covers only the signed prekey; accept a set flag bit; build
+a session with a peer that is not pinned; send or receive on a session that
+existed before the migration; leave one kind of version-1 record or one
+contact flag in place; let the floor go down.
+
+`crates/core-crypto/src/hybrid.rs` (ML-KEM-768 with its own combiner) has no
+caller outside `core-crypto` today and gets none from this design. Removing
+it is a separate decision.

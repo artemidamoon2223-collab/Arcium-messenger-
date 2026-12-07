@@ -18,8 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The chat's confirmation dialogs use [SecureDialogProperties], which put
- * FLAG_SECURE on the dialog's own window even when the window that opened it
+ * [SecureDialogProperties] (meant for the chat's confirmation dialogs; that
+ * they use it is not checked here) put FLAG_SECURE on the dialog's own window even when the window that opened it
  * is not secure. The host here is a plain activity without FLAG_SECURE, so a
  * dialog with the default properties stays unsecured (the control: it shows
  * the flag comes from the properties, not from the host).

@@ -31,7 +31,8 @@ import org.junit.runner.RunWith
  * Checks the flag the app sends, read the way the system reads it
  * (onCreateInputConnection of the Compose view). Whether a given keyboard
  * honours the flag is not checked; it still sees every key typed. That
- * MainActivity installs the wrapper is not checked here either.
+ * MainActivity installs the wrapper is checked in the two-device test's
+ * `onboard` step, not here.
  */
 @RunWith(AndroidJUnit4::class)
 class KeyboardNoLearningInstrumentationTest {

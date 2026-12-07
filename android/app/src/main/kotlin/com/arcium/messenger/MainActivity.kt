@@ -41,8 +41,8 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             ArciumTheme {
-                // Wraps every screen, so every text field, present and future,
-                // asks the keyboard not to learn from what is typed.
+                // Wraps every screen of this activity, so each of their text
+                // fields asks the keyboard not to learn from what is typed.
                 NoPersonalizedLearning {
                     StartupGate(ArciumApp.startup) { AppNavigation() }
                 }

@@ -202,7 +202,12 @@ pub struct Conversation {
     /// device had committed to the old one read `NotDelivered`. Cleared when
     /// the user sends the contact a text or resets the session.
     pub peer_reset: bool,
-    /// Why queued texts are waiting, if known; empty otherwise.
+    /// Why a session with the contact cannot be started now (its keys are
+    /// not on the relay; its bundle is of a newer version), or that its
+    /// handshake is of a newer version (`NOTE_PEER_NEWER_RESPONDER`), if
+    /// known; empty otherwise. Any of these can show with no text queued
+    /// (after a reset, or after texts were given up), so the app heads it
+    /// "Messages are queued:" only while a text is queued.
     pub note: String,
     pub unread: u32,
     pub last: Option<ChatEntry>,
@@ -597,9 +602,8 @@ pub(super) fn restart_after_refusal(
 }
 
 /// The note when the contact's bundle is of a version or suite this build
-/// does not support. Shown after "Messages are queued: ". No link and no
-/// version: the relay can serve such a bundle (docs/NET-MESSAGING.md,
-/// section 8).
+/// does not support. No link and no version: the relay can serve such a
+/// bundle (docs/NET-MESSAGING.md, section 8).
 pub(super) const NOTE_PEER_NEWER: &str =
     "this contact uses a newer version of the app: update this app to write to them";
 /// The note when a pinned contact's handshake is of a version or suite this

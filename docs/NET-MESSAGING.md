@@ -82,7 +82,7 @@ There is no trust on first use in the application. (The CI peer in
 `RELAY_PROTOCOL_V1` (`crates/relay/src/protocol.rs`): length-prefixed frames,
 six operations — PUT_BUNDLE, GET_BUNDLE, SEND, FETCH, DELETE, FETCH_AFTER.
 Exact decoding; frames up to 1 MiB, envelopes up to 64 KiB, bundles up to
-2 KiB (1 KiB before PR #305; room for the version-2 bundle of
+2 KiB (formerly 1 KiB; room for the version-2 bundle of
 `docs/PQ-HANDSHAKE-V2-DESIGN.md`, which a relay with the old limit refuses). The app uses it only in development (section 1).
 
 **V2 (what the app uses).** `RELAY_PROTOCOL_V2` is
@@ -481,8 +481,8 @@ after byte 37, fill included; the refusal stays kind 3 with the 129-byte
 layout and the MAC of section 6, keyed by the two pinned X25519 identity
 keys, so a later build can still read and check one from this build; and a
 bundle keeps its version at byte 0 and its suite at byte 1, and stays within
-the relay's `MAX_BUNDLE` (2 KiB; this build checks no size on a bundle it
-fetches, it reads the version first). Downgrade: neither a bundle's nor a
+the relay's `MAX_BUNDLE` (2 KiB; this build sets no upper limit on a bundle
+it fetches, and reads the version before the length). Downgrade: neither a bundle's nor a
 handshake's version is authenticated before it is read, so a later build
 that falls back to an older version on a refusal of reason 4, or on an older
 bundle the relay replays, gives the relay the means to hold two later builds

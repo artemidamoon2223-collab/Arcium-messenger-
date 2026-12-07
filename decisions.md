@@ -1556,3 +1556,8 @@ D-261 (2026-12-07, Builder "Arcium 1.3", AGENT record under «Р55 а» and «Р
 D-262 (2026-12-07, Owner «Мерж303», session `013Fd9w1uC3nB3Ve4XckeGeS`; the Owner switched this chat to Opus 5.5 with /model before it): #303 merged.
 - Fresh read before the merge: head `f53836a844eb2789c13d998f3347f7de283f5570`, `mergeable_state` clean, 9 of 9 check runs success (incl. `core-rust` with `cargo audit`); marked ready; merged with a merge commit pinned to that head: `main` = `cb841b61662f05adf57a1b78a5cc2409e55db311` (parents `5b5218b`, `f53836a`; tree equal to the head's).
 - #302 and #304 updated with `main` by GitHub's update-branch (merge, no rebase); their checks start again on the new heads.
+
+D-263 (2026-12-07, Owner «Мерж 302», session `013Fd9w1uC3nB3Ve4XckeGeS`): #302 (Р53) merged.
+- Fresh read: head `3739ddf234a836f0d0782b2dde0a598bd41235ea` (`7db9066` updated with `main` `cb841b6` by update-branch), `mergeable_state` clean, 9 of 9 check runs success; marked ready; merged pinned: `main` = `11ddf031f481408e0099f789100fbf9dc8c2341a` (parents `cb841b6`, `3739ddf`; tree equal to the head's).
+- In `main` now: IME_FLAG_NO_PERSONALIZED_LEARNING on every text field of MainActivity (`ui/NoPersonalizedLearning.kt`), checked through the real app in the two-device test's `onboard` step; SecureFlagPolicy.SecureOn on the three chat dialogs (no runtime change today; no test of the wiring). Not checked on a phone or a real keyboard.
+- #304 updated with `main` again; its Arcium 2 review waits for the Owner («Проверка 304» or «Нет»).

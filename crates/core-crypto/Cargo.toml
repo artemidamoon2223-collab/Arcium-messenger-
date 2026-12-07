@@ -16,4 +16,4 @@ getrandom.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
 indexmap.workspace = true
-ml-kem = { version = "0.3.2", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }

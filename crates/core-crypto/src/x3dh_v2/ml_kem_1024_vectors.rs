@@ -269,7 +269,7 @@ fn acvp_decapsulation_key_check() {
 fn set_coefficient(ek: &mut [u8], p: usize, j: usize, value: u16) {
     assert!(value < 4096);
     let at = p * 384 + (j / 2) * 3;
-    if j % 2 == 0 {
+    if j.is_multiple_of(2) {
         ek[at] = (value & 0xFF) as u8;
         ek[at + 1] = (ek[at + 1] & 0xF0) | (value >> 8) as u8;
     } else {

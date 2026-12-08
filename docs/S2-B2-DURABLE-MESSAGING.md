@@ -67,6 +67,7 @@ transaction; if any precondition fails, nothing is written.
 | operation | writes in one transaction | preconditions |
 |---|---|---|
 | initiator establishment | session gen 0, handle, handshake | session absent, handle absent |
+| initiator establishment with its first message (`create_session_with_first`; what `NetworkMessenger::start_session` uses, the first message being the OPEN) | session gen 1, handle, handshake, outbox record, send-id record: what initiator establishment followed by a send would write, in one transaction | session absent, handle absent, outbox id absent, send-id absent |
 | responder: handshake received | provisional handshake record only | handle absent, session absent (read in the same transaction) |
 | responder: first message authenticated | session gen 1, handle, inbox record (undelivered), the prekey record with a new one-time prekey and no previous signed prekey, provisional record deleted, `hsacc:` record written (option B) | session absent, handle absent, provisional record byte-identical to the one the session was derived from, inbox id absent, seen id absent, prekey record byte-identical to the one validated, `hsacc:` record byte-identical to the one read (or absent; one that could not be read is deleted first) |
 | handshake beside own session or an established one (4c) | provisional record only | session record byte-identical (SHA-256) to the one classified as this device's own initiator session with nothing received, or as one that has received from the peer, handle record naming the peer (read in the same transaction) |
@@ -106,7 +107,14 @@ No output of a transition leaves Rust before its `COMMIT` returned `Ok`.
 - **Initiator.** X3DH, then one transaction storing the session, the handle and
   the handshake. The handshake is returned only after commit and can be read
   again later (`Messenger::initial_outbound`; `initiator_handshake` over the
-  FFI) if the process dies before sending it.
+  FFI) if the process dies before sending it. The network layer's
+  `start_session` stores the session's first message, the OPEN, in that same
+  transaction (`Messenger::create_session_with_first`): a responder tries only
+  a message whose ratchet header reads `pn` = 0 and `n` = 0 as a session's
+  first message (`responder::can_be_first`), so no state may exist in which the
+  session is stored and something other than the OPEN could be committed on it
+  first. A session made with the exported `establish_session_initiator` alone
+  has no OPEN; its first send is its first message.
 - **Responder.** A received handshake is not authentication: its bytes are
   public and anyone can send them. So receiving one never creates a session.
   The handshake is validated against the prekey record (unchanged rules) and
@@ -720,6 +728,7 @@ supported, as above.
 | responder: a handshake creates only a provisional record; the first authenticated message creates the session with its one-time-prekey replacement, once, atomically | `messaging/tests/first_contact.rs`, `mobile-ffi` `tests::responder`; process abort before/after the promotion's commit; race hook on a second connection | runtime; process crash; unknown outcomes simulated |
 | prekey record (tracker R-6): V3 layout frozen, V2 read as published long ago and written back as V3, malformed records refused; maintenance created once and rotated once by two instances on one database, the second starting while the first holds its transaction; an unpublished key not aging; every one-time-prekey writer drops the previous key; a key past its grace refused with nothing written | `mobile-ffi` `tests::prekey_record`, `tests::legacy_upgrade::a_v2_prekey_record_is_rotated_on_the_first_round`; process abort after the maintenance and after the PUT (`tests::network_crash::a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle`) | runtime; process crash; two instances in one process stand in for two processes |
 | a handshake beside an own unconfirmed session: recorded and nothing else, refused for any other session, deleted by the confirming receive, the removal and the forgetting; the authentication check writes nothing and accepts only a message of that handshake's session; competing connections | `messaging/tests/beside.rs`; `messaging/tests/crash.rs` (`process_killed_around_recording_beside_*`, `process_killed_during_a_confirming_receive_*`); `mobile-ffi` `tests::false_conflict` | runtime; process crash; race hook on a second connection |
+| initiator establishment with its first message: all or nothing, the same records as establishment then a send | `messaging/tests/first_send.rs`; `store_faults::creating_a_session_with_its_first_message_survives_every_store_fault`; `mobile-ffi` `tests::start_session` | simulated store faults; runtime |
 | crash before / after `COMMIT`, before publication, before delivery | child process `abort()` at each point | process crash |
 | ambiguous `COMMIT` → unresolved, nothing released | scripted store failures | simulated |
 | invalid checkpoint never overwritten | corrupt record + create / receive / remove | runtime |

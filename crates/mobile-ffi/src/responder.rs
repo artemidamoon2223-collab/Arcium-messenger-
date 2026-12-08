@@ -105,10 +105,11 @@ pub(crate) fn responder_session(
 /// answers as responder: the first message of the initiator's first sending
 /// chain, whose ratchet header reads `pn` = 0 and `n` = 0. A session starts
 /// there (`DoubleRatchet::init_alice`), and whatever the initiator commits
-/// first on it is that message: the OPEN, which
-/// `NetworkMessenger::start_session` commits with the session in one
-/// transaction. It stays in the initiator's outbox, retransmitted, until
-/// the session is confirmed or given up. Only such a message is tried as a
+/// first on it is that message: on a session started by
+/// `NetworkMessenger::start_session`, the OPEN, committed with the session
+/// in one transaction (on one made with `establish_session_initiator`
+/// alone, its first send). It stays in the initiator's outbox,
+/// retransmitted, until the session is confirmed or given up. Only such a message is tried as a
 /// first message (one ML-KEM decapsulation each): a later message of the
 /// same session waits until the first one has made the session, and a
 /// message of another session of the contact (an older one, which the

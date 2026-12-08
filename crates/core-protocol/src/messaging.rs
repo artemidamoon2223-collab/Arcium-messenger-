@@ -201,9 +201,12 @@ impl Messenger {
     /// session's first (`pn` = 0, `n` = 0), whatever fails or which thread
     /// commits on the session next. Returns the message, as `send` would.
     ///
-    /// Refused as `create_session` refuses, with nothing written; a send-id
-    /// or outbox record already stored for the message (which a fresh
-    /// session cannot have) is an inconsistent store. An unknown outcome
+    /// Refused as `create_session` refuses, with nothing written; so is a
+    /// send-id record already stored under `client_id` for this peer (send-id
+    /// records outlive sessions, so a caller that reuses a client id with a
+    /// new session meets it) or an outbox record for the message, reported
+    /// as an inconsistent store. The network layer's client id for an OPEN
+    /// names the handshake, so it is not reused. An unknown outcome
     /// leaves the handle unresolved as `create_session`'s does: the handle
     /// record says whether the one transaction committed (`recover`).
     pub fn create_session_with_first(

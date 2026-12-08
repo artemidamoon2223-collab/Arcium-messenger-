@@ -101,7 +101,9 @@ fn decode(bytes: &[u8]) -> Option<Counts> {
     }
     Some(
         entries
-            .chunks_exact(ENTRY_LEN)
+            .as_chunks::<ENTRY_LEN>()
+            .0
+            .iter()
             .map(|e| {
                 let (id, count) = e.split_at(PREKEY_ID_V2_LEN);
                 (

@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-07 UTC (after D-275), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
+Updated: 2026-12-07 UTC (after D-276), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -18,7 +18,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-276.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-277.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -26,7 +26,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- No open PR (D-275). Owed: tracker PR (N5 v1 weakness; relay's uncapped bundle store, D-268; serde_json `unbounded_depth`, D-261); N2 counter and N5 test in the switch PR. Asked the Owner «Р57» (undelivered texts at the switch: а give up as a reset does, user taps "Send again" (recommended); б re-queue automatically); next question: avoiding the Conflict case; then offer the pinned-card lookup PR (design §10 step 3 note).
+- No open PR (D-275). Owed: tracker PR (N5 v1 weakness; relay's uncapped bundle store, D-268; serde_json `unbounded_depth`, D-261); N2 counter and N5 test in the switch PR. OWNER «Р57 а» (D-276): undelivered texts at the switch are given up as a reset does (NotDelivered, "Send again"). Asked «Р58»: avoiding the Conflict case; then offer the pinned-card lookup PR (design §10 step 3 note).
 - PQ handshake order «Р54 а» (D-260), as revised in #304 section 10: (1) the design: done, #304; (2) relay limit 2048: done, #305; (3) core-crypto ML-KEM-1024 + v2 derivation: done, #306 (D-275); (4) the switch in one PR (formats, start-up gate, one-time migration that retires v1 sessions, notes); (5) stored contact floor; (6) docs and tracker. Ask the Owner before (4): undelivered texts at the switch (give up or re-queue); avoiding the Conflict case.
 - PQ decisions (D-259): «К1 а» ML-KEM-1024 inside X3DH, no separate combiner, no new libraries; «К2 а» hard switch, relay first, then both phones, sessions re-created; «К3 а» 2048 bytes for the bundle and the handshake record; «К4 а» five rules into the docs. Report: https://claude.ai/artifact/1XzoQadRHHSvoVdWTLHBUc. Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
 - After that, «Р52 а» (D-258): "laws and release" section, facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.

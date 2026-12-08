@@ -549,7 +549,10 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    closes it, and the tracker records it). The pinned-card lookup in the store
    only narrows an API and is done under version 1 in a PR of its own
    before this one, to keep the switch smaller (owner's decision of
-   2026-12-08).
+   2026-12-08). **In review** as the switch PR, with the owner's decisions
+   on the texts not delivered at the switch (given up, Р57 а) and on who
+   starts the first session after it (the greater identity key, Р58 а);
+   the PR states its choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

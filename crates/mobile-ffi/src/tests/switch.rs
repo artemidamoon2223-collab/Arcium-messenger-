@@ -595,3 +595,50 @@ fn the_first_start_waits_for_a_version_2_bundle_and_a_reset_lifts_the_wait() {
     assert!(note.contains("not on the relay"), "it tried to start: {note}");
     relay.stop();
 }
+/// Р58 а when the first start is refused and the restart fails once: the
+/// device with the smaller key refuses the greater one's first handshake
+/// (its prekeys changed meanwhile), and the greater one's restart cannot
+/// start at that moment (the relay serves a version-1 bundle once). The
+/// greater one keeps starting at every round until the contact holds a
+/// session, so once the relay is honest again one session is made, the
+/// smaller one's text goes out, and the note of the failed restart goes.
+/// (Found by review: the restart flag was cleared at the first start.)
+#[test]
+fn a_refused_first_start_whose_restart_fails_is_started_again() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    let g_app = greater.net.chat_entries(smaller.pk.clone()).unwrap()[0].app_id.clone();
+    greater.net.cancel_text(smaller.pk.clone(), g_app).unwrap();
+    round(&[&smaller, &greater]);
+    assert_eq!(session(&greater, &smaller), ChatSessionState::AwaitingPeer, "started, no text");
+    smaller.core.establish_prekeys().unwrap();
+    let r = smaller.net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e.contains("stale")), "refused: {:?}", r.errors);
+    let mut v1 = vec![0u8; 204];
+    v1[..2].copy_from_slice(&[1, 1]);
+    v1[4..36].copy_from_slice(&key(&smaller));
+    relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .put_bundle(key(&smaller), v1)
+        .unwrap();
+    let r = greater.net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e.contains("restarting the session")), "{:?}", r.errors);
+    assert_eq!(session(&greater, &smaller), ChatSessionState::None);
+    let note = greater.net.conversation(smaller.pk.clone()).unwrap().note;
+    assert!(note.contains("they have to update"), "{note}");
+
+    // The relay is honest from here on.
+    for _ in 0..4 {
+        for d in [&smaller, &greater] {
+            d.net.sync_conversations();
+        }
+    }
+    for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+        assert_eq!(session(a, b), ChatSessionState::Established);
+    }
+    assert!(greater.net.conversation(smaller.pk.clone()).unwrap().note.is_empty(), "no stale note");
+    assert!(chat(&smaller, &greater).iter().any(|(out, s, _)| *out && *s == S::Delivered));
+    assert!(chat(&greater, &smaller).iter().any(|(out, s, _)| !*out && *s == S::Received));
+    relay.stop();
+}

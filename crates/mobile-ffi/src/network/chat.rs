@@ -73,7 +73,11 @@ const FLAG_PEER_RESET: u8 = 32;
 /// Start a session with the contact at the next round even with no text
 /// queued: the user reset the session (`reset_session`), or the switch to
 /// version 2 found this device's identity key the greater
-/// ([`switch_meta_writes`]). Cleared once a session exists.
+/// ([`switch_meta_writes`]). Cleared only once a session the contact holds
+/// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
+/// then, a start that fails and a started session the contact refuses
+/// (`restart_after_refusal`) are followed by a new start at the next round,
+/// so a crash or one failed fetch cannot end the attempts.
 const FLAG_RESTART: u8 = 64;
 /// Every flag above: each describes a session, or a bundle or handshake of
 /// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
@@ -593,7 +597,10 @@ pub(super) fn set_flag(
 /// contact's first message authenticates beside it), and starts a new
 /// session from the contact's current bundle.
 /// Texts not yet committed go out in the new session. If the new session
-/// cannot be started now, the next queued text starts it.
+/// cannot be started now, the next queued text starts it, or the next round
+/// if [`FLAG_RESTART`] is set (it stays set until the contact holds a
+/// session: after a reset, and on the device that starts the first session
+/// after the switch to version 2).
 pub(super) fn restart_after_refusal(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -1242,13 +1249,14 @@ impl NetworkMessenger {
             if self.core.has_session(handle)? {
                 // A session the peer has authenticated a message on (the
                 // peer's, accepted here, or ours, confirmed by the peer) ends a
-                // conflict and the wait for it. Our own unconfirmed one does
-                // not: `resolve_session_conflict` may be removing it.
+                // conflict, the wait for it and a requested start. Our own
+                // unconfirmed one does not: `resolve_session_conflict` may be
+                // removing it, and the contact may still refuse it.
                 let peers_session = self.confirmed(handle)?;
                 self.update_meta(peer, |m| {
-                    m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED | FLAG_RESTART);
+                    m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
                     if peers_session {
-                        m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY);
+                        m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_RESTART);
                     }
                     m.note.clear();
                 })?;
@@ -1261,8 +1269,10 @@ impl NetworkMessenger {
             match self.start_session(peer.to_vec()) {
                 Ok(()) => {
                     started = true;
+                    // `FLAG_RESTART` stays until the contact holds the
+                    // session (above).
                     self.update_meta(peer, |m| {
-                        m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_RESTART);
+                        m.flags &= !FLAG_IDENTITY_MISMATCH;
                         m.note.clear();
                     })?;
                 }

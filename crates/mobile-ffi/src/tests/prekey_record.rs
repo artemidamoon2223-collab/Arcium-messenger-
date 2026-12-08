@@ -31,18 +31,27 @@ fn prev_spk(core: &ArciumCore) -> Option<[u8; PREKEY_ID_V2_LEN]> {
 /// A copy of `pair`'s secrets (a pair is not `Clone`: the copy is a test's
 /// choice).
 fn copy_pair(pair: &PrekeyPair) -> PrekeyPair {
-    PrekeyPair {
-        signed_prekey_sk: pair.signed_prekey_sk.clone(),
-        pq_seed: pair.pq_seed.clone(),
-    }
+    PrekeyPair::from_parts(pair.signed_prekey_sk.clone(), pair.pq_seed.clone())
+}
+
+/// A pair derives its PQ public key and its id from its seed once, however
+/// often a round reads them (each expansion of the seed leaves a copy that
+/// is not wiped).
+#[test]
+fn a_pair_derives_its_public_key_and_id_once() {
+    let record = unpack_prekeys(&pack_prekeys(&PrekeyRecord::new(&Identity::generate()))).unwrap();
+    let before = crate::prekeys::derivations::count();
+    let id = record.current.id();
+    assert_eq!(record.current.id(), id);
+    let pk = record.current.pq_public_key();
+    assert_eq!(prekey_id_v2(&record.current.signed_prekey_pk(), &pk), id);
+    assert_eq!(record.current.id(), id);
+    assert_eq!(crate::prekeys::derivations::count() - before, 1);
 }
 
 /// A pair made of the given bytes.
 fn pair_of(spk: [u8; 32], seed: u8) -> PrekeyPair {
-    PrekeyPair {
-        signed_prekey_sk: StaticSecret::from(spk),
-        pq_seed: Zeroizing::new([seed; PQ_SEED_LEN]),
-    }
+    PrekeyPair::from_parts(StaticSecret::from(spk), Zeroizing::new([seed; PQ_SEED_LEN]))
 }
 
 /// What the network layer does across two rounds a period apart: the relay

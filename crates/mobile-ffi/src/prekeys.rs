@@ -2,6 +2,8 @@
 //! one-time prekeys and prekey pairs (signed prekey and PQ prekey), rotation,
 //! and the related store keys.
 
+use std::cell::OnceCell;
+
 use super::*;
 
 // The prekey record. Its key has not moved since `ARCIUM_X3DH_FORMAT_V1`:
@@ -146,23 +148,45 @@ pub(crate) enum Spk {
 /// A signed prekey and the PQ prekey made with it: they are made, rotated,
 /// kept as "previous" and dropped together, and one signature covers both
 /// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 6). Both secrets wipe
-/// themselves on drop.
+/// themselves on drop. Neither is changed once the pair is made: the PQ
+/// public key and the `prekey_id` derived from them are kept.
 pub(crate) struct PrekeyPair {
     pub(crate) signed_prekey_sk: StaticSecret,
     /// The ML-KEM-1024 seed `d ‖ z` of the PQ prekey; the decapsulation key
-    /// is expanded from it for each use (`PqPrekeySecret`).
+    /// is expanded from it for each handshake (`PqPrekeySecret`).
     pub(crate) pq_seed: Zeroizing<[u8; PQ_SEED_LEN]>,
+    /// The PQ public key and the `prekey_id`, derived once, when first
+    /// needed: each expansion of the seed leaves a copy of it that is not
+    /// wiped (`ml_kem` takes the seed by value), and the id is read
+    /// several times a round.
+    derived: OnceCell<(PqPublicKey, [u8; PREKEY_ID_V2_LEN])>,
 }
 
 impl PrekeyPair {
+    /// The pair of these secrets.
+    pub(crate) fn from_parts(signed_prekey_sk: StaticSecret, pq_seed: Zeroizing<[u8; PQ_SEED_LEN]>) -> Self {
+        Self {
+            signed_prekey_sk,
+            pq_seed,
+            derived: OnceCell::new(),
+        }
+    }
+
     /// A new pair from the operating system's random number generator.
     fn generate() -> Self {
         let mut pq_seed = Zeroizing::new([0u8; PQ_SEED_LEN]);
         OsRng.fill_bytes(&mut pq_seed[..]);
-        Self {
-            signed_prekey_sk: StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()),
-            pq_seed,
-        }
+        Self::from_parts(StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()), pq_seed)
+    }
+
+    fn derived(&self) -> &(PqPublicKey, [u8; PREKEY_ID_V2_LEN]) {
+        self.derived.get_or_init(|| {
+            #[cfg(test)]
+            derivations::note();
+            let pq_public_key = self.pq_secret().public_key();
+            let id = prekey_id_v2(&self.signed_prekey_pk(), &pq_public_key);
+            (pq_public_key, id)
+        })
     }
 
     pub(crate) fn signed_prekey_pk(&self) -> PublicKey {
@@ -176,12 +200,31 @@ impl PrekeyPair {
 
     /// The PQ prekey's encapsulation key, derived from the seed.
     pub(crate) fn pq_public_key(&self) -> PqPublicKey {
-        self.pq_secret().public_key()
+        self.derived().0.clone()
     }
 
     /// The `prekey_id` a handshake names this pair by (`prekey_id_v2`).
     pub(crate) fn id(&self) -> [u8; PREKEY_ID_V2_LEN] {
-        prekey_id_v2(&self.signed_prekey_pk(), &self.pq_public_key())
+        self.derived().1
+    }
+}
+
+/// Test aid: how many times a pair derived its PQ public key and id from
+/// its seed, on this thread.
+#[cfg(test)]
+pub(crate) mod derivations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COUNT.with(Cell::get)
     }
 }
 
@@ -356,20 +399,14 @@ pub(crate) fn unpack_prekeys(bytes: &[u8]) -> Result<PrekeyRecord, CoreError> {
                 "corrupt prekey record: a previous pair without the one-time prekey it was published with".into(),
             ));
         }
-        Some(PrekeyPair {
-            signed_prekey_sk: secret_at(154),
-            pq_seed: seed_at(250),
-        })
+        Some(PrekeyPair::from_parts(secret_at(154), seed_at(250)))
     } else {
         zero(154..186, "previous signed prekey")?;
         zero(250..314, "previous PQ prekey")?;
         None
     };
     Ok(PrekeyRecord {
-        current: PrekeyPair {
-            signed_prekey_sk: secret_at(1),
-            pq_seed: seed_at(186),
-        },
+        current: PrekeyPair::from_parts(secret_at(1), seed_at(186)),
         signature: Signature::from_bytes(&sig_bytes),
         opk,
         published_at: u64_at(138),

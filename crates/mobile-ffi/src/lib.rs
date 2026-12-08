@@ -350,9 +350,10 @@ impl ArciumCore {
     /// Nothing is consumed, no handle is taken, `has_session` stays false, and
     /// a later handshake for this handle replaces it. The session is created
     /// by `receive_message(session_id, …)` when the initiator's first message
-    /// authenticates under the keys this handshake derives — only that proves
-    /// the initiator holds the secret of the identity key the handshake names.
-    /// That same transaction consumes the one-time prekey.
+    /// (the one whose ratchet header reads `pn` = 0 and `n` = 0; no other is
+    /// tried) authenticates under the keys this handshake derives — only
+    /// that proves the initiator holds the secret of the identity key the
+    /// handshake names. That same transaction consumes the one-time prekey.
     ///
     /// # Prekey rules
     ///

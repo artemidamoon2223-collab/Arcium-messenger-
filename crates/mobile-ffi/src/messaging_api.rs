@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use core_protocol::durable::SideWrite;
 use core_protocol::messaging::{self, MessagingError, Recall, Received, SendOutcome};
 
-use crate::{accept_first_message, ArciumCore, CoreError, PlaintextBytes};
+use crate::{accept_first_message, pinned, ArciumCore, CoreError, PlaintextBytes};
 
 impl CoreError {
     /// Maps a messaging failure on `session_id` onto the FFI error surface.
@@ -336,6 +336,16 @@ impl ArciumCore {
                 .provisional_handshake(&store, session_id)
                 .map_err(map)?,
         };
+        // The session is built here, so the card is checked here too
+        // (docs/PQ-HANDSHAKE-V2-DESIGN.md section 5): the handshake was
+        // recorded for a pinned initiator, but the card may be gone since,
+        // and a record under a handle other than the contact's own outlives
+        // `delete_contact`.
+        if let Some(p) = &provisional {
+            if pinned(&store, &p.peer_identity_pk)?.is_none() {
+                return Err(CoreError::UnknownContact);
+            }
+        }
         Ok(match provisional {
             Some(p) => accept_first_message(
                 &identity,
@@ -532,7 +542,8 @@ impl ArciumCore {
     /// authenticates under it — in the same transaction that commits the
     /// message and consumes the one-time prekey. A message that does not
     /// authenticate (`Crypto`) creates nothing and leaves the handshake
-    /// recorded.
+    /// recorded. Nor does a handshake whose initiator is not a pinned
+    /// contact (any more): `UnknownContact`, with nothing written.
     pub fn receive_message(
         &self,
         session_id: u64,

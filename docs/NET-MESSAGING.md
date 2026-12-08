@@ -73,14 +73,18 @@ Ed25519 (signs its prekeys; the signed object binds the X25519 key, F-2).
   still holds (key-compromise impersonation, section 8; the signed prekey
   is rotated, tracker R-6) (S2-B2 section 4). The relay and Kotlin never
   decide that.
-- **The core checks the card too.** The exported entry points under the
-  network layer refuse a peer the user did not pin, whoever calls them:
-  `establish_session_initiator` refuses a bundle whose identity key is not a
-  pinned contact (`UnknownContact`) or whose signing key differs from the
-  pinned card (`PeerIdentityMismatch`), before X3DH runs;
-  `establish_session_responder` refuses a handshake whose initiator key is
-  not a pinned contact (`UnknownContact`), before the prekey rules, and
-  records nothing.
+- **The core checks the card too.** The core's calls that start, record or
+  complete a session refuse a peer the user did not pin, whoever calls
+  them: `establish_session_initiator` refuses a bundle whose identity key is
+  not a pinned contact (`UnknownContact`) or whose signing key differs from
+  the pinned card (`PeerIdentityMismatch`), before X3DH runs;
+  `establish_session_responder` (and recording a handshake beside a
+  session) refuses a handshake whose initiator key is not a pinned contact
+  (`UnknownContact`), before the prekey rules, and records nothing;
+  `receive_message` creates no session from a recorded handshake whose
+  initiator is no longer pinned (`UnknownContact`, nothing written). The
+  card is read under the core's lock, which another core open on the same
+  store does not share.
 
 There is no trust on first use in the application. (The CI peer in
 `tests/net_peer.rs` pins on first use; it is a test harness.)

@@ -108,7 +108,10 @@ class ArciumCoreWrapper {
      * the peer's [exportPrekeyBundle] output — and registers it in Rust under
      * the local handle [sessionId]. An occupied handle is refused, never
      * overwritten: CoreException.SessionAlreadyExists for the same peer,
-     * CoreException.SessionIdCollision for a different one.
+     * CoreException.SessionIdCollision for a different one. The peer must be
+     * pinned ([addContact]) with the bundle's own keys:
+     * CoreException.UnknownContact or CoreException.PeerIdentityMismatch
+     * otherwise, with nothing created.
      *
      * Returns the bytes the peer needs to finish the handshake through
      * [establishSessionResponder]. Delivering them is a transport concern and
@@ -128,8 +131,11 @@ class ArciumCoreWrapper {
      * Kotlin.
      *
      * Requires [establishPrekeys] to have run here first; CoreException
-     * propagates otherwise. Once a session exists for the handle or the peer,
-     * the handshake is refused. Initiator and responder are separate,
+     * propagates otherwise. A handshake from a peer that is not pinned
+     * ([addContact]) is refused with CoreException.UnknownContact, and so is
+     * its first message if the card is gone by then. Once a session exists
+     * for the handle or the peer, the handshake is refused. Initiator and
+     * responder are separate,
      * non-interchangeable roles — neither call substitutes for the other.
      */
     fun establishSessionResponder(sessionId: ULong, initiatorHandshake: ByteArray) {

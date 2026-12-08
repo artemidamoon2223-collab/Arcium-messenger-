@@ -212,8 +212,8 @@ class TwoPeerMessagingInstrumentationTest {
         val bob = peer("bob", 0x31, withPrekeys = true)
         val carol = peer("carol", 0x32, withPrekeys = true)
         val alice = peer("alice", 0x33)
-        // Alice knows both, so the binding below, not a missing contact, is
-        // what refuses the mismatch.
+        // Pinned as real users would be. The Kotlin binding below refuses the
+        // mismatch before any call into Rust, pinned or not.
         alice.knows(bob)
         bob.knows(alice)
         alice.knows(carol)
@@ -317,8 +317,8 @@ class TwoPeerMessagingInstrumentationTest {
         val bob = peer("bob", 0x61, withPrekeys = true)
         val carol = peer("carol", 0x62, withPrekeys = true)
         val alice = peer("alice", 0x63)
-        // Bob knows both, so the binding below, not a missing contact, is
-        // what refuses the mismatch.
+        // Pinned as real users would be. The Kotlin binding below refuses the
+        // mismatch before any call into Rust, pinned or not.
         alice.knows(bob)
         bob.knows(alice)
         bob.knows(carol)

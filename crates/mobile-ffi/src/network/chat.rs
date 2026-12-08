@@ -1020,7 +1020,8 @@ impl NetworkMessenger {
     /// still pinned, so no call that read the contact before the delete
     /// writes its history, flags or indexes after it. A `sync_conversations`
     /// round in flight can still act on the durable layer for the contact
-    /// (for example start a session) after it; so do not run the two
+    /// after it (the core's session calls refuse a contact no longer
+    /// pinned, but not every call checks the card); so do not run the two
     /// concurrently. The Android app runs both on its one sync thread.
     pub fn delete_contact(&self, peer: Vec<u8>) -> Result<(), CoreError> {
         let key = peer_key(&peer)?;

@@ -244,8 +244,10 @@ impl ArciumCore {
         let bundle = unpack_prekey_bundle(&peer_bundle)?;
         let our_identity_pk = PublicKey::from(&identity.dh_key);
 
-        // Held from the card check to the commit, so `delete_contact`, which
-        // removes the card under the same lock, cannot come in between.
+        // Held from the card check to the commit, so `delete_contact` on this
+        // instance, which removes the card under the same lock, cannot come
+        // in between. (Another `ArciumCore` open on the same file is not
+        // excluded by this lock.)
         let (mut store, mut messenger) = self.lock()?;
         let card =
             pinned(&store, &bundle.identity_pk.to_bytes())?.ok_or(CoreError::UnknownContact)?;

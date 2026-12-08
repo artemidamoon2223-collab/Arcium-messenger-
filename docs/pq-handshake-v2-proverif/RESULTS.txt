@@ -1,0 +1,52 @@
+== pv/a_q2.out
+== pv/a_q2_reencap.out
+== pv/a_q3.out
+RESULT event(IConfirm(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> event(RAccept(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) is true.
+== pv/a_q4.out
+RESULT event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> event(Published(exp(g,ikB[]),p)) is false.
+== pv/a_q4b.out
+RESULT event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sigpkof(sgkB[]),p,k)) ==> event(Published(exp(g,ikB[]),p)) is true.
+== pv/base.out
+== pv/l_fs.out
+RESULT not attacker_p1(secretI[]) is true.
+RESULT not attacker_p1(secretR[]) is true.
+== pv/l_hndl.out
+RESULT not attacker_p1(secretI[]) is true.
+RESULT not attacker_p1(secretR[]) is true.
+== pv/l_hndl_noss.out
+RESULT not attacker_p1(secretI[]) is false.
+RESULT not attacker_p1(secretR[]) is false.
+== pv/l_hndl_seed.out
+RESULT not attacker_p1(secretI[]) is false.
+RESULT not attacker_p1(secretR[]) is false.
+== pv/la_base.out
+RESULT not attacker(secretI[]) is true.
+RESULT not attacker(secretR[]) is true.
+== pv/la_ctrl_nobind.out
+RESULT not attacker(secretI[]) is true.
+RESULT not attacker(secretR[]) is true.
+== pv/la_reencap.out
+RESULT not attacker(secretI[]) is true.
+RESULT not attacker(secretR[]) is true.
+== pv/lq2.out
+== pv/lq2_ctrl_nobind.out
+== pv/lq2_reencap.out
+== pv/lq2i.out
+== pv/m1_base.out
+RESULT not attacker(secretI[]) is true.
+RESULT not attacker(secretR[]) is true.
+== pv/n_ctrl.out
+== pv/n_q2.out
+RESULT event(RAccept(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) is true.
+== pv/n_q2i.out
+RESULT inj-event(RAccept(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> inj-event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) is true.
+== pv/n_q2mis.out
+RESULT event(RAccept(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) is true.
+== pv/n_q2re.out
+RESULT event(RAccept(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) ==> event(IInit(exp(g,ikA[]),sa,exp(g,ikB[]),sb,p,k)) is true.
+== pv/s_fs.out
+== pv/s_hndl.out
+== pv/s_hndl_seed.out
+== pv/s_reencap.out
+RESULT not attacker(secretI[]) is true.
+RESULT not attacker(secretR[]) is true.

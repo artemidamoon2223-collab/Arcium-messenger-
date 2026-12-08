@@ -20,10 +20,16 @@
 //!   pair ([`spent`]): its handshakes are refused as naming a stale pair
 //!   (`StaleSignedPrekey`, refusal reason 3) and its first messages are not
 //!   tried. So the relay gets at most the bound times the number of pinned
-//!   contacts decapsulations per pair. The counts of the current and the
-//!   previous pair are kept apart: both can be answerable at once, and a
-//!   single count that started again at every change of pair would let
-//!   failures alternating between the two go on without end.
+//!   contacts decapsulations per pair that fail. One that succeeds either
+//!   makes a session, which consumes the one-time prekey the handshake
+//!   names, or, beside this device's own unconfirmed session, records a
+//!   conflict, after which nothing more is decapsulated beside that
+//!   session while the conflict stands (`network::inbox`), however often
+//!   the contact's first message is retransmitted or replayed. The counts
+//!   of the current and the previous pair are kept apart: both can be
+//!   answerable at once, and a single count that started again at every
+//!   change of pair would let failures alternating between the two go on
+//!   without end.
 //! - **The early rotation.** The next round's maintenance replaces a live
 //!   pair (current or previous) that some contact has worn out, keeping no
 //!   previous pair, so the worn seeds are deleted

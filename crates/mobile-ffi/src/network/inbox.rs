@@ -207,7 +207,13 @@ impl NetworkMessenger {
                 // and the message is deleted. It must not abort the
                 // round, or anyone who stores a message "from" the
                 // contact would stall every round here.
-                if !first && self.own_unconfirmed(handle)? {
+                //
+                // Once the conflict is recorded the answer is known,
+                // and nothing more is checked (so decapsulated)
+                // beside our session while it stands: the contact's
+                // retransmissions of its first message, and anyone's
+                // replays of it, cost nothing (N2, `failed_first`).
+                if !first && self.own_unconfirmed(handle)? && !chat::has_flag(self, &sender, chat::CONFLICT)? {
                     match self.core.beside_authenticates(handle, &sender, wire) {
                         Ok(true) => {
                             chat::set_flag(self, &sender, chat::CONFLICT)?;

@@ -7,6 +7,7 @@
 use super::net_harness::*;
 use super::*;
 use crate::failed_first::{failed_first_key, EARLY_ROTATION_KEY, FAILED_FIRST_BOUND};
+use crate::responder::decapsulations;
 use crate::network::chat::ChatSessionState;
 use crate::network::wire::Envelope;
 use crate::network::NetworkMessenger;
@@ -347,6 +348,54 @@ fn a_mailbox_writer_forging_first_messages_gets_one_early_rotation_per_period() 
     bob.net.sync();
     assert_eq!(served(&bob), second_pair, "limited to one early rotation per period");
     assert_eq!(early_rotation(&bob.core), Some(T0));
+    relay.stop();
+}
+
+/// Both devices start a session at once: each records the other's
+/// handshake beside its own unconfirmed session, and the other's first
+/// message authenticates there, which records the conflict. From then on
+/// nothing more is decapsulated beside that session: neither for the
+/// contact's retransmissions of its first message, nor for copies of it
+/// anyone stores. (Before, each one was decapsulated and authenticated
+/// again, and none of them was counted.)
+#[test]
+fn once_a_conflict_is_recorded_nothing_more_is_decapsulated_beside_our_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    alice.net.publish_prekeys().unwrap();
+    bob.net.publish_prekeys().unwrap();
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    bob.net.start_session(alice.pk.clone()).unwrap();
+    alice.net.sync();
+    let copies = stored_messages(&relay, &bob);
+    assert_eq!(copies.len(), 1, "Alice's first message");
+    let bob_syncs = || {
+        let before = decapsulations::count();
+        bob.net.sync();
+        decapsulations::count() - before
+    };
+    assert_eq!(bob_syncs(), 1, "checked once beside Bob's session");
+    assert!(matches!(
+        bob.net.conversation(alice.pk.clone()).unwrap().session,
+        ChatSessionState::Conflict { .. }
+    ));
+
+    let sender = key_of(&alice);
+    for _ in 0..3 {
+        for _ in 0..FAILED_FIRST_BOUND {
+            inject(&addr, &bob, Envelope::Message { sender, wire: copies[0].clone() }.encode());
+        }
+        alice.net.sync(); // retransmits it as well
+        assert_eq!(bob_syncs(), 0, "the conflict is known: nothing is decapsulated");
+    }
+    assert!(relay.stored(&key_of(&bob)).is_empty(), "every copy was read and deleted");
+    assert!(matches!(
+        bob.net.conversation(alice.pk.clone()).unwrap().session,
+        ChatSessionState::Conflict { .. }
+    ));
     relay.stop();
 }
 

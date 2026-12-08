@@ -722,6 +722,11 @@ pub(super) fn set_note(messenger: &NetworkMessenger, peer: &[u8; 32], note: &str
     messenger.update_meta(peer, |m| m.note = note.into())
 }
 
+/// Whether `flag` is set for `peer`.
+pub(super) fn has_flag(messenger: &NetworkMessenger, peer: &[u8; 32], flag: u8) -> Result<bool, CoreError> {
+    Ok(messenger.meta(peer)?.flags & flag != 0)
+}
+
 pub(super) const CONFLICT: u8 = FLAG_CONFLICT;
 pub(super) const HANDSHAKE_REFUSED: u8 = FLAG_HANDSHAKE_REFUSED;
 

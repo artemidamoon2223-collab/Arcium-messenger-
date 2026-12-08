@@ -70,6 +70,8 @@ pub(crate) fn responder_session(
     handshake: &InitiatorHandshakeV2,
 ) -> Result<Session, CoreError> {
     let (our_card, their_card) = responder_cards(identity, their_card)?;
+    #[cfg(test)]
+    decapsulations::note();
     let pq_prekey_sk = pair.pq_secret();
     let prekeys = ResponderPrekeysV2 {
         signed_prekey_sk: &pair.signed_prekey_sk,
@@ -101,7 +103,6 @@ pub(crate) fn responder_session(
 
 /// Creates the responder session for `provisional` from the initiator's
 /// first message `wire`, if it authenticates (see `establish_session_responder`).
-///
 /// X3DH runs again from the provisional handshake against the prekeys held
 /// now, which are checked again first, and against the initiator's pinned
 /// card read now. The session is stored — together with the prekey record
@@ -245,4 +246,23 @@ pub(crate) fn replace_prekey_on_confirm(
     let write = SideWrite::replace(PREKEYS_KEY.into(), bytes, pack_prekeys(&record))
         .map_err(MessagingError::SideWrite)?;
     Ok(vec![write])
+}
+
+/// Test aid: how many times `responder_session` ran (each run is one ML-KEM
+/// decapsulation), on this thread.
+#[cfg(test)]
+pub(crate) mod decapsulations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COUNT.with(Cell::get)
+    }
 }

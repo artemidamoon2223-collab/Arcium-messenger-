@@ -11,6 +11,7 @@ pub mod rng;
 pub mod session_handle;
 pub mod spk_id;
 pub mod x3dh;
+pub mod x3dh_v2;
 
 #[cfg(test)]
 mod known_answers;

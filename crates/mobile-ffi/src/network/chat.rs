@@ -1336,19 +1336,23 @@ impl NetworkMessenger {
     /// transactions: a process death or a failed commit between them leaves
     /// a session with no OPEN, on which a text would be committed first,
     /// and a text can be cancelled before it is transmitted. So, by the
-    /// OPEN's send record (read first: it needs no session state):
+    /// OPEN's send record (read first: it needs no session state, and in
+    /// the usual case it is all that is read):
     /// - acknowledged: the contact holds the session; nothing to do;
     /// - abandoned: the session is being given up (a resolution, a refusal,
     ///   a reset), and that call completes it; nothing to do here;
+    /// - pending, and the session's first message: nothing to do;
     /// - none: the OPEN is committed now (the same client id as
     ///   `start_session`'s, so one running at the same time commits it
-    ///   once), unless the contact already confirmed the session;
-    /// - then, while the session is unconfirmed, if no pending message of
-    ///   it can be its first one, the first was given up (a store written
-    ///   before this check, where a text was committed first and then
-    ///   cancelled), and the session can never be confirmed: it is given up
-    ///   as a refused one is (its texts `NotDelivered`), and the next round
-    ///   starts a new one (a queued text, or `FLAG_RESTART`).
+    ///   once), unless the contact already confirmed the session; done if
+    ///   it is the session's first message;
+    /// - otherwise (the OPEN came after another message: a store written
+    ///   before this check), while the session is unconfirmed, if no
+    ///   pending message of it can be its first one, the first was given
+    ///   up (a text committed first and then cancelled), and the session
+    ///   can never be confirmed: it is given up as a refused one is (its
+    ///   texts `NotDelivered`), and the next round starts a new one (a
+    ///   queued text, or `FLAG_RESTART`).
     pub(super) fn ensure_first_message(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
         let handle = handle_of(peer);
         if !self.core.has_session(handle)? {
@@ -1360,12 +1364,19 @@ impl NetworkMessenger {
         let open = client_id::open(&handshake);
         match self.core.prior_send(peer, &open)? {
             Some(SendResult::AlreadyAcknowledged { .. } | SendResult::Abandoned { .. }) => return Ok(()),
+            Some(SendResult::AlreadyPending { message }) if crate::can_be_first(&message.wire) => return Ok(()),
             Some(_) => {}
             None => {
                 if self.confirmed(handle)? {
                     return Ok(());
                 }
-                self.core.send_committed(handle, &open, &Payload::Open.encode()?)?;
+                if let SendResult::Sent { message } | SendResult::AlreadyPending { message } =
+                    self.core.send_committed(handle, &open, &Payload::Open.encode()?)?
+                {
+                    if crate::can_be_first(&message.wire) {
+                        return Ok(());
+                    }
+                }
             }
         }
         let first_pending = self

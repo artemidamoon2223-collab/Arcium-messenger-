@@ -212,8 +212,11 @@ impl NetworkMessenger {
                 // and nothing more is checked (so decapsulated)
                 // beside our session while it stands: the contact's
                 // retransmissions of its first message, and anyone's
-                // replays of it, cost nothing (N2, `failed_first`).
-                if !first && self.own_unconfirmed(handle)? && !chat::has_flag(self, &sender, chat::CONFLICT)? {
+                // replays of it, cost nothing (N2, `failed_first`). A
+                // chat record that cannot be read or decoded counts as
+                // no conflict recorded, and is reported: it must not
+                // abort the round either.
+                if !first && self.own_unconfirmed(handle)? && !self.conflict_recorded(&sender, report) {
                     match self.core.beside_authenticates(handle, &sender, wire) {
                         Ok(true) => {
                             chat::set_flag(self, &sender, chat::CONFLICT)?;
@@ -280,6 +283,16 @@ impl NetworkMessenger {
                 Ok(Fate::Keep)
             }
         }
+    }
+
+    /// Whether a conflict with `peer` is recorded (`take_message`). A chat
+    /// record that cannot be read or decoded counts as none, and the error
+    /// is listed in `report`.
+    fn conflict_recorded(&self, peer: &[u8; 32], report: &mut SyncReport) -> bool {
+        chat::has_flag(self, peer, chat::CONFLICT).unwrap_or_else(|e| {
+            report.errors.push(format!("reading the chat record: {e}"));
+            false
+        })
     }
 
     /// Whether our session under `handle` is an unconfirmed start of our

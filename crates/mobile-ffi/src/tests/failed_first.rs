@@ -529,6 +529,30 @@ fn messages_of_an_older_session_waiting_with_a_new_start_wear_nothing_out() {
     relay.stop();
 }
 
+/// Beside our own unconfirmed session, the check for a recorded conflict
+/// reads the contact's chat record. One that cannot be decoded counts as no
+/// conflict and is reported: the message pass goes on, and the message
+/// that led to it is read and deleted like any other.
+#[test]
+fn an_unreadable_chat_record_does_not_end_the_message_pass() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    alice.net.publish_prekeys().unwrap();
+    bob.net.start_session(alice.pk.clone()).unwrap();
+    let meta = format!("chat-meta:v1/{}", alice.pk.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    bob.core.store.lock().unwrap().put(&meta, b"not a chat record").unwrap();
+    let sender = key_of(&alice);
+    inject(&addr, &bob, Envelope::Message { sender, wire: forged_first() }.encode());
+    let r = bob.net.sync();
+    assert!(r.errors.iter().any(|e| e.contains("reading the chat record")), "{:?}", r.errors);
+    assert_eq!(r.dropped, 1, "{r:?}");
+    assert!(stored_messages(&relay, &bob).is_empty(), "read and deleted");
+    relay.stop();
+}
+
 fn key_of(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
 }

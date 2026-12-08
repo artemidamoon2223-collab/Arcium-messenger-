@@ -275,6 +275,7 @@ fn a_replayed_handshake_older_than_the_session_never_replaces_it() {
     )
     .unwrap();
     second.save_identity(bob.core.load_identity().unwrap().unwrap()).unwrap();
+    pin(&second, &alice.core);
     let h = handle(&alice);
     let old_handshake = second
         .establish_session_initiator(h, alice.core.export_prekey_bundle().unwrap())
@@ -675,6 +676,7 @@ fn a_handshake_from_before_the_upgrade_is_refused_in_the_first_upgraded_round() 
     )
     .unwrap();
     second.save_identity(alice.core.load_identity().unwrap().unwrap()).unwrap();
+    pin(&second, &bob.core);
     let handshake = second
         .establish_session_initiator(handle(&bob), bob.core.export_prekey_bundle().unwrap())
         .unwrap();

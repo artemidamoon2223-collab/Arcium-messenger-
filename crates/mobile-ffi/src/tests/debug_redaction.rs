@@ -143,6 +143,7 @@ fn what_a_real_receive_returns_hides_the_plaintext() {
     let bundle = bob.export_prekey_bundle().unwrap();
     let alice = fresh_core(62);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handshake = alice
         .establish_session_initiator(session_id, bundle)
         .unwrap();

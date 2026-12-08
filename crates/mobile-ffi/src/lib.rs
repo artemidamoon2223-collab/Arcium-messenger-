@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod contacts;
+use contacts::pinned;
 mod messaging_api;
 pub(crate) mod network;
 mod plaintext;
@@ -228,6 +229,12 @@ impl ArciumCore {
     /// The signature over the bundle is checked before any Diffie-Hellman runs,
     /// so a bundle whose parts do not belong together never contributes key
     /// material.
+    ///
+    /// Before that, the bundle's identity must be a pinned contact
+    /// (`UnknownContact` otherwise), and the bundle's signing key must equal
+    /// that pinned card's (`PeerIdentityMismatch` otherwise): nothing is
+    /// created and no key is derived for a peer the user did not pin
+    /// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5).
     pub fn establish_session_initiator(
         &self,
         session_id: u64,
@@ -236,6 +243,15 @@ impl ArciumCore {
         let identity = self.require_identity()?;
         let bundle = unpack_prekey_bundle(&peer_bundle)?;
         let our_identity_pk = PublicKey::from(&identity.dh_key);
+
+        // Held from the card check to the commit, so `delete_contact`, which
+        // removes the card under the same lock, cannot come in between.
+        let (mut store, mut messenger) = self.lock()?;
+        let card =
+            pinned(&store, &bundle.identity_pk.to_bytes())?.ok_or(CoreError::UnknownContact)?;
+        if card.signing_pk != bundle.signing_pk.to_bytes() {
+            return Err(CoreError::PeerIdentityMismatch);
+        }
 
         // x3dh_initiate verifies the signed-prekey object first; surface that as
         // its own error rather than as a generic handshake failure.
@@ -270,7 +286,6 @@ impl ArciumCore {
         // The session, its handle and the handshake are committed together;
         // the handshake is returned only after that commit, and can be read
         // again with `initiator_handshake` if it is lost before being sent.
-        let (mut store, mut messenger) = self.lock()?;
         messenger
             .create_session(
                 &mut store,
@@ -333,6 +348,10 @@ impl ArciumCore {
     ///
     /// # Refusals
     ///
+    /// A handshake whose initiator identity is not a pinned contact is refused
+    /// with `UnknownContact` before anything else is checked, and nothing is
+    /// written (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5).
+    ///
     /// Once a session exists — authenticated, or started here as initiator —
     /// a handshake never replaces it: `SessionAlreadyExists` for this peer,
     /// `SessionIdCollision` if the handle belongs to another peer. Nothing is
@@ -361,6 +380,9 @@ impl ArciumCore {
         let our_identity_pk = PublicKey::from(&identity.dh_key).to_bytes();
         let handshake = unpack_initiator_handshake(&initiator_handshake)?;
         let (mut store, messenger) = self.lock()?;
+        if pinned(&store, &handshake.identity_pk.to_bytes())?.is_none() {
+            return Err(CoreError::UnknownContact);
+        }
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
         messenger
@@ -426,7 +448,8 @@ impl ArciumCore {
     /// docs/S2-B2-DURABLE-MESSAGING.md section 4c). It is checked against
     /// this device's prekeys first, by the rules of
     /// `establish_session_responder`, and refused with the same errors when
-    /// it cannot be answered. Nothing is consumed and no session changes.
+    /// it cannot be answered, and with `UnknownContact` when its initiator is
+    /// not a pinned contact. Nothing is consumed and no session changes.
     /// The record has no authority: nothing is derived from it until a
     /// message authenticates under it (`beside_authenticates`).
     pub(crate) fn record_handshake_beside(
@@ -438,6 +461,9 @@ impl ArciumCore {
         let our_identity_pk = PublicKey::from(&identity.dh_key).to_bytes();
         let handshake = unpack_initiator_handshake(initiator_handshake)?;
         let (mut store, messenger) = self.lock()?;
+        if pinned(&store, &handshake.identity_pk.to_bytes())?.is_none() {
+            return Err(CoreError::UnknownContact);
+        }
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
         messenger

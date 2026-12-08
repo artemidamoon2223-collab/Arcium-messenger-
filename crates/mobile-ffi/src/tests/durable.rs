@@ -39,6 +39,7 @@ fn established_pair() -> (String, String) {
     bob.establish_prekeys().unwrap();
     let alice = open_at(&pa, 2);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let hs = alice
         .establish_session_initiator(1, bob.export_prekey_bundle().unwrap())
         .unwrap();
@@ -84,6 +85,7 @@ fn the_initiator_handshake_can_be_read_again_after_reopening() {
     let pa = db_path();
     let alice = open_at(&pa, 4);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let hs = alice
         .establish_session_initiator(9, bob.export_prekey_bundle().unwrap())
         .unwrap();
@@ -399,6 +401,7 @@ fn killed_after_recording_a_handshake_it_stays_provisional_until_the_first_messa
     let published = current_opk_id(&bob).unwrap();
     let alice = fresh_core(6);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let hs = alice
         .establish_session_initiator(5, bob.export_prekey_bundle().unwrap())
         .unwrap();
@@ -439,6 +442,7 @@ fn killed_after_the_first_message_the_session_is_complete() {
     let published = current_opk_id(&bob).unwrap();
     let alice = fresh_core(7);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let hs = alice
         .establish_session_initiator(5, bob.export_prekey_bundle().unwrap())
         .unwrap();
@@ -506,6 +510,7 @@ fn a_refused_handshake_can_be_replaced_after_removing_the_session() {
     bob.establish_prekeys().unwrap();
     let alice = open_at(&pa, 2);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let hs = alice
         .establish_session_initiator(1, bob.export_prekey_bundle().unwrap())
         .unwrap();

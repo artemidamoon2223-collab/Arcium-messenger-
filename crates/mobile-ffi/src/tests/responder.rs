@@ -213,6 +213,8 @@ fn the_first_authenticated_message_creates_the_session_exactly_once() {
 fn a_first_message_that_does_not_authenticate_creates_nothing() {
     let (alice, bob) = pair();
     let carol = Device::new(NO_RELAY, 3);
+    carol.knows(&bob);
+    bob.knows(&carol);
     let h = handle(&alice);
     bob.core
         .establish_session_responder(h, handshake(&alice, &bob))
@@ -341,6 +343,10 @@ fn an_authenticated_session_is_never_replaced_by_a_later_handshake() {
     ));
 
     let carol = Device::new(NO_RELAY, 3);
+    // Pinned both ways, so Carol's handshake passes the pinned-card check
+    // and reaches the handle.
+    carol.knows(&bob);
+    bob.knows(&carol);
     assert!(matches!(
         bob.core
             .establish_session_responder(h, handshake(&carol, &bob)),
@@ -443,6 +449,8 @@ fn prekeys_that_changed_since_recording_refuse_the_first_message() {
 
     let (alice, bob) = pair();
     let carol = Device::new(NO_RELAY, 3);
+    carol.knows(&bob);
+    bob.knows(&carol);
     let bundle = bob.core.export_prekey_bundle().unwrap();
     let opk = current_opk_id(&bob.core).unwrap();
     for (peer, hs) in [

@@ -58,7 +58,7 @@ Version 2 does not provide, and section 9 repeats this:
 | Downgrade is named as open for the next version. | `docs/NET-MESSAGING.md` section 3, "Downgrade" | SOURCE_VERIFIED |
 | A handshake without a one-time prekey is always refused (reason 2). | `crates/mobile-ffi/src/responder.rs:36-40` | SOURCE_VERIFIED |
 | A stored session's AD is fixed at 64 bytes and must equal the two identity keys. | `crates/core-protocol/src/checkpoint.rs:47`, `:271-274` | SOURCE_VERIFIED |
-| The exported `establish_session_initiator` and `establish_session_responder` take no contact card; only the network path looks the pinned card up. | `crates/mobile-ffi/src/lib.rs:231-235`, `:355-359`; `network/inbox.rs:9-20` | SOURCE_VERIFIED (the signatures and the lookup; the bodies of the two entry points were not read in full) |
+| The exported `establish_session_initiator` and `establish_session_responder` take no contact card; only the network path looks the pinned card up (both look it up themselves since, under version 1, as the first part of step 3 of section 10). | `crates/mobile-ffi/src/lib.rs:231-235`, `:355-359`; `network/inbox.rs:9-20` | SOURCE_VERIFIED (the signatures and the lookup; the bodies of the two entry points were not read in full) |
 
 ## 3. Version 2 in one paragraph
 
@@ -547,8 +547,9 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    such a card would attribute one person's session to another; INFERRED by
    the research chat from the version-1 formats, not reproduced; version 2
    closes it, and the tracker records it). The pinned-card lookup in the store
-   only narrows an API and can be done under version 1 in a PR of its own
-   before this one, to keep the switch smaller.
+   only narrows an API and is done under version 1 in a PR of its own
+   before this one, to keep the switch smaller (owner's decision of
+   2026-12-08).
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

@@ -88,6 +88,14 @@ class TwoPeerMessagingInstrumentationTest {
     private class Peer(val core: ArciumCoreWrapper) {
         val repo = MessageRepository(core)
 
+        /**
+         * Pins [other]'s contact card, as after an out-of-band exchange: Rust
+         * refuses a session with a peer that is not pinned (UnknownContact).
+         */
+        fun knows(other: Peer) {
+            core.addContact(other.core.contactCard())
+        }
+
         /** Durable send; the committed wire bytes. */
         fun encryptFor(peer: ByteArray, plaintext: ByteArray): ByteArray =
             when (val r = repo.sendToPeer(peer, UUID.randomUUID().toString().toByteArray(), plaintext)) {
@@ -142,6 +150,8 @@ class TwoPeerMessagingInstrumentationTest {
     private fun establishAliceAndBob(): LiveSession {
         val bob = peer("bob", 0x11, withPrekeys = true)
         val alice = peer("alice", 0x22)
+        alice.knows(bob)
+        bob.knows(alice)
 
         val bobBundle = bob.repo.ownPrekeyBundle()
         val bobIdentity = x25519IdentityFromBundle(bobBundle)
@@ -202,6 +212,12 @@ class TwoPeerMessagingInstrumentationTest {
         val bob = peer("bob", 0x31, withPrekeys = true)
         val carol = peer("carol", 0x32, withPrekeys = true)
         val alice = peer("alice", 0x33)
+        // Alice knows both, so the binding below, not a missing contact, is
+        // what refuses the mismatch.
+        alice.knows(bob)
+        bob.knows(alice)
+        alice.knows(carol)
+        carol.knows(alice)
 
         val bobBundle = bob.repo.ownPrekeyBundle()
         val carolIdentity = x25519IdentityFromBundle(carol.repo.ownPrekeyBundle())
@@ -274,6 +290,10 @@ class TwoPeerMessagingInstrumentationTest {
     fun sameHandleForADifferentPeerIsRejectedAndBobSessionSurvives() {
         val s = establishAliceAndBob()
         val carol = peer("carol", 0x52, withPrekeys = true)
+        // Alice knows Carol, so Carol's bundle passes the pinned-contact
+        // check and reaches the handle.
+        s.alice.knows(carol)
+        carol.knows(s.alice)
 
         val bobHandle = s.alice.core.localSessionHandle(s.bobIdentity)
         assertThrows(
@@ -297,6 +317,12 @@ class TwoPeerMessagingInstrumentationTest {
         val bob = peer("bob", 0x61, withPrekeys = true)
         val carol = peer("carol", 0x62, withPrekeys = true)
         val alice = peer("alice", 0x63)
+        // Bob knows both, so the binding below, not a missing contact, is
+        // what refuses the mismatch.
+        alice.knows(bob)
+        bob.knows(alice)
+        bob.knows(carol)
+        carol.knows(bob)
 
         val bobBundle = bob.repo.ownPrekeyBundle()
         val handshake = alice.repo.startSessionAsInitiator(

@@ -36,7 +36,7 @@
 //!   seed here holds one, so only the "none is recorded" check runs.
 //! - Records outside the messaging layer's own namespaces ([`NAMESPACES`]):
 //!   the store cannot list all its keys, so a write elsewhere would not be
-//!   seen. The eight operations here write none.
+//!   seen. The nine operations here write none.
 
 use super::*;
 use core_storage::fault::{self, Op, Outcome};
@@ -696,6 +696,87 @@ fn creating_a_session_survives_every_store_fault() {
             assert_eq!(
                 p.am.initial_outbound(&p.a, ALICE_HANDLE).unwrap(),
                 Some(b"handshake".to_vec())
+            );
+            converse(p);
+        },
+    });
+}
+
+/// Creating the initiator's session together with its first message
+/// (`create_session_with_first`): every store fault leaves the session and
+/// its first message both stored or both absent, never one without the
+/// other.
+#[test]
+fn creating_a_session_with_its_first_message_survives_every_store_fault() {
+    let alice_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+    let bob_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).to_bytes();
+    let ad = [alice_pk, bob_pk].concat();
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
+    let spk_public = PublicKey::from(&spk);
+    let root = [9u8; 32];
+    let bob = Session {
+        ratchet: DoubleRatchet::init_bob(&root, spk),
+        ad: ad.clone(),
+        peer_identity_pk: alice_pk,
+    };
+    let mut b = EncryptedStore::open_in_memory(KEY).unwrap();
+    Messenger::new()
+        .create_session(
+            &mut b,
+            bob_pk,
+            new_session(BOB_HANDLE, bob, SessionRole::Responder),
+        )
+        .unwrap();
+    let seed = Seed {
+        a: Dump::new(),
+        b: dump(&b),
+        alice_pk,
+        bob_pk,
+    };
+    let create = |p: &mut Peers| {
+        let session = Session {
+            ratchet: DoubleRatchet::init_alice(&root, spk_public),
+            ad: ad.clone(),
+            peer_identity_pk: bob_pk,
+        };
+        p.am.create_session_with_first(
+            &mut p.a,
+            alice_pk,
+            NewSession {
+                handle: ALICE_HANDLE,
+                session,
+                role: SessionRole::Initiator,
+                initial_outbound: Some(b"handshake".to_vec()),
+                extra: Vec::new(),
+            },
+            b"open",
+            b"OPEN",
+        )
+    };
+    sweep(Case {
+        name: "create_session_with_first",
+        seed: &seed,
+        side: Side::Alice,
+        run: &create,
+        transition: true,
+        finish: &|p, took_effect| {
+            match (took_effect, create(p)) {
+                (false, Ok(_)) => {}
+                (
+                    true,
+                    Err(MessagingError::AlreadyExists {
+                        handle: ALICE_HANDLE,
+                    }),
+                ) => {}
+                (_, other) => panic!("took_effect {took_effect}: {other:?}"),
+            }
+            let pending = p.am.pending_outgoing(&p.a, ALICE_HANDLE).unwrap();
+            assert_eq!(pending.len(), 1, "the first message, once");
+            let header = Header::from_bytes(&pending[0].wire).unwrap();
+            assert_eq!((header.pn, header.n, pending[0].generation), (0, 0, 1));
+            assert_eq!(
+                *accepted(p.bob_receives(&pending[0].wire).unwrap()).plaintext,
+                b"OPEN"
             );
             converse(p);
         },

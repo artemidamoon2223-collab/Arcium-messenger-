@@ -484,6 +484,12 @@ fn a_late_copy_of_the_handshake_the_session_came_from_is_never_refused() {
         }
         round(&[&bob]);
         assert_eq!(session(&bob, &alice), ChatSessionState::Established, "{substitute:?}");
+        if substitute.is_some() {
+            // Her text came before the retransmitted OPEN in Bob's mailbox:
+            // kept, since it cannot be a first message, and read at the
+            // round after the OPEN made the session.
+            round(&[&bob]);
+        }
         assert!(
             chat(&bob, &alice).contains(&(false, S::Received, "hello bob".into())),
             "Alice's first message authenticated: {substitute:?}"

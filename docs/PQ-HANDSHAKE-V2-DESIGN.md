@@ -1,11 +1,13 @@
 # Post-quantum handshake, version 2: design
 
-**Status: a design; the application does not use it yet.** Section 10 says
-which steps have landed. `docs/NET-MESSAGING.md` describes what the code
-does today (version 1) and stays the reference for it until the switch
-(step 3 of section 10) lands and updates it. This document was written
-against `main` `5b5218b`; every `path:line` below was read at that commit
-unless it says otherwise, and `main` has moved since.
+**Status: the application speaks version 2 since the switch (step 3 of
+section 10, PR #309); version 1 is gone from it.** Section 10 says which
+steps have landed. `docs/NET-MESSAGING.md` still describes version 1 where
+the first contact is concerned: it is brought up to date in step 5, and
+until then, where it differs from the code, the code is the reference.
+This document was written against `main` `5b5218b`; every `path:line`
+below was read at that commit unless it says otherwise, and `main` has
+moved since.
 
 Reviews so far, none of them a proof: two fresh-context readings and an
 Arcium 2 review of the first text (PR #304); a paper analysis and symbolic
@@ -549,10 +551,10 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    closes it, and the tracker records it). The pinned-card lookup in the store
    only narrows an API and is done under version 1 in a PR of its own
    before this one, to keep the switch smaller (owner's decision of
-   2026-12-08). **In review** as the switch PR, with the owner's decisions
-   on the texts not delivered at the switch (given up, Р57 а) and on who
-   starts the first session after it (the greater identity key, Р58 а);
-   the PR states its choices for N2.
+   2026-12-08). **Done** by the switch, PR #309, with the owner's
+   decisions on the texts not delivered at the switch (given up, Р57 а)
+   and on who starts the first session after it (the greater identity
+   key, Р58 а); the PR states its choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

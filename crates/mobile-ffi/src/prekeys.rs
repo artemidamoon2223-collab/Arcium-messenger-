@@ -96,9 +96,10 @@ pub(crate) const PREKEY_RENEWED_KEY: &str = "prekeys/renewed-b0";
 ///          0 = not yet
 /// 146   8  born_opk_id (u64 big-endian): the one-time prekey held when the
 ///          current pair was made; zero when born_present = 0
-/// 154  32  prev_signed_prekey_sk   ┐ the previous pair;
-/// 186  64  pq_seed                 │ (the current pair's ML-KEM seed d ‖ z)
-/// 250  64  prev_pq_seed            ┘ prev_* zero when prev_present = 0
+/// 154  32  prev_signed_prekey_sk   the previous pair's signed prekey
+/// 186  64  pq_seed                 the current pair's ML-KEM seed d ‖ z
+/// 250  64  prev_pq_seed            the previous pair's ML-KEM seed d ‖ z
+///          (prev_* are zero when prev_present = 0)
 /// ```
 ///
 /// A previous pair is held only together with the one-time prekey the

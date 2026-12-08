@@ -39,7 +39,11 @@
 //!   drive the count, so all it can cause is a denial of service for the
 //!   contacts it names, never an unbounded churn of prekeys. While the
 //!   limit holds the rotation back, a worn pair stays refused for the
-//!   contacts that wore it; the scheduled rotations go on as before.
+//!   contacts that wore it; the scheduled rotations go on as before. When
+//!   only the previous pair is worn, the current one is replaced too (a
+//!   rotation makes a new current pair, and none is kept as previous):
+//!   handshakes made from the bundle that named it are then refused as
+//!   stale and made again from the new one.
 //! - **Where it is stored, and when it is reset.** One record per contact
 //!   ([`failed_first_key`]): a count for each pair held when it was last
 //!   written (the current and the previous one, so at most two). Each

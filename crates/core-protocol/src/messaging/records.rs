@@ -75,8 +75,10 @@ pub(super) const SENDID_MAGIC: &[u8; 7] = b"ARCSNDI";
 /// A send-id record whose message the caller abandoned.
 pub(super) const ABANDONED_MAGIC: &[u8; 7] = b"ARCSNDX";
 
-/// Longest handshake a provisional record holds, in bytes.
-pub const MAX_PROVISIONAL_HANDSHAKE_LEN: usize = 1024;
+/// Longest handshake a provisional record holds, in bytes: room for an
+/// `INITIATOR_HANDSHAKE_V2` (1652 bytes; docs/PQ-HANDSHAKE-V2-DESIGN.md,
+/// sections 4 and 7). The record's length field is 16 bits.
+pub const MAX_PROVISIONAL_HANDSHAKE_LEN: usize = 2048;
 /// Longest caller-supplied logical message id, in bytes.
 pub const MAX_CLIENT_MESSAGE_ID_LEN: usize = 64;
 pub(super) const RECORD_VERSION: u8 = 1;
@@ -278,6 +280,8 @@ mod tests {
         assert!(encode_provisional(&p(0)).is_err(), "empty handshake");
         assert!(encode_provisional(&p(MAX_PROVISIONAL_HANDSHAKE_LEN + 1)).is_err(), "too long");
 
+        // An `INITIATOR_HANDSHAKE_V2` fits.
+        assert_eq!(decode_provisional(&encode_provisional(&p(1652)).unwrap()).unwrap(), p(1652));
         let good = encode_provisional(&p(84)).unwrap().to_vec();
         assert!(decode_provisional(&with(&good, 0, b'X')).is_err(), "magic");
         assert!(decode_provisional(&with(&good, 7, 2)).is_err(), "version");

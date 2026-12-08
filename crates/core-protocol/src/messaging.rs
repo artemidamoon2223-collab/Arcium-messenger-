@@ -56,6 +56,8 @@ mod helpers;
 mod legacy;
 mod records;
 mod removal;
+mod switch;
+pub use switch::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
 use helpers::*;
 use records::*;
 pub use records::{MAX_CLIENT_MESSAGE_ID_LEN, MAX_PROVISIONAL_HANDSHAKE_LEN};

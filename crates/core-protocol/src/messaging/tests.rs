@@ -766,4 +766,5 @@ mod lifecycle;
 mod random_sequences;
 mod rollback;
 mod store_faults;
+mod switch;
 mod two_processes;

@@ -46,7 +46,7 @@ use crate::contacts::{pinned, Card};
 use core_protocol::messaging::{message_id, MessageId, Recall, Received};
 
 use crate::{
-    handshake_hash, unpack_prekey_bundle, ArciumCore, CoreError, PlaintextBytes,
+    handshake_hash, unpack_prekey_bundle, ArciumCore, CoreError, FirstMessage, PlaintextBytes,
     RefusalReason, SendResult,
 };
 use wire::{client_id, Envelope, Payload};
@@ -517,8 +517,12 @@ impl NetworkMessenger {
     /// refuses it with `UnsupportedProtocolVersion` unless it is of version
     /// 2 (a contact that has not updated yet publishes version 1) and with
     /// `PeerIdentityMismatch` unless both identity keys equal the pinned
-    /// card, runs X3DH version 2, and commits the session with an OPEN
-    /// message. The handshake and the OPEN message are sent by `sync`.
+    /// card, runs X3DH version 2, and commits the session and its OPEN
+    /// message in one transaction, so the OPEN is always the session's
+    /// first message (`pn` = 0, `n` = 0), the only one the contact makes the
+    /// session from: no crash, failure or other thread can commit anything
+    /// on the session before it. The handshake and the OPEN message are sent
+    /// by `sync`.
     pub fn start_session(&self, peer: Vec<u8>) -> Result<(), CoreError> {
         self.core.require_switched()?;
         let peer = peer_key(&peer)?;
@@ -539,18 +543,19 @@ impl NetworkMessenger {
         {
             return Err(CoreError::PeerIdentityMismatch);
         }
-        let handshake = self.core.establish_session_initiator(handle, bundle)?;
-        // Two transactions: if this process dies here, or the commit below
-        // fails, the next `refresh` (every round, every `chat_send`) or
-        // `send_text` commits the OPEN before anything else
-        // (`chat::ensure_first_message`), so it is still the session's
-        // first message.
-        crash_point("start_after_session");
         // The OPEN message's id names the handshake: a session that replaces
         // an abandoned one (after a refusal) needs an OPEN of its own, and
         // the abandoned one's send record would answer for a shared id.
-        self.core
-            .send_committed(handle, &client_id::open(&handshake), &Payload::Open.encode()?)?;
+        let open = Payload::Open.encode()?;
+        crash_point("start_before_commit");
+        self.core.establish_session_initiator_with_first(
+            handle,
+            &bundle,
+            FirstMessage {
+                client_id: &|handshake| client_id::open(handshake),
+                plaintext: &open,
+            },
+        )?;
         Ok(())
     }
 
@@ -563,12 +568,7 @@ impl NetworkMessenger {
     /// taken by `send_text` even if this call then fails (for example with
     /// no session yet); repeating it is how to send. A text longer than
     /// `wire::MAX_CONTENT` bytes does not fit the largest envelope size and
-    /// is refused (`InvalidArgument`) before the id is taken. On this
-    /// device's own unconfirmed session whose OPEN was never committed (a
-    /// crash inside `start_session`, or a session made with
-    /// `establish_session_initiator` directly), the OPEN is committed first:
-    /// it must be the session's first message, the only one the contact
-    /// makes the session from.
+    /// is refused (`InvalidArgument`) before the id is taken.
     pub fn send_text(
         &self,
         peer: Vec<u8>,
@@ -588,7 +588,6 @@ impl NetworkMessenger {
             });
         }
         self.claim_for_send_text(&peer, &client_message_id)?;
-        self.ensure_first_message(&peer)?;
         self.send_committed_text(&peer, &client_message_id, text)
     }
 

@@ -1621,6 +1621,7 @@ mod delete_contact;
 mod durable;
 mod net_harness;
 mod network;
+mod start_session;
 mod network_crash;
 mod delivery_consistency;
 mod first_contact;

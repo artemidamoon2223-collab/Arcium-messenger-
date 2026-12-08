@@ -593,25 +593,24 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
 }
 
 /// Р58 а when the device with the greater key dies inside its first start,
-/// between committing the session and committing its OPEN, with no text
-/// queued: after the restart the next round commits the OPEN (still the
-/// session's first message) and sends it, and the session forms. (Before,
-/// a session with nothing to send stayed, and both devices waited.)
+/// before its one commit (`start_before_commit`), with no text queued:
+/// nothing of the session is stored, the flag that makes it start stays,
+/// and after the restart the next round starts it again; the session
+/// forms on both devices.
 #[cfg(unix)]
 #[test]
-fn a_first_start_cut_before_its_open_still_makes_the_session() {
+fn a_first_start_cut_before_its_commit_is_started_again() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (greater, smaller) = queued(&addr);
     let g_app = greater.net.chat_entries(smaller.pk.clone()).unwrap()[0].app_id.clone();
     greater.net.cancel_text(smaller.pk.clone(), g_app).unwrap();
     round(&[&smaller]); // its version-2 bundle on the relay
-    super::network_crash::run_child(&greater, &addr, "chat_sync", Some("start_after_session"), &smaller.pk);
+    super::network_crash::run_child(&greater, &addr, "chat_sync", Some("start_before_commit"), &smaller.pk);
 
     let greater = greater.restart(&addr);
     let handle = local_session_handle(smaller.pk.clone()).unwrap();
-    assert!(greater.core.has_session(handle).unwrap());
-    assert!(greater.core.pending_outgoing(handle).unwrap().is_empty(), "died before its OPEN");
+    assert!(!greater.core.has_session(handle).unwrap(), "nothing stored");
     for _ in 0..4 {
         for d in [&smaller, &greater] {
             let r = d.net.sync_conversations();

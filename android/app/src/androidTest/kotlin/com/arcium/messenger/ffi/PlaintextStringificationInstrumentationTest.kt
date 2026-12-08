@@ -79,12 +79,7 @@ class PlaintextStringificationInstrumentationTest {
         val handshake = alice.core.establishSessionInitiator(toBob, bob.core.exportPrekeyBundle())
         bob.core.establishSessionResponder(toAlice, handshake)
         alice.net.sendText(bob.pk, "t-1".toByteArray(), text.toByteArray())
-        // send_text commits the session's OPEN before the text: the OPEN is
-        // the session's first message, the only one Bob makes it from.
-        val pending = alice.core.pendingOutgoing(toBob)
-        assertEquals(2, pending.size)
-        assertTrue(bob.core.receiveMessage(toAlice, pending[0].wire) is ReceiveResult.Accepted)
-        val wire = pending[1].wire
+        val wire = alice.core.pendingOutgoing(toBob).single().wire
 
         val accepted = bob.core.receiveMessage(toAlice, wire)
         assertTrue(accepted is ReceiveResult.Accepted)

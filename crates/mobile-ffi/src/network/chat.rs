@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use core_storage::{StorageError, StoreTransaction};
 use zeroize::Zeroizing;
 
-use super::wire::{client_id, Payload};
+use super::wire::client_id;
 use super::{crash_point, handle_of, peer_key, NetworkMessenger, SyncReport, TextState};
 use crate::messaging_api::SendResult;
 use core_protocol::durable::SideWrite;
@@ -76,10 +76,11 @@ const FLAG_PEER_RESET: u8 = 32;
 /// ([`switch_meta_writes`]). Cleared only once a session the contact holds
 /// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
 /// then, a start that fails and a started session the contact refuses
-/// (`restart_after_refusal`) are followed by a new start at the next round,
-/// and a session left without its OPEN by a crash inside `start_session`
-/// gets it at the next round ([`NetworkMessenger::ensure_first_message`]),
-/// so a crash or one failed fetch cannot end the attempts.
+/// (`restart_after_refusal`) are followed by a new start at the next round;
+/// and a start commits its session with the OPEN in one transaction
+/// (`NetworkMessenger::start_session`), so it leaves either nothing, which
+/// the next round starts again, or a session with its first message. So a
+/// crash or one failed fetch cannot end the attempts.
 const FLAG_RESTART: u8 = 64;
 /// Every flag above: each describes a session, or a bundle or handshake of
 /// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
@@ -1325,71 +1326,6 @@ impl NetworkMessenger {
         self.retire_session_texts(peer, stage, Retire::Unconfirmed, None)
     }
 
-    /// Keeps true, for our own unconfirmed session with `peer` (one this
-    /// device started and the contact has not confirmed), that its first
-    /// message (`pn` = 0, `n` = 0), the only one the contact makes the
-    /// session from (`responder::can_be_first`), is still in the outbox.
-    /// Called before anything is committed on that session other than by
-    /// `start_session` (`refresh`, `send_text`), and every round (`refresh`).
-    ///
-    /// `start_session` commits the session and then its OPEN, in two
-    /// transactions: a process death or a failed commit between them leaves
-    /// a session with no OPEN, on which a text would be committed first,
-    /// and a text can be cancelled before it is transmitted. So, by the
-    /// OPEN's send record (read first: it needs no session state, and in
-    /// the usual case it is all that is read):
-    /// - acknowledged: the contact holds the session; nothing to do;
-    /// - abandoned: the session is being given up (a resolution, a refusal,
-    ///   a reset), and that call completes it; nothing to do here;
-    /// - pending, and the session's first message: nothing to do;
-    /// - none: the OPEN is committed now (the same client id as
-    ///   `start_session`'s, so one running at the same time commits it
-    ///   once), unless the contact already confirmed the session; done if
-    ///   it is the session's first message;
-    /// - otherwise (the OPEN came after another message: a store written
-    ///   before this check), while the session is unconfirmed, if no
-    ///   pending message of it can be its first one, the first was given
-    ///   up (a text committed first and then cancelled), and the session
-    ///   can never be confirmed: it is given up as a refused one is (its
-    ///   texts `NotDelivered`), and the next round starts a new one (a
-    ///   queued text, or `FLAG_RESTART`).
-    pub(super) fn ensure_first_message(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
-        let handle = handle_of(peer);
-        if !self.core.has_session(handle)? {
-            return Ok(());
-        }
-        let Some(handshake) = self.core.initiator_handshake(handle)? else {
-            return Ok(());
-        };
-        let open = client_id::open(&handshake);
-        match self.core.prior_send(peer, &open)? {
-            Some(SendResult::AlreadyAcknowledged { .. } | SendResult::Abandoned { .. }) => return Ok(()),
-            Some(SendResult::AlreadyPending { message }) if crate::can_be_first(&message.wire) => return Ok(()),
-            Some(_) => {}
-            None => {
-                if self.confirmed(handle)? {
-                    return Ok(());
-                }
-                if let SendResult::Sent { message } | SendResult::AlreadyPending { message } =
-                    self.core.send_committed(handle, &open, &Payload::Open.encode()?)?
-                {
-                    if crate::can_be_first(&message.wire) {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        let first_pending = self
-            .core
-            .pending_outgoing(handle)?
-            .iter()
-            .any(|m| crate::can_be_first(&m.wire));
-        if !first_pending && !self.confirmed(handle)? {
-            self.retire_unconfirmed_session(peer, "first")?;
-        }
-        Ok(())
-    }
-
     /// The contact restarted the session (option B): its first message under
     /// the handshake recorded beside our established session authenticated
     /// there (`NetworkMessenger::take_message`). Gives our session up as
@@ -1792,10 +1728,6 @@ impl NetworkMessenger {
         // every `chat_send` and `chat_entries`, so recovery cannot wait for
         // the next received message.
         self.core.recover_if_unresolved(handle)?;
-        // Before any text is committed on our own unconfirmed session: its
-        // first message must be its OPEN, still pending (it may give the
-        // session up).
-        self.ensure_first_message(peer)?;
         let has_session = self.core.has_session(handle)?;
         if has_session {
             // Received texts: into the history, then marked read.

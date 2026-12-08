@@ -273,69 +273,7 @@ impl ArciumCore {
         session_id: u64,
         peer_bundle: Vec<u8>,
     ) -> Result<Vec<u8>, CoreError> {
-        self.require_switched()?;
-        let identity = self.require_identity()?;
-        let bundle = unpack_prekey_bundle(&peer_bundle)?;
-        let our_identity_pk = PublicKey::from(&identity.dh_key);
-
-        // Held from the card check to the commit, so `delete_contact` on this
-        // instance, which removes the card under the same lock, cannot come
-        // in between. (Another `ArciumCore` open on the same file is not
-        // excluded by this lock.)
-        let (mut store, mut messenger) = self.lock()?;
-        let card =
-            pinned(&store, &bundle.identity_pk.to_bytes())?.ok_or(CoreError::UnknownContact)?;
-        if card.signing_pk != bundle.signing_pk.to_bytes() {
-            return Err(CoreError::PeerIdentityMismatch);
-        }
-
-        let alice_session = x3dh_initiate_v2(
-            &identity.dh_key,
-            &own_card(&identity),
-            &card.pinned_identity()?,
-            &bundle,
-        )?;
-
-        let ratchet = DoubleRatchet::init_alice(
-            &alice_session.root_key,
-            alice_session.their_signed_prekey_pk,
-        );
-        // The root key's useful life ended with the ratchet; it is wiped here,
-        // not at the end of the function, which commits to the store below.
-        drop(alice_session.root_key);
-        // The peer recorded as owner is the identity taken from the bundle —
-        // the same key X3DH just ran against — so ownership cannot disagree
-        // with the cryptography.
-        let session = Session {
-            ratchet,
-            ad: alice_session.ad.clone(),
-            peer_identity_pk: bundle.identity_pk.to_bytes(),
-        };
-        let handshake = pack_initiator_handshake(
-            &our_identity_pk,
-            &alice_session.ephemeral_pk,
-            &prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
-            bundle.one_time_prekey_id,
-            &alice_session.kem_ciphertext,
-        );
-
-        // The session, its handle and the handshake are committed together;
-        // the handshake is returned only after that commit, and can be read
-        // again with `initiator_handshake` if it is lost before being sent.
-        messenger
-            .create_session(
-                &mut store,
-                our_identity_pk.to_bytes(),
-                NewSession {
-                    handle: session_id,
-                    session,
-                    role: SessionRole::Initiator,
-                    initial_outbound: Some(handshake.clone()),
-                    extra: Vec::new(),
-                },
-            )
-            .map_err(|e| CoreError::messaging(session_id, e))?;
-        Ok(handshake)
+        self.initiate(session_id, &peer_bundle, None)
     }
 
     /// Records the 1652-byte `INITIATOR_HANDSHAKE_V2` an initiator ("Alice")
@@ -449,6 +387,105 @@ impl ArciumCore {
 // unlike methods inside the `#[uniffi::export] impl ArciumCore` block above,
 // where export applies to every method regardless of Rust-level visibility.
 impl ArciumCore {
+    /// [`establish_session_initiator`](Self::establish_session_initiator),
+    /// and, with `first`, the session's first message committed in the same
+    /// transaction as the session (`Messenger::create_session_with_first`):
+    /// no state exists in which the session is stored and that message is
+    /// not, so it is the session's first (`pn` = 0, `n` = 0) whatever fails
+    /// or which thread commits on the session next.
+    fn initiate(
+        &self,
+        session_id: u64,
+        peer_bundle: &[u8],
+        first: Option<FirstMessage<'_>>,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.require_switched()?;
+        let identity = self.require_identity()?;
+        let bundle = unpack_prekey_bundle(peer_bundle)?;
+        let our_identity_pk = PublicKey::from(&identity.dh_key);
+
+        // Held from the card check to the commit, so `delete_contact` on this
+        // instance, which removes the card under the same lock, cannot come
+        // in between. (Another `ArciumCore` open on the same file is not
+        // excluded by this lock.)
+        let (mut store, mut messenger) = self.lock()?;
+        let card =
+            pinned(&store, &bundle.identity_pk.to_bytes())?.ok_or(CoreError::UnknownContact)?;
+        if card.signing_pk != bundle.signing_pk.to_bytes() {
+            return Err(CoreError::PeerIdentityMismatch);
+        }
+
+        let alice_session = x3dh_initiate_v2(
+            &identity.dh_key,
+            &own_card(&identity),
+            &card.pinned_identity()?,
+            &bundle,
+        )?;
+
+        let ratchet = DoubleRatchet::init_alice(
+            &alice_session.root_key,
+            alice_session.their_signed_prekey_pk,
+        );
+        // The root key's useful life ended with the ratchet; it is wiped here,
+        // not at the end of the function, which commits to the store below.
+        drop(alice_session.root_key);
+        // The peer recorded as owner is the identity taken from the bundle —
+        // the same key X3DH just ran against — so ownership cannot disagree
+        // with the cryptography.
+        let session = Session {
+            ratchet,
+            ad: alice_session.ad.clone(),
+            peer_identity_pk: bundle.identity_pk.to_bytes(),
+        };
+        let handshake = pack_initiator_handshake(
+            &our_identity_pk,
+            &alice_session.ephemeral_pk,
+            &prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
+            bundle.one_time_prekey_id,
+            &alice_session.kem_ciphertext,
+        );
+
+        // The session, its handle and the handshake are committed together
+        // (with `first`, its first message too); the handshake is returned
+        // only after that commit, and can be read again with
+        // `initiator_handshake` if it is lost before being sent.
+        #[allow(unused_mut)]
+        let mut extra = Vec::new();
+        #[cfg(test)]
+        if first.is_some() && initiator_hooks::fail_commit() {
+            // A precondition that cannot hold: the identity record exists.
+            extra.push(SideWrite::require_absent(IDENTITY_KEY.into()).expect("not a session key"));
+        }
+        let new = NewSession {
+            handle: session_id,
+            session,
+            role: SessionRole::Initiator,
+            initial_outbound: Some(handshake.clone()),
+            extra,
+        };
+        let our = our_identity_pk.to_bytes();
+        match first {
+            None => messenger.create_session(&mut store, our, new).map(|_| ()),
+            Some(first) => messenger
+                .create_session_with_first(&mut store, our, new, &(first.client_id)(&handshake), first.plaintext)
+                .map(|_| ()),
+        }
+        .map_err(|e| CoreError::messaging(session_id, e))?;
+        Ok(handshake)
+    }
+
+    /// [`initiate`](Self::initiate) with the first message `first`: what
+    /// `NetworkMessenger::start_session` uses, so that a session it starts
+    /// always has its OPEN.
+    pub(crate) fn establish_session_initiator_with_first(
+        &self,
+        session_id: u64,
+        peer_bundle: &[u8],
+        first: FirstMessage<'_>,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.initiate(session_id, peer_bundle, Some(first))
+    }
+
     /// Locks the store, then the messenger (the only lock order used).
     /// Every messaging operation goes through here, so it is closed until
     /// the store has been switched to version 2 (`require_switched`).
@@ -893,6 +930,35 @@ pub(crate) mod prekey_hooks {
 
     pub(super) fn fail_note() -> bool {
         FAIL_NOTE.with(|f| f.replace(false))
+    }
+}
+
+/// The first message of a session this device starts, committed with the
+/// session (`ArciumCore::establish_session_initiator_with_first`): its
+/// client id, made from the handshake (which names the session), and its
+/// plaintext.
+pub(crate) struct FirstMessage<'a> {
+    pub(crate) client_id: &'a dyn Fn(&[u8]) -> Vec<u8>,
+    pub(crate) plaintext: &'a [u8],
+}
+
+/// Test aid: the next commit of a session with its first message on this
+/// thread fails (a precondition of its one transaction does not hold, so it
+/// writes nothing).
+#[cfg(test)]
+pub(crate) mod initiator_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn fail_next_commit() {
+        FAIL.with(|f| f.set(true));
+    }
+
+    pub(super) fn fail_commit() -> bool {
+        FAIL.with(|f| f.replace(false))
     }
 }
 

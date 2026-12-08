@@ -149,13 +149,14 @@ pub(crate) enum Spk {
 /// A signed prekey and the PQ prekey made with it: they are made, rotated,
 /// kept as "previous" and dropped together, and one signature covers both
 /// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 6). Both secrets wipe
-/// themselves on drop. Neither is changed once the pair is made: the PQ
+/// themselves on drop. Neither can be changed once the pair is made (the
+/// fields are private to this module, which only reads them): the PQ
 /// public key and the `prekey_id` derived from them are kept.
 pub(crate) struct PrekeyPair {
-    pub(crate) signed_prekey_sk: StaticSecret,
+    signed_prekey_sk: StaticSecret,
     /// The ML-KEM-1024 seed `d ‖ z` of the PQ prekey; the decapsulation key
     /// is expanded from it for each handshake (`PqPrekeySecret`).
-    pub(crate) pq_seed: Zeroizing<[u8; PQ_SEED_LEN]>,
+    pq_seed: Zeroizing<[u8; PQ_SEED_LEN]>,
     /// The PQ public key and the `prekey_id`, derived once, when first
     /// needed: each expansion of the seed leaves a copy of it that is not
     /// wiped (`ml_kem` takes the seed by value), and the id is read
@@ -182,20 +183,32 @@ impl PrekeyPair {
 
     fn derived(&self) -> &(PqPublicKey, [u8; PREKEY_ID_V2_LEN]) {
         self.derived.get_or_init(|| {
-            #[cfg(test)]
-            derivations::note();
             let pq_public_key = self.pq_secret().public_key();
             let id = prekey_id_v2(&self.signed_prekey_pk(), &pq_public_key);
             (pq_public_key, id)
         })
     }
 
+    /// The signed prekey's secret.
+    pub(crate) fn signed_prekey_sk(&self) -> &StaticSecret {
+        &self.signed_prekey_sk
+    }
+
+    /// The PQ prekey's seed.
+    pub(crate) fn pq_seed(&self) -> &Zeroizing<[u8; PQ_SEED_LEN]> {
+        &self.pq_seed
+    }
+
+    /// The signed prekey's public key.
     pub(crate) fn signed_prekey_pk(&self) -> PublicKey {
         PublicKey::from(&self.signed_prekey_sk)
     }
 
-    /// The PQ prekey's secret, for one handshake.
+    /// The PQ prekey's secret, for one handshake (or for deriving the
+    /// public key once). Each use of it expands the seed.
     pub(crate) fn pq_secret(&self) -> PqPrekeySecret {
+        #[cfg(test)]
+        derivations::note();
         PqPrekeySecret::from_seed(self.pq_seed.clone())
     }
 
@@ -210,8 +223,8 @@ impl PrekeyPair {
     }
 }
 
-/// Test aid: how many times a pair derived its PQ public key and id from
-/// its seed, on this thread.
+/// Test aid: how many times a pair handed out its PQ secret (each use of
+/// it expands the seed), on this thread.
 #[cfg(test)]
 pub(crate) mod derivations {
     use std::cell::Cell;

@@ -31,7 +31,7 @@ fn prev_spk(core: &ArciumCore) -> Option<[u8; PREKEY_ID_V2_LEN]> {
 /// A copy of `pair`'s secrets (a pair is not `Clone`: the copy is a test's
 /// choice).
 fn copy_pair(pair: &PrekeyPair) -> PrekeyPair {
-    PrekeyPair::from_parts(pair.signed_prekey_sk.clone(), pair.pq_seed.clone())
+    PrekeyPair::from_parts(pair.signed_prekey_sk().clone(), pair.pq_seed().clone())
 }
 
 /// A pair derives its PQ public key and its id from its seed once, however
@@ -46,7 +46,8 @@ fn a_pair_derives_its_public_key_and_id_once() {
     let pk = record.current.pq_public_key();
     assert_eq!(prekey_id_v2(&record.current.signed_prekey_pk(), &pk), id);
     assert_eq!(record.current.id(), id);
-    assert_eq!(crate::prekeys::derivations::count() - before, 1);
+    let _ = record.current.pq_public_key();
+    assert_eq!(crate::prekeys::derivations::count() - before, 1, "the seed was expanded once");
 }
 
 /// A pair made of the given bytes.
@@ -107,7 +108,7 @@ fn prekey_record_v4_layout_is_frozen() {
     let bytes = pack_prekeys(&record);
     assert_eq!(bytes.len(), 314);
     assert_eq!(bytes[0], 0x03);
-    assert_eq!(&bytes[1..33], record.current.signed_prekey_sk.as_bytes());
+    assert_eq!(&bytes[1..33], record.current.signed_prekey_sk().as_bytes());
     assert_eq!(bytes[33..97], record.signature.to_bytes());
     assert_eq!(bytes[97], FLAG_OTP | FLAG_PREV | FLAG_BORN);
     assert_eq!(bytes[98..106], 0x0102_0304_0506_0708u64.to_be_bytes());
@@ -115,7 +116,7 @@ fn prekey_record_v4_layout_is_frozen() {
     assert_eq!(bytes[138..146], 0x1112_1314_1516_1718u64.to_be_bytes());
     assert_eq!(bytes[146..154], 0x0102_0304_0506_0708u64.to_be_bytes());
     assert_eq!(bytes[154..186], [0x22; 32]);
-    assert_eq!(bytes[186..250], record.current.pq_seed[..]);
+    assert_eq!(bytes[186..250], record.current.pq_seed()[..]);
     assert_eq!(bytes[250..314], [0x44; 64]);
 
     let back = unpack_prekeys(&bytes).unwrap();
@@ -218,10 +219,10 @@ fn the_record_secrets_are_wiping_types() {
     fn is_wiping<T: ZeroizeOnDrop>(_: &T) {}
     let mut record = PrekeyRecord::new(&Identity::generate());
     record.prev = Some(pair_of([0x22; 32], 0x44));
-    is_wiping(&record.current.signed_prekey_sk);
-    is_wiping(&record.current.pq_seed);
-    is_wiping(&record.prev.as_ref().unwrap().signed_prekey_sk);
-    is_wiping(&record.prev.as_ref().unwrap().pq_seed);
+    is_wiping(record.current.signed_prekey_sk());
+    is_wiping(record.current.pq_seed());
+    is_wiping(record.prev.as_ref().unwrap().signed_prekey_sk());
+    is_wiping(record.prev.as_ref().unwrap().pq_seed());
     is_wiping(&record.opk.as_ref().unwrap().1);
     assert!(std::mem::needs_drop::<StaticSecret>(), "a Drop runs for every secret");
     is_wiping(&pack_prekeys(&record));
@@ -586,8 +587,8 @@ fn a_signed_prekey_past_its_grace_is_refused_and_absent_from_the_store() {
     bob.save_identity(Identity::generate()).unwrap();
     bob.establish_prekeys().unwrap();
     let old_bundle = bob.export_prekey_bundle().unwrap();
-    let old_secret = record_of(&bob).current.signed_prekey_sk.to_bytes();
-    let old_seed = *record_of(&bob).current.pq_seed;
+    let old_secret = record_of(&bob).current.signed_prekey_sk().to_bytes();
+    let old_seed = **record_of(&bob).current.pq_seed();
     let alice = initiator(22);
     let carol = initiator(23);
     pin_both(&alice, &bob);

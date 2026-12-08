@@ -74,7 +74,7 @@ pub(crate) fn responder_session(
     decapsulations::note();
     let pq_prekey_sk = pair.pq_secret();
     let prekeys = ResponderPrekeysV2 {
-        signed_prekey_sk: &pair.signed_prekey_sk,
+        signed_prekey_sk: pair.signed_prekey_sk(),
         pq_prekey_sk: &pq_prekey_sk,
         one_time_prekey_id: handshake.opk_id,
         one_time_prekey_sk: opk_sk,
@@ -87,7 +87,7 @@ pub(crate) fn responder_session(
         handshake.ephemeral_pk,
         &handshake.kem_ciphertext,
     )?;
-    let ratchet = DoubleRatchet::init_bob(&bob_session.root_key, pair.signed_prekey_sk.clone());
+    let ratchet = DoubleRatchet::init_bob(&bob_session.root_key, pair.signed_prekey_sk().clone());
     // This runs for every candidate first message, including ones that will
     // not authenticate. The ratchet holds its own copy and wipes it on drop;
     // this one is wiped now rather than after a store commit.

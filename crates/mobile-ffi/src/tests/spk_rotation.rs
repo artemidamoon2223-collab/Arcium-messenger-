@@ -101,7 +101,7 @@ fn forge_restart(addr: &str, victim: &Device, pair: &PrekeyPair, posing_as: &Dev
         &identity.dh_key,
         &own_card(&identity),
         &ResponderPrekeysV2 {
-            signed_prekey_sk: &pair.signed_prekey_sk,
+            signed_prekey_sk: pair.signed_prekey_sk(),
             pq_prekey_sk: &pq,
             one_time_prekey_id: opk_id,
             one_time_prekey_sk: &opk_sk,

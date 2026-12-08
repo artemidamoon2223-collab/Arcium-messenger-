@@ -35,6 +35,7 @@ fn the_exported_and_the_internal_send_are_one_path() {
     bob.establish_prekeys().unwrap();
     let alice = fresh_core(72);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handshake = alice
         .establish_session_initiator(session_id, bob.export_prekey_bundle().unwrap())
         .unwrap();

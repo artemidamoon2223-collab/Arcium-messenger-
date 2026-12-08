@@ -25,6 +25,11 @@ import java.io.File
  * - inputs: `clientId`, `plaintext`, `wire`, `handshake`, `peer` (as the scenario needs);
  * - outputs: `published` (send), `received` (receive), then `done`, or
  *   `error` with the exception if the operation failed.
+ *
+ * Nothing is set up here: the store must already hold what the operation
+ * needs. For `respond` that includes the initiator's pinned contact card,
+ * which the caller adds before handing the store over, so the one operation
+ * this process performs is the one under test.
  */
 class CrashVictimProvider : ContentProvider() {
 

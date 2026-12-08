@@ -267,6 +267,7 @@ fn a_time_rotation_keeps_the_previous_and_the_one_time_prekey() {
     let (bob, old_bundle) = peer_with_prekeys(2);
     let before = record_of(&bob);
     let alice = initiator(3);
+    pin_both(&alice, &bob);
     let old_hs = alice.establish_session_initiator(1, old_bundle.clone()).unwrap();
 
     rotate_by_time(&bob, T0);
@@ -281,6 +282,7 @@ fn a_time_rotation_keeps_the_previous_and_the_one_time_prekey() {
     assert_ne!(new_bundle, old_bundle);
     assert_eq!(new_bundle[164..204], old_bundle[164..204], "same one-time prekey");
     let carol = initiator(4);
+    pin_both(&carol, &bob);
     carol
         .establish_session_initiator(1, new_bundle)
         .expect("the new signed prekey's signature verifies");
@@ -409,6 +411,7 @@ fn a_one_time_prekey_change_rotates_at_the_next_maintenance_without_a_previous()
     // A first contact promoted.
     let (bob, bundle) = peer_with_prekeys(9);
     let alice = initiator(10);
+    pin_both(&alice, &bob);
     let hs = alice.establish_session_initiator(1, bundle).unwrap();
     bob.establish_session_responder(1, hs).unwrap();
     let before = current_spk(&bob);
@@ -418,6 +421,7 @@ fn a_one_time_prekey_change_rotates_at_the_next_maintenance_without_a_previous()
     // This device's own session confirmed (`replace_prekey_on_confirm`).
     let (alice, _) = peer_with_prekeys(11);
     let (bob, bob_bundle) = peer_with_prekeys(12);
+    pin_both(&alice, &bob);
     let hs = alice.establish_session_initiator(1, bob_bundle).unwrap();
     bob.establish_session_responder(1, hs).unwrap();
     bob.decrypt_message(1, alice.encrypt_message(1, b"hi".to_vec()).unwrap()).unwrap();
@@ -441,6 +445,7 @@ fn every_one_time_prekey_writer_drops_the_previous() {
     for under_previous in [false, true] {
         let (bob, old_bundle) = peer_with_prekeys(14);
         let alice = initiator(15);
+        pin_both(&alice, &bob);
         let bundle = if under_previous {
             old_bundle
         } else {
@@ -460,6 +465,7 @@ fn every_one_time_prekey_writer_drops_the_previous() {
     // A confirmation of this device's own session.
     let (bob, _) = peer_with_prekeys(16);
     let (carol, carol_bundle) = peer_with_prekeys(17);
+    pin_both(&bob, &carol);
     let hs = bob.establish_session_initiator(1, carol_bundle).unwrap();
     carol.establish_session_responder(1, hs).unwrap();
     carol.decrypt_message(1, bob.encrypt_message(1, b"hi".to_vec()).unwrap()).unwrap();
@@ -530,6 +536,7 @@ fn check_answerable_selects_current_or_previous() {
 fn a_handshake_under_the_previous_is_recorded_and_promoted() {
     let (bob, old_bundle) = peer_with_prekeys(19);
     let alice = initiator(20);
+    pin_both(&alice, &bob);
     let hs = alice.establish_session_initiator(1, old_bundle).unwrap();
     rotate_by_time(&bob, T0);
     let rotated = record_of(&bob);
@@ -565,6 +572,8 @@ fn a_signed_prekey_past_its_grace_is_refused_and_absent_from_the_store() {
     let old_secret = record_of(&bob).signed_prekey_sk.to_bytes();
     let alice = initiator(22);
     let carol = initiator(23);
+    pin_both(&alice, &bob);
+    pin_both(&carol, &bob);
     let alice_hs = alice.establish_session_initiator(1, old_bundle.clone()).unwrap();
     let carol_hs = carol.establish_session_initiator(2, old_bundle).unwrap();
 
@@ -602,6 +611,7 @@ fn beside_an_own_session_and_beside_an_established_session_a_first_message_under
     // Beside an own unconfirmed session.
     let (alice, alice_bundle) = peer_with_prekeys(24);
     let (bob, bob_bundle) = peer_with_prekeys(25);
+    pin_both(&alice, &bob);
     alice.establish_session_initiator(1, bob_bundle.clone()).unwrap();
     let bob_hs = bob.establish_session_initiator(1, alice_bundle).unwrap();
     rotate_by_time(&alice, T0);
@@ -618,6 +628,7 @@ fn beside_an_own_session_and_beside_an_established_session_a_first_message_under
     // Beside an established session.
     let (alice, _) = peer_with_prekeys(26);
     let (bob, bob_bundle) = peer_with_prekeys(27);
+    pin_both(&alice, &bob);
     let hs = alice.establish_session_initiator(1, bob_bundle.clone()).unwrap();
     bob.establish_session_responder(1, hs).unwrap();
     bob.decrypt_message(1, alice.encrypt_message(1, b"hi".to_vec()).unwrap()).unwrap();
@@ -626,6 +637,7 @@ fn beside_an_own_session_and_beside_an_established_session_a_first_message_under
     // Bob's keys on a second database, as after a reinstall.
     let restarted = fresh_core(28);
     restarted.save_identity(bob.load_identity().unwrap().unwrap()).unwrap();
+    pin(&restarted, &alice);
     let restart = restarted
         .establish_session_initiator(1, alice.export_prekey_bundle().unwrap())
         .unwrap();

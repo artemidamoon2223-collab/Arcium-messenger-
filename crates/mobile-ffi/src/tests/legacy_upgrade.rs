@@ -374,6 +374,7 @@ fn t2_an_old_authenticated_responder_session_is_kept_and_continues() {
     )
     .unwrap();
     second.save_identity(alice.core.load_identity().unwrap().unwrap()).unwrap();
+    pin(&second, &bob.core);
     let hs2 = second
         .establish_session_initiator(hb, bob.core.export_prekey_bundle().unwrap())
         .unwrap();

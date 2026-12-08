@@ -64,6 +64,15 @@ class DurableMessagingInstrumentationTest {
     private fun identityAt(bytes: ByteArray) =
         bytes.copyOfRange(IDENTITY_OFFSET, IDENTITY_OFFSET + PUBLIC_KEY_BYTES)
 
+    /**
+     * Each pins the other's contact card, as after an out-of-band exchange:
+     * Rust refuses a session with a peer that is not pinned (UnknownContact).
+     */
+    private fun pinBoth(a: ArciumCoreWrapper, b: ArciumCoreWrapper) {
+        a.addContact(b.contactCard())
+        b.addContact(a.contactCard())
+    }
+
     /** Identities and local handles of an Alice ↔ Bob session. */
     private class Pair(
         val aliceIdentity: ByteArray,
@@ -86,6 +95,7 @@ class DurableMessagingInstrumentationTest {
         val bob = open(w.bobDb, BOB_KEY)
         alice.generateAndSaveIdentity()
         bob.generateAndSaveIdentity()
+        pinBoth(alice, bob)
         val bobRepo = MessageRepository(bob)
         bobRepo.publishOwnPrekeys()
         val bundle = bobRepo.ownPrekeyBundle()
@@ -264,6 +274,7 @@ class DurableMessagingInstrumentationTest {
         val bob = open(w.bobDb, BOB_KEY)
         alice.generateAndSaveIdentity()
         bob.generateAndSaveIdentity()
+        pinBoth(alice, bob)
         val bobRepo = MessageRepository(bob)
         bobRepo.publishOwnPrekeys()
         val bundle = bobRepo.ownPrekeyBundle()
@@ -308,6 +319,7 @@ class DurableMessagingInstrumentationTest {
         val bob = open(w.bobDb, BOB_KEY)
         alice.generateAndSaveIdentity()
         bob.generateAndSaveIdentity()
+        pinBoth(alice, bob)
         val bobRepo = MessageRepository(bob)
         val aliceRepo = MessageRepository(alice)
         bobRepo.publishOwnPrekeys()
@@ -357,6 +369,7 @@ class DurableMessagingInstrumentationTest {
         val bob = open(w.bobDb, BOB_KEY)
         alice.generateAndSaveIdentity()
         bob.generateAndSaveIdentity()
+        pinBoth(alice, bob)
         val bobRepo = MessageRepository(bob)
         val aliceRepo = MessageRepository(alice)
         bobRepo.publishOwnPrekeys()

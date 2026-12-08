@@ -58,7 +58,7 @@ Version 2 does not provide, and section 9 repeats this:
 | Downgrade is named as open for the next version. | `docs/NET-MESSAGING.md` section 3, "Downgrade" | SOURCE_VERIFIED |
 | A handshake without a one-time prekey is always refused (reason 2). | `crates/mobile-ffi/src/responder.rs:36-40` | SOURCE_VERIFIED |
 | A stored session's AD is fixed at 64 bytes and must equal the two identity keys. | `crates/core-protocol/src/checkpoint.rs:47`, `:271-274` | SOURCE_VERIFIED |
-| The exported `establish_session_initiator` and `establish_session_responder` take no contact card; only the network path looks the pinned card up. | `crates/mobile-ffi/src/lib.rs:231-235`, `:355-359`; `network/inbox.rs:9-20` | SOURCE_VERIFIED (the signatures and the lookup; the bodies of the two entry points were not read in full) |
+| The exported `establish_session_initiator` and `establish_session_responder` take no contact card; only the network path looks the pinned card up. (Since changed under version 1, as the first part of step 3 of section 10: the core's entry points, and the first message that completes a responder session, look the card up themselves; `docs/NET-MESSAGING.md` section 2.) | `crates/mobile-ffi/src/lib.rs:231-235`, `:355-359`; `network/inbox.rs:9-20` (at `5b5218b`) | SOURCE_VERIFIED (the signatures and the lookup; the bodies of the two entry points were not read in full) |
 
 ## 3. Version 2 in one paragraph
 
@@ -192,9 +192,9 @@ Why each part is there:
   the peer's card up in the store by its identity key and refuse a peer that
   is not pinned. A bundle whose `identity_dh_pk` or `signing_pk` differs
   from the pinned card is refused there too, before any key is derived
-  (today the network layer does this). Today only the network path does the
-  lookup; the exported entry points that take no card are changed or
-  removed.
+  (when this was written only the network layer did this). The version-1
+  entry points do the lookup since the first part of step 3 of section 10;
+  version 2 passes the pinned cards into the derivation as well.
 - **`EK_A` enters as its bytes.** Version 1 has to treat different encodings
   of one ephemeral key as the same handshake (`handshake_identity`,
   `crates/mobile-ffi/src/prekeys.rs:40-56`), because the relay can swap them
@@ -547,8 +547,9 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    such a card would attribute one person's session to another; INFERRED by
    the research chat from the version-1 formats, not reproduced; version 2
    closes it, and the tracker records it). The pinned-card lookup in the store
-   only narrows an API and can be done under version 1 in a PR of its own
-   before this one, to keep the switch smaller.
+   only narrows an API and is done under version 1 in a PR of its own
+   before this one, to keep the switch smaller (owner's decision of
+   2026-12-08).
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

@@ -188,6 +188,31 @@ fn fresh_core(byte: u8) -> Arc<ArciumCore> {
     ArciumCore::new(path, key32(byte)).unwrap()
 }
 
+/// `core` pins `peer`'s contact card, as after an out-of-band exchange:
+/// `establish_session_initiator` and `establish_session_responder` refuse a
+/// peer that is not pinned (`UnknownContact`). Both need an identity.
+pub(super) fn pin(core: &ArciumCore, peer: &ArciumCore) {
+    core.add_contact(peer.contact_card().unwrap()).unwrap();
+}
+
+/// Each of `a` and `b` pins the other's card, as two users do before they
+/// talk.
+pub(super) fn pin_both(a: &ArciumCore, b: &ArciumCore) {
+    pin(a, b);
+    pin(b, a);
+}
+
+/// `core` pins the card naming `dh_pk` and `signing_pk`, which need not be
+/// one device's: for a test whose bundle pairs one device's key with
+/// another's and must pass the pinned-card check to reach a later one.
+pub(super) fn pin_card(core: &ArciumCore, dh_pk: &[u8], signing_pk: &[u8]) {
+    let card = crate::contacts::Card {
+        dh_pk: dh_pk.try_into().unwrap(),
+        signing_pk: signing_pk.try_into().unwrap(),
+    };
+    core.add_contact(card.encode()).unwrap();
+}
+
 #[test]
 fn establish_prekeys_then_export_bundle_round_trips_stably() {
     let core = fresh_core(1);
@@ -222,6 +247,7 @@ fn alice_to_bob_full_round_trip_recovers_exact_plaintext() {
 
     let alice = fresh_core(20);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let alice_handshake_bytes = alice.establish_session_initiator(session_id, bob_bundle).unwrap();
     assert_eq!(alice_handshake_bytes.len(), INITIATOR_HANDSHAKE_V1_LEN);
@@ -250,6 +276,7 @@ fn forged_message_fails_and_does_not_desync_the_session() {
 
     let alice = fresh_core(40);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handshake = alice.establish_session_initiator(session_id, bob_bundle).unwrap();
     bob.establish_session_responder(session_id, handshake.clone())
         .unwrap();
@@ -282,6 +309,7 @@ fn multi_message_both_directions_ratchet_advances() {
 
     let alice = fresh_core(60);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handshake = alice.establish_session_initiator(session_id, bob_bundle).unwrap();
     bob.establish_session_responder(session_id, handshake.clone())
         .unwrap();
@@ -342,6 +370,7 @@ fn asymmetric_session_ids_still_round_trip_both_directions() {
 
     let alice = fresh_core(90);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let handshake = alice
         .establish_session_initiator(alice_session_id, bob_bundle)
@@ -423,6 +452,7 @@ fn derived_handle_addresses_a_real_session() {
     let alice_identity = Identity::generate();
     let alice_identity_dh_pk = alice_identity.dh_public_key_bytes();
     alice.save_identity(alice_identity).unwrap();
+    pin_both(&alice, &bob);
 
     // Each side derives a handle for the *other* peer; the two differ, which
     // is fine — handles are local and need not agree (see PR #75).
@@ -461,6 +491,7 @@ fn duplicate_establishment_is_refused_and_the_live_ratchet_keeps_working() {
 
     let alice = fresh_core(141);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handle: u64 = 42;
 
     let handshake = alice
@@ -499,10 +530,14 @@ fn duplicate_establishment_is_refused_and_the_live_ratchet_keeps_working() {
 #[test]
 fn same_handle_for_a_different_peer_is_refused_and_the_first_peer_is_untouched() {
     let (bob, bob_bundle) = peer_with_prekeys(150);
-    let (_carol, carol_bundle) = peer_with_prekeys(151);
+    let (carol, carol_bundle) = peer_with_prekeys(151);
 
     let alice = fresh_core(152);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
+    // Alice knows Carol too, so her bundle passes the pinned-card check and
+    // reaches the handle.
+    pin_both(&alice, &carol);
     let handle: u64 = 77;
 
     let handshake = alice.establish_session_initiator(handle, bob_bundle).unwrap();
@@ -528,7 +563,7 @@ fn same_handle_for_a_different_peer_is_refused_and_the_first_peer_is_untouched()
 /// belonging to someone.
 #[test]
 fn failed_initiator_leaves_no_session() {
-    let (_bob, mut bundle) = peer_with_prekeys(160);
+    let (bob, mut bundle) = peer_with_prekeys(160);
     // Corrupt the signed-prekey signature (v1 places it at 100..164) so the
     // bundle is structurally valid and carries a real identity, but the
     // signed-prekey object fails to verify.
@@ -536,6 +571,9 @@ fn failed_initiator_leaves_no_session() {
 
     let alice = fresh_core(161);
     alice.save_identity(Identity::generate()).unwrap();
+    // Bob's card is pinned, so the bundle passes that check and reaches the
+    // signature.
+    pin_both(&alice, &bob);
     let handle: u64 = 88;
 
     let err = alice
@@ -559,13 +597,16 @@ fn failed_initiator_leaves_no_session() {
 /// because prekeys were never established) leaves the id unowned.
 #[test]
 fn failed_responder_leaves_no_session() {
-    let (_alice_peer, alice_bundle) = peer_with_prekeys(170);
+    let (alice_peer, alice_bundle) = peer_with_prekeys(170);
     let alice_identity_pk = alice_bundle[4..36].to_vec();
 
     // Bob has an identity but never called establish_prekeys, so the
     // responder path fails when it reads the missing prekey record.
     let bob = fresh_core(171);
     bob.save_identity(Identity::generate()).unwrap();
+    // Alice's card is pinned, so the handshake passes that check and reaches
+    // the prekey record.
+    pin_both(&bob, &alice_peer);
     let handle: u64 = 99;
 
     let err = bob
@@ -592,6 +633,7 @@ fn encrypt_or_decrypt_before_handshake_creates_no_ownership() {
     let (bob, bob_bundle) = peer_with_prekeys(180);
     let alice = fresh_core(181);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handle: u64 = 123;
 
     assert!(matches!(
@@ -623,9 +665,10 @@ fn concurrent_duplicate_establishment_admits_exactly_one() {
     use std::sync::mpsc;
     use std::thread;
 
-    let (_bob, bob_bundle) = peer_with_prekeys(190);
+    let (bob, bob_bundle) = peer_with_prekeys(190);
     let alice = fresh_core(191);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     let handle: u64 = 4242;
 
     let (tx, rx) = mpsc::channel();
@@ -964,9 +1007,10 @@ fn a_handshake_is_known_in_every_encoding_of_its_keys() {
 /// could set it; the signature still verifies.
 #[test]
 fn bundle_with_a_low_order_one_time_prekey_is_rejected() {
-    let (_bob, bundle) = peer_with_prekeys(215);
+    let (bob, bundle) = peer_with_prekeys(215);
     let alice = fresh_core(216);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
     assert_eq!(bundle[2], FLAG_OTP, "the bundle carries a one-time prekey");
     let mut forged = bundle.clone();
     forged[172..204].copy_from_slice(&[0u8; 32]);
@@ -995,6 +1039,10 @@ fn bundle_with_substituted_identity_key_is_rejected() {
     // before v1 the signature would still have verified.
     let mut forged = bob_bundle.clone();
     forged[4..36].copy_from_slice(&carol_bundle[4..36]);
+    // The card the forged bundle claims (Carol's DH identity, Bob's signing
+    // key) is pinned, so the bundle passes the pinned-card check and the
+    // signature is what refuses it.
+    pin_card(&alice, &forged[4..36], &forged[36..68]);
 
     let err = alice
         .establish_session_initiator(1, forged)
@@ -1015,6 +1063,7 @@ fn matching_one_time_prekey_is_consumed_and_replaced() {
     let (bob, bob_bundle) = peer_with_prekeys(220);
     let alice = fresh_core(221);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let published = current_opk_id(&bob).expect("establish_prekeys publishes one");
     assert_eq!(
@@ -1049,6 +1098,7 @@ fn replaying_an_accepted_handshake_is_rejected_and_changes_nothing() {
     let (bob, bob_bundle) = peer_with_prekeys(222);
     let alice = fresh_core(223);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let handshake = alice.establish_session_initiator(1, bob_bundle).unwrap();
     bob.establish_session_responder(1, handshake.clone()).unwrap();
@@ -1085,6 +1135,7 @@ fn wrong_one_time_prekey_id_does_not_consume_the_current_one() {
     let (bob, bob_bundle) = peer_with_prekeys(224);
     let alice = fresh_core(225);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let mut tampered = bob_bundle.clone();
     tampered[164..172].copy_from_slice(&0xDEAD_BEEF_u64.to_be_bytes());
@@ -1112,6 +1163,7 @@ fn stripping_the_one_time_prekey_is_refused_rather_than_downgraded() {
     let (bob, bob_bundle) = peer_with_prekeys(226);
     let alice = fresh_core(227);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let mut stripped = bob_bundle.clone();
     stripped[2] = 0x00;
@@ -1140,6 +1192,7 @@ fn stale_signed_prekey_is_rejected() {
     let (bob, old_bundle) = peer_with_prekeys(228);
     let alice = fresh_core(229);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let handshake = alice.establish_session_initiator(1, old_bundle).unwrap();
     bob.establish_prekeys().unwrap(); // rotation
@@ -1165,6 +1218,7 @@ fn a_handshake_without_a_one_time_prekey_is_refused_even_when_none_is_held() {
     let (bob, bob_bundle) = peer_with_prekeys(230);
     let alice = fresh_core(231);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     // Strip the one-time prekey from Bob's stored record.
     let mut record = unpack_prekeys(&read_record(&bob)).unwrap();
@@ -1214,6 +1268,7 @@ fn a_handshake_without_a_one_time_prekey_is_refused_even_when_none_is_held() {
     // and sessions are stored one per peer identity.
     let dave = fresh_core(232);
     dave.save_identity(Identity::generate()).unwrap();
+    pin_both(&dave, &bob);
     let named = dave.establish_session_initiator(2, phantom).unwrap();
     assert_eq!(named[2] & FLAG_OTP, FLAG_OTP, "Alice must have set used_otp");
 
@@ -1275,6 +1330,7 @@ fn what_a_device_keeps_after_a_first_contact_does_not_read_it_again() {
     let (bob, bob_bundle) = peer_with_prekeys(233);
     let alice = fresh_core(234);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let handshake = alice.establish_session_initiator(1, bob_bundle.clone()).unwrap();
     bob.establish_session_responder(1, handshake.clone()).unwrap();
@@ -1334,6 +1390,7 @@ struct SimultaneousStart {
 fn simultaneous_start(seed: u8) -> SimultaneousStart {
     let (alice, alice_bundle) = peer_with_prekeys(seed);
     let (bob, bob_bundle) = peer_with_prekeys(seed + 1);
+    pin_both(&alice, &bob);
     let alice_hs = alice.establish_session_initiator(1, bob_bundle.clone()).unwrap();
     let bob_hs = bob.establish_session_initiator(1, alice_bundle).unwrap();
 
@@ -1405,6 +1462,7 @@ fn a_confirmation_of_an_own_session_replaces_the_prekey_and_nothing_else_does() 
     let alice = &s.alice;
     let carol = fresh_core(241);
     carol.save_identity(Identity::generate()).unwrap();
+    pin_both(alice, &carol);
     // The bundle Bob used names the same one-time prekey.
     let bundle = alice.export_prekey_bundle().unwrap();
     let carol_hs = carol.establish_session_initiator(2, bundle).unwrap();
@@ -1451,6 +1509,7 @@ fn concurrent_first_messages_create_one_session_and_consume_the_prekey_once() {
     bob.establish_prekeys().unwrap();
     let alice = fresh_core(241);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     let published = current_opk_id(&bob).unwrap();
     let handshake = alice
@@ -1514,6 +1573,7 @@ fn a_refused_handshake_consumes_no_prekey() {
     let (bob, first_bundle) = peer_with_prekeys(242);
     let alice = fresh_core(243);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
 
     // Occupy the handle with an authenticated session first.
     let hs1 = alice.establish_session_initiator(1, first_bundle).unwrap();
@@ -1525,6 +1585,9 @@ fn a_refused_handshake_consumes_no_prekey() {
     let second_bundle = bob.export_prekey_bundle().unwrap();
     let carol = fresh_core(244);
     carol.save_identity(Identity::generate()).unwrap();
+    // Bob knows Carol, so her handshake passes the pinned-card check and
+    // reaches the handle.
+    pin_both(&bob, &carol);
     let hs2 = carol.establish_session_initiator(1, second_bundle).unwrap();
 
     let before = read_record(&bob);
@@ -1572,3 +1635,4 @@ mod relay_onion;
 mod beyond_recall;
 mod far_skip;
 mod rollback;
+mod pinned_card;

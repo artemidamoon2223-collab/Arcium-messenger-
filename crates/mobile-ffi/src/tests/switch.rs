@@ -1,0 +1,597 @@
+//! The switch to version 2 (`switch.rs`; docs/PQ-HANDSHAKE-V2-DESIGN.md,
+//! section 7) on stores written by the last build of version 1
+//! (`fixtures/v1-6fd7e5c`, by that build's own code: `generator.rs`, run by
+//! `generate.sh`) and by an older one (`fixtures/legacy-590c936e`).
+//!
+//! - every record of those stores is in a namespace the switch names, and
+//!   the names are those of the design;
+//! - the switch deletes every record that exists for a session, keeps the
+//!   rest byte for byte, but for the chat records' flags and notes and the
+//!   send-id records of texts given up, and writes its marker last;
+//! - nothing that sends or receives runs before the marker;
+//! - a switch stopped before its marker runs again and ends the same;
+//! - texts committed and not delivered are given up (Р57 а), and the first
+//!   session after the switch is started by one device only (Р58 а).
+
+use std::collections::BTreeMap;
+
+use sha2::{Digest, Sha256};
+
+use super::net_harness::*;
+use super::restart::{chat, key, round, rounds, session};
+use super::*;
+use crate::network::chat::{ChatEntryState as S, ChatSessionState};
+use crate::network::wire::{client_id, Payload};
+use crate::network::NetworkMessenger;
+use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY};
+use core_protocol::messaging::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
+
+const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v1-6fd7e5c");
+const LEGACY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/legacy-590c936e");
+
+/// Every store fixture, with the byte of its master key (`key32`).
+const STORES: [(&str, &str, u8); 8] = [
+    (V1, "every-alice.db", 1),
+    (V1, "every-bob.db", 2),
+    (V1, "queued-alice.db", 1),
+    (V1, "queued-bob.db", 2),
+    (LEGACY, "t1-alice.db", 1),
+    (LEGACY, "t1-bob.db", 2),
+    (LEGACY, "t2-alice.db", 1),
+    (LEGACY, "t2-bob.db", 2),
+];
+
+/// The flags of a chat record (`network::chat`), restated so a change
+/// there shows here: every one describes a session.
+const FLAG_ACCEPT_ONLY: u8 = 4;
+const FLAG_RESTART: u8 = 64;
+const SESSION_FLAGS: u8 = 0x7f;
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A copy of the fixture `name`, at a new path.
+fn copy_of(dir: &str, name: &str) -> String {
+    let path = tempdir().unwrap().keep().join(name);
+    std::fs::copy(format!("{dir}/{name}"), &path).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// Every record of the store at `path`, read without a core (no switch
+/// runs), by listing each namespace the switch names; the per-contact
+/// namespaces of the chat history for every pinned contact.
+fn all_records(path: &str, byte: u8) -> BTreeMap<String, Vec<u8>> {
+    let store = EncryptedStore::open(path, [byte; 32]).unwrap();
+    let mut namespaces: Vec<String> = Vec::new();
+    for (ns, _) in STORE_NAMESPACES {
+        if *ns == "chat-e.v1." {
+            for key in store.list_keys_with_prefix("contact:").unwrap() {
+                namespaces.push(format!("chat-e.v1.{}:", key.strip_prefix("contact:v1/").unwrap()));
+            }
+        } else {
+            namespaces.push(ns.to_string());
+        }
+    }
+    let mut out = BTreeMap::new();
+    for ns in namespaces {
+        for key in store.list_keys_with_prefix(&ns).unwrap() {
+            let value = store.get(&key).unwrap();
+            assert!(out.insert(key, value).is_none(), "listed once");
+        }
+    }
+    out
+}
+
+/// How many rows the store file holds, whatever their keys.
+fn row_count(path: &str) -> usize {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM kv", [], |r| r.get::<_, i64>(0))
+        .unwrap() as usize
+}
+
+/// What the switch does with `key`, by the namespace it is in.
+fn fate_of(key: &str) -> Fate {
+    let found: Vec<Fate> = STORE_NAMESPACES
+        .iter()
+        .filter(|(ns, _)| key.starts_with(ns))
+        .map(|(_, fate)| *fate)
+        .collect();
+    assert_eq!(found.len(), 1, "{key}: in exactly one named namespace");
+    found[0]
+}
+
+/// The pinned contacts of a record set.
+fn contacts(records: &BTreeMap<String, Vec<u8>>) -> Vec<[u8; 32]> {
+    records
+        .keys()
+        .filter_map(|k| k.strip_prefix("contact:v1/"))
+        .map(|h| {
+            let mut pk = [0u8; 32];
+            for (i, b) in pk.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap();
+            }
+            pk
+        })
+        .collect()
+}
+
+/// The identity key of the store at `path`, read without a core (making
+/// one runs the switch).
+fn identity_of(path: &str, byte: u8) -> [u8; 32] {
+    let store = EncryptedStore::open(path, [byte; 32]).unwrap();
+    let identity = identity_from_record(store.get(IDENTITY_KEY)).unwrap().unwrap();
+    PublicKey::from(&identity.dh_key).to_bytes()
+}
+
+/// `(flags, name, note)` of a chat record.
+fn meta_parts(meta: &[u8]) -> (u8, Vec<u8>, Vec<u8>) {
+    let name_len = u16::from_be_bytes([meta[18], meta[19]]) as usize;
+    let name = meta[20..20 + name_len].to_vec();
+    let at = 20 + name_len;
+    let note_len = u16::from_be_bytes([meta[at], meta[at + 1]]) as usize;
+    (meta[17], name, meta[at + 2..at + 2 + note_len].to_vec())
+}
+
+fn switched(path: &str, byte: u8) {
+    let core = ArciumCore::new(path.to_string(), key32(byte)).unwrap();
+    core.require_switched().unwrap();
+}
+
+#[test]
+fn the_fixtures_are_the_ones_the_old_build_wrote() {
+    let sums = std::fs::read_to_string(format!("{V1}/SHA256SUMS")).unwrap();
+    for line in sums.lines() {
+        let (sum, name) = line.split_once("  ").unwrap();
+        let bytes = std::fs::read(format!("{V1}/{name}")).unwrap();
+        assert_eq!(hex(&Sha256::digest(bytes)), sum, "{name}");
+    }
+}
+
+/// The table of every namespace of the store is the design's (section 7),
+/// written out here on its own, so that a change of either shows; and it
+/// agrees with `core-protocol`'s own lists.
+#[test]
+fn the_namespace_table_is_the_designs() {
+    use Fate::*;
+    let design: BTreeMap<&str, Fate> = [
+        ("identity/v1", Kept),
+        ("contact:", Kept),
+        ("chat-meta:", Rewritten),
+        ("chat-e.v1.", Kept),
+        ("chat-open:", Kept),
+        ("chat-o:", Kept),
+        ("chat-r:", Kept),
+        ("chat-i:", Kept),
+        ("inbox:", Kept),
+        ("seen:", Kept),
+        ("sendid:", Rewritten),
+        ("session:", Deleted),
+        ("handle:", Deleted),
+        ("hsout:", Deleted),
+        ("hsin:", Deleted),
+        ("outbox:", Deleted),
+        ("hsacc:", Deleted),
+        ("farwait:", Deleted),
+        ("prekeys/v2", Deleted),
+        ("prekeys/renewed-b0", Kept),
+        ("switch/v2", New),
+        ("hsfail:", New),
+        ("prekeys/early-rotation", New),
+    ]
+    .into_iter()
+    .collect();
+    let table: BTreeMap<&str, Fate> = STORE_NAMESPACES.iter().copied().collect();
+    assert_eq!(table.len(), STORE_NAMESPACES.len(), "each namespace named once");
+    assert_eq!(table, design);
+    for ns in SWITCH_DELETED_NAMESPACES {
+        assert_eq!(table[ns], Deleted, "{ns}");
+    }
+    for ns in SWITCH_KEPT_NAMESPACES {
+        assert!(matches!(table[ns], Kept | Rewritten), "{ns}");
+    }
+    // The keys this crate makes land in the namespace named for them.
+    let peer = [7u8; 32];
+    for (key, ns) in [
+        (crate::contacts::contact_key(&peer), "contact:"),
+        (accepted_handshake_key(&peer), "hsacc:"),
+        (crate::network::far_wait_key(9), "farwait:"),
+        (crate::failed_first::failed_first_key(&peer), "hsfail:"),
+        (PREKEYS_KEY.to_string(), "prekeys/v2"),
+        (PREKEY_RENEWED_KEY.to_string(), "prekeys/renewed-b0"),
+        (IDENTITY_KEY.to_string(), "identity/v1"),
+        (SWITCH_MARKER_KEY.to_string(), "switch/v2"),
+        (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
+    ] {
+        assert!(key.starts_with(ns), "{key}");
+        assert_eq!(fate_of(&key), table[ns], "{key}");
+    }
+}
+
+/// Every row of every store a version-1 build wrote is in a namespace the
+/// switch names: a store holding a record in any other namespace fails
+/// here (its rows outnumber the records listed by name).
+#[test]
+fn every_record_of_a_version_1_store_is_in_a_named_namespace() {
+    for (dir, name, byte) in STORES {
+        let path = copy_of(dir, name);
+        let records = all_records(&path, byte);
+        assert_eq!(records.len(), row_count(&path), "{name}: a record outside the named namespaces");
+        for key in records.keys() {
+            assert_ne!(fate_of(key), Fate::New, "{name}: {key} is written by version 2 only");
+        }
+    }
+}
+
+/// The fixture of every record holds a record in every namespace a
+/// version-1 build writes, so the tests above and below see each kind.
+#[test]
+fn the_every_record_fixture_holds_every_kind_of_record() {
+    let records = all_records(&copy_of(V1, "every-alice.db"), 1);
+    for (ns, fate) in STORE_NAMESPACES {
+        if *fate != Fate::New {
+            assert!(records.keys().any(|k| k.starts_with(ns)), "a record in {ns}");
+        }
+    }
+    let flags: Vec<u8> = records
+        .iter()
+        .filter(|(k, _)| k.starts_with("chat-meta:"))
+        .map(|(_, v)| meta_parts(v).0)
+        .collect();
+    assert!(flags.contains(&0x7f), "every flag bit set on one contact: {flags:?}");
+    assert!(
+        records
+            .iter()
+            .filter(|(k, _)| k.starts_with("chat-meta:"))
+            .any(|(_, v)| !meta_parts(v).2.is_empty()),
+        "a note"
+    );
+}
+
+/// The switch deletes every record that exists for a session, keeps every
+/// other record byte for byte, rewrites only the chat records (every
+/// session flag and the note cleared, the flag of who starts the first
+/// session set) and the send-id records of texts given up (as abandoned),
+/// and adds nothing but its marker (and a chat record for a contact that
+/// had none).
+#[test]
+fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
+    for (dir, name, byte) in STORES {
+        let path = copy_of(dir, name);
+        let before = all_records(&path, byte);
+        let our = identity_of(&path, byte);
+        switched(&path, byte);
+        let after = all_records(&path, byte);
+        assert_eq!(after.len(), row_count(&path), "{name}");
+
+        for (key, value) in &before {
+            match fate_of(key) {
+                Fate::Deleted => assert!(!after.contains_key(key), "{name}: {key} deleted"),
+                Fate::Kept => assert_eq!(after.get(key), Some(value), "{name}: {key} kept"),
+                Fate::Rewritten => assert!(after.contains_key(key), "{name}: {key} kept"),
+                Fate::New => panic!("{name}: {key}"),
+            }
+        }
+        for key in after.keys().filter(|k| !before.contains_key(*k)) {
+            assert!(key == SWITCH_MARKER_KEY || key.starts_with("chat-meta:"), "{name}: {key} added");
+        }
+        assert_eq!(after.get(SWITCH_MARKER_KEY).map(Vec::as_slice), Some(&[1u8][..]), "{name}");
+
+        for peer in contacts(&before) {
+            let key = format!("chat-meta:v1/{}", hex(&peer));
+            let (flags, name_after, note) = meta_parts(&after[&key]);
+            let first = if our > peer { FLAG_RESTART } else { FLAG_ACCEPT_ONLY };
+            assert_eq!(flags & SESSION_FLAGS, first, "{name}: {key}");
+            assert_eq!(flags & !SESSION_FLAGS, 0, "{name}: {key}");
+            assert!(note.is_empty(), "{name}: {key}: the note is cleared");
+            if let Some(old) = before.get(&key) {
+                assert_eq!(old[..17], after[&key][..17], "{name}: {key}: counters kept");
+                assert_eq!(meta_parts(old).1, name_after, "{name}: {key}: name kept");
+            }
+        }
+
+        let outbox = before.keys().filter(|k| k.starts_with("outbox:")).count();
+        let mut abandoned = 0;
+        for (key, value) in before.iter().filter(|(k, _)| k.starts_with("sendid:")) {
+            if &after[key] != value {
+                assert!(value.starts_with(b"ARCSNDI"), "{name}: {key} was sent");
+                assert!(after[key].starts_with(b"ARCSNDX"), "{name}: {key} reads abandoned");
+                assert_eq!(value[8..], after[key][8..], "{name}: {key} names the same message");
+                abandoned += 1;
+            }
+        }
+        assert_eq!(abandoned, outbox, "{name}: one send-id per text given up, and no other");
+    }
+}
+
+/// A send and a receive attempted before the marker are refused, and so
+/// is every round: while the switch fails, nothing is read from or written
+/// to the version-1 session, and nothing is sent or fetched. Once the
+/// switch has run, that session is gone, and the message made under it is
+/// not read.
+#[test]
+fn send_and_receive_before_the_marker_are_refused() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let path_a = copy_of(V1, "every-alice.db");
+    let path_b = copy_of(V1, "every-bob.db");
+    let (alice_pk, bob_pk) = (identity_of(&path_a, 1), identity_of(&path_b, 2));
+    let (to_bob, to_alice) = (
+        core_crypto::session_handle::local_session_handle(&bob_pk),
+        core_crypto::session_handle::local_session_handle(&alice_pk),
+    );
+    // A message of Bob's version-1 session that Alice never fetched, read
+    // from his outbox without a core.
+    let wire = {
+        let store = EncryptedStore::open(&path_b, [2; 32]).unwrap();
+        core_protocol::messaging::Messenger::new()
+            .pending_outgoing(&store, to_alice)
+            .unwrap()
+            .pop()
+            .expect("a pending text of Bob's")
+            .wire
+    };
+    let raw = |path: &str| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn.prepare("SELECT k, v FROM kv ORDER BY k").unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    };
+    let untouched = raw(&path_a);
+
+    switch_hooks::set_failing(true);
+    let alice = ArciumCore::new(path_a.clone(), key32(1)).unwrap();
+    let refused = |r: Result<(), CoreError>, what: &str| {
+        assert!(
+            matches!(&r, Err(CoreError::Storage { msg }) if msg.contains("switch fails")),
+            "{what}: {r:?}"
+        );
+    };
+    refused(alice.receive_message(to_bob, wire.clone()).map(|_| ()), "receive");
+    refused(alice.send_message(to_bob, b"x".to_vec(), b"y".to_vec()).map(|_| ()), "send");
+    refused(alice.has_session(to_bob).map(|_| ()), "has_session");
+    refused(alice.pending_incoming(to_bob).map(|_| ()), "pending_incoming");
+    refused(alice.export_prekey_bundle().map(|_| ()), "export");
+    let net = NetworkMessenger::new(alice.clone(), addr.clone(), 0, 2000);
+    for r in [net.sync(), net.sync_conversations()] {
+        assert!(r.errors.iter().any(|e| e.contains("switch fails")), "{:?}", r.errors);
+        assert_eq!((r.published, r.fetched, r.accepted), (0, 0, 0));
+    }
+    refused(net.chat_send(bob_pk.to_vec(), b"z".to_vec(), "t".into()).map(|_| ()), "chat_send");
+    refused(net.send_text(bob_pk.to_vec(), b"z".to_vec(), b"t".to_vec()).map(|_| ()), "send_text");
+    refused(net.received_texts(bob_pk.to_vec()).map(|_| ()), "received_texts");
+    refused(net.publish_prekeys(), "publish_prekeys");
+    refused(net.reset_session(bob_pk.to_vec()), "reset_session");
+    // The identity and the cards are not held back.
+    assert!(alice.load_identity().unwrap().is_some());
+    assert!(!alice.contacts().unwrap().is_empty());
+    assert_eq!(raw(&path_a), untouched, "nothing was written");
+    assert!(relay.stored(&bob_pk).is_empty() && relay.stored(&alice_pk).is_empty());
+
+    switch_hooks::set_failing(false);
+    assert!(!alice.has_session(to_bob).unwrap(), "switched: the version-1 session is gone");
+    assert!(matches!(
+        alice.receive_message(to_bob, wire),
+        Err(CoreError::NoSession { .. })
+    ));
+    relay.stop();
+}
+
+/// A switch stopped after its retirement and before its marker (as a
+/// process death there) leaves the gate closed; the next start runs it
+/// again, and the store ends as one switched in one go.
+#[test]
+fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
+    let (once, twice) = (copy_of(V1, "every-alice.db"), copy_of(V1, "every-alice.db"));
+    switched(&once, 1);
+
+    switch_hooks::stop_next_before_marker();
+    let core = ArciumCore::new(twice.clone(), key32(1)).unwrap();
+    assert!(!core.switched.load(std::sync::atomic::Ordering::Acquire), "the gate is closed");
+    drop(core);
+    let mid = all_records(&twice, 1);
+    assert!(!mid.contains_key(SWITCH_MARKER_KEY), "no marker yet");
+    assert!(!mid.keys().any(|k| fate_of(k) == Fate::Deleted), "retired already");
+
+    switched(&twice, 1);
+    assert_eq!(all_records(&twice, 1), all_records(&once, 1));
+}
+
+/// The switch deletes the version-1 prekey record; the first round makes a
+/// new one (a fresh pair and one-time prekey, no previous pair) and
+/// publishes a version-2 bundle from it.
+#[test]
+fn the_first_round_after_the_switch_publishes_a_version_2_bundle_from_a_fresh_record() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let path = copy_of(V1, "every-alice.db");
+    let old = {
+        let store = EncryptedStore::open(&path, [1; 32]).unwrap();
+        store.get(PREKEYS_KEY).unwrap()
+    };
+    assert_eq!((old.len(), old[0]), (186, 0x02), "the version-1 build wrote V3");
+    let alice = Device::reopen(&path, 1, &addr);
+    alice.core.require_switched().unwrap();
+    assert!(matches!(
+        alice.core.store.lock().unwrap().get(PREKEYS_KEY),
+        Err(core_storage::StorageError::NotFound)
+    ));
+    alice.net.publish_prekeys().unwrap();
+    let record = read_record(&alice.core);
+    assert_eq!(record.len(), PREKEY_RECORD_V4_LEN);
+    let record = unpack_prekeys(&record).unwrap();
+    assert!(record.prev.is_none());
+    assert_ne!(record.published_at, PUBLISHED_NOT_YET);
+    let served = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .get_bundle(key(&alice))
+        .unwrap()
+        .expect("a bundle on the relay");
+    assert_eq!((served.len(), served[0], served[1]), (PREKEY_BUNDLE_V2_LEN, 2, 2));
+    let served = unpack_prekey_bundle(&served).unwrap();
+    assert_eq!(prekey_id_v2(&served.signed_prekey_pk, &served.pq_prekey_pk), record.current.id());
+    relay.stop();
+}
+
+/// Р57 а: the texts this device committed and nobody acknowledged before
+/// the switch read `NotDelivered`, and a later send under their ids
+/// returns `Abandoned`; the user sends them again under a new id ("Send
+/// again"). The text still in the inbox at the switch is shown once the
+/// new session exists. Texts delivered before stay delivered.
+#[test]
+fn texts_not_delivered_at_the_switch_are_given_up() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let alice = Device::reopen(&copy_of(V1, "every-alice.db"), 1, &addr);
+    let bob = Device::reopen(&copy_of(V1, "every-bob.db"), 2, &addr);
+    let state = |d: &Device, peer: &Device, app_id: &str| -> S {
+        d.net
+            .chat_entries(peer.pk.clone())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.outgoing && e.app_id == app_id.as_bytes())
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(&alice, &bob, "a2"), S::NotDelivered);
+    assert_eq!(state(&alice, &bob, "a1"), S::Delivered);
+    assert_eq!(state(&alice, &bob, "a-cancel"), S::Cancelled);
+    assert_eq!(state(&bob, &alice, "b3"), S::NotDelivered);
+    let a2 = client_id::text(b"a2");
+    assert!(matches!(
+        alice.core.prior_send(&key(&bob), &a2).unwrap(),
+        Some(SendResult::Abandoned { .. })
+    ));
+
+    rounds(&[&alice, &bob], 4);
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established);
+    assert_eq!(session(&bob, &alice), ChatSessionState::Established);
+    let payload = Payload::Text(Zeroizing::new(b"again".to_vec())).encode().unwrap();
+    assert!(matches!(
+        alice.core.send_committed(local_session_handle(bob.pk.clone()).unwrap(), &a2, &payload).unwrap(),
+        SendResult::Abandoned { .. }
+    ));
+    let again = alice
+        .net
+        .chat_send(bob.pk.clone(), b"a2".to_vec(), "pending from alice".into())
+        .unwrap();
+    assert_eq!(again.state, S::NotDelivered, "the same id reports the entry as it stands");
+
+    // "Send again": a new id.
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"a2-again".to_vec(), "pending from alice".into())
+        .unwrap();
+    rounds(&[&alice, &bob], 3);
+    assert_eq!(state(&alice, &bob, "a2-again"), S::Delivered);
+    let received = |d: &Device, from: &Device, text: &str| {
+        chat(d, from).iter().filter(|(out, s, t)| !out && *s == S::Received && t == text).count()
+    };
+    assert_eq!(received(&bob, &alice, "pending from alice"), 1, "once, under the new id");
+    assert_eq!(received(&alice, &bob, "unread by the app"), 1, "the inbox text, once");
+    relay.stop();
+}
+
+/// The two devices of the queued fixtures, as this build opens them, the
+/// one whose identity key is the greater first.
+fn queued(addr: &str) -> (Device, Device) {
+    let alice = Device::reopen(&copy_of(V1, "queued-alice.db"), 1, addr);
+    let bob = Device::reopen(&copy_of(V1, "queued-bob.db"), 2, addr);
+    if alice.pk > bob.pk {
+        (alice, bob)
+    } else {
+        (bob, alice)
+    }
+}
+
+/// Р58 а: both devices hold a text queued for the other at the switch, so
+/// both would start a session at their next round, and the two sessions
+/// would conflict. Only the device with the greater identity key starts
+/// one (at once, text or not); the other waits for its handshake, starts
+/// nothing of its own, and sends its text on the session it accepts. One
+/// session, no conflict, both texts delivered, in either order of rounds.
+#[test]
+fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
+    for smaller_first in [true, false] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        assert_eq!(session(&greater, &smaller), ChatSessionState::None);
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+        let order: [&Device; 2] = if smaller_first { [&smaller, &greater] } else { [&greater, &smaller] };
+        for _ in 0..4 {
+            for d in order {
+                let r = d.net.sync_conversations();
+                assert!(r.errors.is_empty(), "{:?}", r.errors);
+                for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+                    assert!(
+                        !matches!(session(a, b), ChatSessionState::Conflict { .. }),
+                        "smaller first {smaller_first}: no conflict"
+                    );
+                }
+            }
+        }
+        let started = |d: &Device, peer: &Device| {
+            d.core
+                .initiator_handshake(local_session_handle(peer.pk.clone()).unwrap())
+                .unwrap()
+                .is_some()
+        };
+        assert!(started(&greater, &smaller), "the greater key started it");
+        assert!(!started(&smaller, &greater), "the smaller key started nothing");
+        for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+            assert_eq!(session(a, b), ChatSessionState::Established);
+            let entries = chat(a, b);
+            assert_eq!(entries.iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(), 1);
+            assert_eq!(entries.iter().filter(|(out, s, _)| !*out && *s == S::Received).count(), 1);
+        }
+        relay.stop();
+    }
+}
+
+/// The details of Р58 а: the device with the greater key retries its start
+/// every round while the contact's bundle is still of version 1 (the note
+/// says the contact has to update), and starts once a version-2 bundle is
+/// there; and the user's reset lifts the wait on the device with the
+/// smaller key, which then starts at its next round.
+#[test]
+fn the_first_start_waits_for_a_version_2_bundle_and_a_reset_lifts_the_wait() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    // A bundle of version 1 for the smaller key's device, as its build
+    // before the update published it.
+    let mut v1 = vec![0u8; 204];
+    v1[..2].copy_from_slice(&[1, 1]);
+    v1[4..36].copy_from_slice(&key(&smaller));
+    relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .put_bundle(key(&smaller), v1)
+        .unwrap();
+    for _ in 0..2 {
+        greater.net.sync_conversations();
+        let c = greater.net.conversation(smaller.pk.clone()).unwrap();
+        assert!(c.note.contains("older version") && c.note.contains("they have to update"), "{}", c.note);
+        assert_eq!(c.session, ChatSessionState::None);
+    }
+    round(&[&smaller]); // publishes its version-2 bundle, starts nothing
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+    rounds(&[&greater, &smaller], 3);
+    assert_eq!(session(&greater, &smaller), ChatSessionState::Established);
+    assert!(greater.net.conversation(smaller.pk.clone()).unwrap().note.is_empty());
+    relay.stop();
+
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    smaller.net.reset_session(greater.pk.clone()).unwrap();
+    assert_eq!(session(&smaller, &greater), ChatSessionState::None, "no longer waiting");
+    smaller.net.sync_conversations();
+    let note = smaller.net.conversation(greater.pk.clone()).unwrap().note;
+    assert!(note.contains("not on the relay"), "it tried to start: {note}");
+    relay.stop();
+}

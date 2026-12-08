@@ -582,11 +582,7 @@ fn a_sender_killed_while_cancelling_never_sends_the_text() {
 fn a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle() {
     let spk = |d: &Device| {
         let record = unpack_prekeys(&read_record(&d.core)).unwrap();
-        (
-            spk_id(record.signed_prekey_pk().as_bytes()),
-            record.prev.as_ref().map(|sk| spk_id(PublicKey::from(sk).as_bytes())),
-            record.published_at,
-        )
+        (record.current.id(), record.prev.as_ref().map(PrekeyPair::id), record.published_at)
     };
     let served = |addr: &str, d: &Device| {
         let bundle = relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
@@ -594,7 +590,8 @@ fn a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle(
             .get_bundle(d.pk.as_slice().try_into().unwrap())
             .unwrap()
             .unwrap();
-        spk_id(unpack_prekey_bundle(&bundle).unwrap().signed_prekey_pk.as_bytes())
+        let bundle = unpack_prekey_bundle(&bundle).unwrap();
+        prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
     };
     for point in ["bundle_after_maintain", "bundle_after_put"] {
         let relay = start_relay();

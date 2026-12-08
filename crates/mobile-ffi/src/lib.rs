@@ -1,8 +1,9 @@
 use core_crypto::ratchet::{DoubleRatchet, RatchetError};
-use core_crypto::spk_id::{spk_id, SPK_ID_LEN};
-use core_crypto::x3dh::{
-    signed_prekey_object_v1, x3dh_initiate, x3dh_respond, PrekeyBundle, X3dhError, CIPHER_SUITE,
-    PROTOCOL_VERSION,
+use core_crypto::x3dh_v2::{
+    prekey_id_v2, signed_prekey_object_v2, x3dh_initiate_v2, x3dh_respond_v2, PinnedIdentity,
+    PqPrekeySecret, PqPublicKey, PrekeyBundleV2, ResponderPrekeysV2, X3dhV2Error, CIPHER_SUITE_V2,
+    KEY_TYPE_ML_KEM_1024, PQ_CIPHERTEXT_LEN, PQ_PUBLIC_KEY_LEN, PQ_SEED_LEN, PREKEY_ID_V2_LEN,
+    PROTOCOL_VERSION_V2,
 };
 use core_protocol::checkpoint::SessionRole;
 use core_protocol::durable::SideWrite;
@@ -14,6 +15,7 @@ use core_protocol::Session;
 use core_storage::{EncryptedStore, StorageError};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::{OsRng, RngCore};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -22,7 +24,7 @@ use zeroize::Zeroizing;
 uniffi::setup_scaffolding!();
 
 mod contacts;
-use contacts::pinned;
+use contacts::{pinned, Card};
 mod messaging_api;
 pub(crate) mod network;
 mod plaintext;
@@ -30,10 +32,12 @@ pub use messaging_api::{IncomingMessage, OutgoingMessage, ReceiveResult, Recover
 pub use plaintext::{PlaintextBytes, PlaintextText};
 
 mod error;
+mod failed_first;
 mod handshake;
 mod identity;
 mod prekeys;
 mod responder;
+mod switch;
 pub use error::CoreError;
 pub use identity::{local_session_handle, Identity};
 pub(crate) use handshake::*;
@@ -67,10 +71,19 @@ fn install_crypto_provider() {
 ///
 /// Lock order: `store`, then `messenger`. `messenger` only records which
 /// sessions have an unresolved commit.
+///
+/// Nothing that syncs, sends or receives, and no new contact, comes before
+/// the store has been switched to version 2 of the first contact
+/// (`switch.rs`): the switch runs when the core is made, and again before
+/// any such call while it has not completed; every such call fails while
+/// it fails.
 #[derive(uniffi::Object)]
 pub struct ArciumCore {
     store: Mutex<EncryptedStore>,
     messenger: Mutex<Messenger>,
+    /// Set once the switch's marker was written or found. Never cleared:
+    /// the marker is never deleted.
+    switched: AtomicBool,
     /// Where the process's Tor client keeps its state, if this core is the
     /// first to start it: `tor/` next to the store file, so in the same
     /// directory, which the app keeps (never a cache Android may clear:
@@ -97,11 +110,18 @@ impl ArciumCore {
             .parent()
             .unwrap_or(std::path::Path::new(""))
             .join("tor");
-        Ok(Arc::new(Self {
+        let core = Arc::new(Self {
             store: Mutex::new(store),
             messenger: Mutex::new(Messenger::with_confirm_hook(Box::new(replace_prekey_on_confirm))),
+            switched: AtomicBool::new(false),
             tor_dir,
-        }))
+        });
+        // The start-up switch to version 2 (docs/PQ-HANDSHAKE-V2-DESIGN.md,
+        // section 7). If it fails, the gate stays closed: every call that
+        // syncs, sends or receives, or adds a contact, runs it again first,
+        // and fails while it fails.
+        let _ = core.require_switched();
+        Ok(core)
     }
 
     /// Stores `identity` as this store's identity, only if it has none.
@@ -152,13 +172,14 @@ impl ArciumCore {
         identity_from_record(store.get(IDENTITY_KEY))
     }
 
-    /// Generates this device's signed prekey and one one-time prekey, signs the
-    /// signed prekey over `SIGNED_PREKEY_OBJECT_V1`, and persists everything.
+    /// Generates this device's prekey pair (a signed prekey and an
+    /// ML-KEM-1024 PQ prekey) and one one-time prekey, signs the pair over
+    /// `SIGNED_PREKEY_OBJECT_V2`, and persists everything.
     ///
-    /// Calling this again replaces both prekeys, and drops a previous signed
-    /// prekey: a hard reset. Every bundle already handed out then names a
-    /// signed prekey and a one-time prekey this device no longer holds, so
-    /// handshakes built from those bundles are refused with
+    /// Calling this again replaces the pair and the one-time prekey, and
+    /// drops a previous pair: a hard reset. Every bundle already handed out
+    /// then names a pair and a one-time prekey this device no longer holds,
+    /// so handshakes built from those bundles are refused with
     /// `StaleSignedPrekey` / `OneTimePrekeyUnavailable` rather than silently
     /// deriving a key the peer cannot match.
     ///
@@ -173,6 +194,7 @@ impl ArciumCore {
     /// first contact under the prekey held, until the signed prekey it names
     /// is rotated out (`docs/NET-MESSAGING.md` section 8).
     pub fn establish_prekeys(&self) -> Result<(), CoreError> {
+        self.require_switched()?;
         let identity = self.require_identity()?;
         let record = PrekeyRecord::new(&identity);
         self.store
@@ -185,8 +207,9 @@ impl ArciumCore {
     }
 
     /// Pure read of the already-persisted prekey material as a
-    /// `PREKEY_BUNDLE_V1` (D3) — generates nothing and consumes nothing, so two
-    /// calls return identical bytes. Fails if no prekey record exists yet.
+    /// `PREKEY_BUNDLE_V2` (D3) — generates nothing and consumes nothing, so two
+    /// calls return identical bytes. Fails if no prekey record exists yet,
+    /// or if it holds no one-time prekey (no writer leaves it without one).
     ///
     /// The network layer exports the bundle only to publish it, right after
     /// the rotation check of the round (`NetworkMessenger::put_bundle`). The
@@ -199,6 +222,7 @@ impl ArciumCore {
     /// on Android calls them (instrumentation tests and the debug crash
     /// provider do).
     pub fn export_prekey_bundle(&self) -> Result<Vec<u8>, CoreError> {
+        self.require_switched()?;
         let identity = self.require_identity()?;
         // The decrypted record holds the signed-prekey and one-time-prekey
         // secrets in the clear; wipe the buffer on every exit path (F-8), as
@@ -212,34 +236,44 @@ impl ArciumCore {
                 .get(PREKEYS_KEY)?,
         );
         let record = unpack_prekeys(&record_bytes)?;
+        let opk = record
+            .opk
+            .as_ref()
+            .map(|(id, sk)| (*id, PublicKey::from(sk)))
+            .ok_or_else(|| CoreError::Storage {
+                msg: "the prekey record holds no one-time prekey".into(),
+            })?;
 
         Ok(pack_prekey_bundle(
             &PublicKey::from(&identity.dh_key),
             &identity.signing_key.verifying_key(),
             &record.signed_prekey_pk(),
             &record.signature,
-            record.opk.as_ref().map(|(id, sk)| (*id, PublicKey::from(sk))),
+            opk,
+            &record.current.pq_public_key(),
         ))
     }
 
     /// Establishes a session as the X3DH initiator ("Alice") against a peer's
-    /// `PREKEY_BUNDLE_V1`. Returns the 84-byte `INITIATOR_HANDSHAKE_V1` the peer
-    /// needs for `establish_session_responder`.
+    /// `PREKEY_BUNDLE_V2`. Returns the 1652-byte `INITIATOR_HANDSHAKE_V2` the
+    /// peer needs for `establish_session_responder`. A bundle of another
+    /// version (version 1 included) is `UnsupportedProtocolVersion`.
     ///
-    /// The signature over the bundle is checked before any Diffie-Hellman runs,
+    /// The bundle's identity must be a pinned contact (`UnknownContact`
+    /// otherwise), and the bundle's signing key must equal that pinned
+    /// card's (`PeerIdentityMismatch` otherwise): nothing is created and no
+    /// key is derived for a peer the user did not pin
+    /// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5). Then the signature over
+    /// the pair is checked before any Diffie-Hellman or encapsulation runs,
     /// so a bundle whose parts do not belong together never contributes key
-    /// material.
-    ///
-    /// Before that, the bundle's identity must be a pinned contact
-    /// (`UnknownContact` otherwise), and the bundle's signing key must equal
-    /// that pinned card's (`PeerIdentityMismatch` otherwise): nothing is
-    /// created and no key is derived for a peer the user did not pin
-    /// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5).
+    /// material. Both pinned cards, the peer's and this device's own, enter
+    /// the derivation's transcript (`x3dh_initiate_v2`).
     pub fn establish_session_initiator(
         &self,
         session_id: u64,
         peer_bundle: Vec<u8>,
     ) -> Result<Vec<u8>, CoreError> {
+        self.require_switched()?;
         let identity = self.require_identity()?;
         let bundle = unpack_prekey_bundle(&peer_bundle)?;
         let our_identity_pk = PublicKey::from(&identity.dh_key);
@@ -255,13 +289,12 @@ impl ArciumCore {
             return Err(CoreError::PeerIdentityMismatch);
         }
 
-        // x3dh_initiate verifies the signed-prekey object first; surface that as
-        // its own error rather than as a generic handshake failure.
-        let alice_session =
-            x3dh_initiate(&identity.dh_key, our_identity_pk, &bundle).map_err(|e| match e {
-                X3dhError::BadSignature => CoreError::BadSignedPrekeySignature,
-                other => CoreError::from(other),
-            })?;
+        let alice_session = x3dh_initiate_v2(
+            &identity.dh_key,
+            &own_card(&identity),
+            &card.pinned_identity()?,
+            &bundle,
+        )?;
 
         let ratchet = DoubleRatchet::init_alice(
             &alice_session.root_key,
@@ -281,8 +314,9 @@ impl ArciumCore {
         let handshake = pack_initiator_handshake(
             &our_identity_pk,
             &alice_session.ephemeral_pk,
-            &spk_id(bundle.signed_prekey_pk.as_bytes()),
+            &prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
             bundle.one_time_prekey_id,
+            &alice_session.kem_ciphertext,
         );
 
         // The session, its handle and the handshake are committed together;
@@ -304,8 +338,11 @@ impl ArciumCore {
         Ok(handshake)
     }
 
-    /// Records the 84-byte `INITIATOR_HANDSHAKE_V1` an initiator ("Alice")
+    /// Records the 1652-byte `INITIATOR_HANDSHAKE_V2` an initiator ("Alice")
     /// produced, as the X3DH responder ("Bob"). **This creates no session.**
+    /// A handshake of another version (version 1 included) is
+    /// `UnsupportedProtocolVersion` (the network layer answers it with a
+    /// refusal of reason 4).
     ///
     /// Receiving a handshake is not authentication: its bytes are public and
     /// anyone can send them. So the handshake is only validated against this
@@ -319,34 +356,29 @@ impl ArciumCore {
     ///
     /// # Prekey rules
     ///
-    /// The handshake names which signed prekey and which one-time prekey it
-    /// used. This device answers from its own record, never from what the
-    /// handshake asserts:
+    /// The handshake names which pair (signed prekey and PQ prekey) and which
+    /// one-time prekey it used; version 2 has no handshake without a
+    /// one-time prekey. This device answers from its own record, never from
+    /// what the handshake asserts:
     ///
-    /// | stored state | `used_otp` | named `opk_id` | outcome |
-    /// |---|---|---|---|
-    /// | any | any | any | `StaleSignedPrekey` if `spk_id` names neither the current signed prekey nor the previous one, or the previous one while the one-time prekey it was published with is no longer held |
-    /// | one-time prekey held | yes | matches | recorded; consumed when the first message authenticates |
-    /// | one-time prekey held | yes | differs | `OneTimePrekeyUnavailable` |
-    /// | one-time prekey held | no | — | `OneTimePrekeyRequired` |
-    /// | none held | no | — | `OneTimePrekeyRequired` |
-    /// | none held | yes | any | `OneTimePrekeyUnavailable` |
+    /// | stored state | named `opk_id` | outcome |
+    /// |---|---|---|
+    /// | any | any | `StaleSignedPrekey` if `prekey_id` names neither the current pair nor the previous one, or the previous one while the one-time prekey it was published with is no longer held |
+    /// | one-time prekey held | matches | recorded; consumed when the first message authenticates |
+    /// | one-time prekey held | differs | `OneTimePrekeyUnavailable` |
+    /// | none held | any | `OneTimePrekeyUnavailable` |
     ///
-    /// A one-time prekey error never falls back to the weaker no-`dh4` path: that
-    /// would let anyone who can edit bytes in flight choose the weaker handshake.
-    /// The same rules are checked again when the first message arrives, against
-    /// the prekeys held then. The one-time-prekey rows apply alike under the
-    /// current and the previous signed prekey (tracker R-6: a rotation keeps
-    /// the previous one for one period, `plan_rotation`).
+    /// The same rules are checked again when the first message arrives,
+    /// against the prekeys held then. They apply alike under the current and
+    /// the previous pair (tracker R-6: a rotation keeps the previous one for
+    /// one period, `plan_rotation`). A handshake naming a pair for which
+    /// this initiator's first messages failed to authenticate too often is
+    /// refused as `StaleSignedPrekey` too (`failed_first`, N2).
     ///
     /// Because a consumed identifier is replaced rather than remembered,
     /// replaying a handshake whose session was created names an identifier
     /// that is no longer current and is refused. That is the whole of the
-    /// replay property claimed here. A handshake without a one-time prekey
-    /// would have none (its root key re-derives identically on every replay),
-    /// so it is never answered, also when this device holds no one-time
-    /// prekey (tracker X-6); the wire format keeps the form, and an initiator
-    /// still builds it from a bundle without one, which is then refused.
+    /// replay property claimed here (tracker X-6).
     ///
     /// # Refusals
     ///
@@ -372,21 +404,28 @@ impl ArciumCore {
     /// after this handshake passed the prekey rules above and only while the
     /// prekey record is still the one it passed them against. The one-time
     /// prekey the old session consumed stays consumed. Any other session is
-    /// refused as above.
+    /// refused as above. (The switch to version 2 retires every session a
+    /// version-1 build stored, these included, so after it none is left:
+    /// `switch.rs`.)
     pub fn establish_session_responder(
         &self,
         session_id: u64,
         initiator_handshake: Vec<u8>,
     ) -> Result<(), CoreError> {
+        self.require_switched()?;
         let identity = self.require_identity()?;
         let our_identity_pk = PublicKey::from(&identity.dh_key).to_bytes();
         let handshake = unpack_initiator_handshake(&initiator_handshake)?;
         let (mut store, messenger) = self.lock()?;
-        if pinned(&store, &handshake.identity_pk.to_bytes())?.is_none() {
+        let peer = handshake.identity_pk.to_bytes();
+        if pinned(&store, &peer)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
+        if failed_first::spent(&store, &peer, &handshake.prekey_id)? {
+            return Err(CoreError::StaleSignedPrekey);
+        }
         messenger
             .record_provisional_handshake(
                 &mut store,
@@ -410,6 +449,8 @@ impl ArciumCore {
 // where export applies to every method regardless of Rust-level visibility.
 impl ArciumCore {
     /// Locks the store, then the messenger (the only lock order used).
+    /// Every messaging operation goes through here, so it is closed until
+    /// the store has been switched to version 2 (`require_switched`).
     #[allow(clippy::type_complexity)]
     fn lock(
         &self,
@@ -420,6 +461,7 @@ impl ArciumCore {
         ),
         CoreError,
     > {
+        self.require_switched()?;
         let poisoned = |_| CoreError::Storage {
             msg: "mutex poisoned".into(),
         };
@@ -450,8 +492,9 @@ impl ArciumCore {
     /// docs/S2-B2-DURABLE-MESSAGING.md section 4c). It is checked against
     /// this device's prekeys first, by the rules of
     /// `establish_session_responder`, and refused with the same errors when
-    /// it cannot be answered, and with `UnknownContact` when its initiator is
-    /// not a pinned contact. Nothing is consumed and no session changes.
+    /// it cannot be answered (a pair worn out by this initiator's failed
+    /// first messages included, `failed_first`), and with `UnknownContact`
+    /// when its initiator is not a pinned contact. Nothing is consumed and no session changes.
     /// The record has no authority: nothing is derived from it until a
     /// message authenticates under it (`beside_authenticates`).
     pub(crate) fn record_handshake_beside(
@@ -463,11 +506,15 @@ impl ArciumCore {
         let our_identity_pk = PublicKey::from(&identity.dh_key).to_bytes();
         let handshake = unpack_initiator_handshake(initiator_handshake)?;
         let (mut store, messenger) = self.lock()?;
-        if pinned(&store, &handshake.identity_pk.to_bytes())?.is_none() {
+        let peer = handshake.identity_pk.to_bytes();
+        if pinned(&store, &peer)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
+        if failed_first::spent(&store, &peer, &handshake.prekey_id)? {
+            return Err(CoreError::StaleSignedPrekey);
+        }
         messenger
             .record_handshake_beside(
                 &mut store,
@@ -492,13 +539,18 @@ impl ArciumCore {
     /// confirmation, it cannot. The cost: another contact's first contact
     /// or restart in flight under the old prekey is refused once and made
     /// again, its texts reading `NotDelivered` (a restart a contact made
-    /// while this device ran an earlier build is one). The previous signed
-    /// prekey goes too (`PrekeyRecord::renew_one_time_prekey`), and the
-    /// round's rotation check then rotates the signed prekey ((E),
-    /// `plan_rotation`).
+    /// while this device ran an earlier build is one). The previous pair
+    /// goes too (`PrekeyRecord::renew_one_time_prekey`), and the round's
+    /// rotation check then rotates the pair ((E), `plan_rotation`).
     /// With no prekey record yet, only the mark is written. A mark that
     /// cannot be read counts as written: it must not stop every round.
+    ///
+    /// Since the switch to version 2 this replaces nothing on a store a
+    /// version-1 build wrote: the switch deletes that build's prekey record
+    /// (`switch.rs`), so the first round after it finds none here and only
+    /// writes the mark, before its maintenance makes the new record.
     pub(crate) fn replace_prekey_once(&self) -> Result<(), CoreError> {
+        self.require_switched()?;
         let mut store = self.store.lock().map_err(|_| CoreError::Storage {
             msg: "mutex poisoned".into(),
         })?;
@@ -533,22 +585,35 @@ impl ArciumCore {
     }
 
     /// Creates this device's prekey record if none exists, or rotates its
-    /// signed prekey if that is due at `now` (Unix seconds of this device's
-    /// clock; `plan_rotation`, tracker R-6), in one transaction that reads
-    /// the record again under the write lock, so two instances on one
-    /// database create it once and rotate it once. Nothing is written when
-    /// nothing is due; `true` when it wrote. A record that cannot be read is
-    /// an error: the round fails, as its export would.
+    /// pair if that is due at `now` (Unix seconds of this device's clock;
+    /// `plan_rotation`, tracker R-6), or early, without keeping a previous
+    /// pair, if a contact's failed first messages wore out the current or
+    /// the previous pair and the limit allows it (`failed_first`, N2). One
+    /// transaction reads the record again under the write lock, so two
+    /// instances on one database create it once and rotate it once. Nothing
+    /// is written when nothing is due; `true` when it wrote. A record that
+    /// cannot be read is an error: the round fails, as its export would.
     pub(crate) fn maintain_prekeys(&self, now: u64) -> Result<bool, CoreError> {
+        self.require_switched()?;
         let identity = self.require_identity()?;
         let mut store = self.store.lock().map_err(|_| CoreError::Storage {
             msg: "mutex poisoned".into(),
         })?;
+        // Listed outside the transaction, which cannot list; read again in
+        // it. Usually empty.
+        let counts = failed_first::listed(&store)?;
+        let early_due = |record: &PrekeyRecord, get: &dyn Fn(&str) -> Result<Vec<u8>, StorageError>| {
+            Ok::<_, CoreError>(
+                failed_first::worn_out(record, &counts, get)?
+                    && failed_first::early_rotation_allowed(get(failed_first::EARLY_ROTATION_KEY), now)?,
+            )
+        };
         // Most rounds have nothing to do: a plain read first, so they take
         // no write lock (as before rotation existed).
         match store.get(PREKEYS_KEY) {
             Ok(bytes) => {
-                if plan_rotation(&unpack_prekeys(&Zeroizing::new(bytes))?, now).is_none() {
+                let record = unpack_prekeys(&Zeroizing::new(bytes))?;
+                if plan_rotation(&record, now).is_none() && !early_due(&record, &|k| store.get(k))? {
                     return Ok(false);
                 }
             }
@@ -562,8 +627,14 @@ impl ArciumCore {
         let record = match tx.get(PREKEYS_KEY) {
             Ok(bytes) => {
                 let mut record = unpack_prekeys(&Zeroizing::new(bytes))?;
-                let Some(rotation) = plan_rotation(&record, now) else {
-                    return Ok(false);
+                let rotation = if early_due(&record, &|k| tx.get(k))? {
+                    tx.put(failed_first::EARLY_ROTATION_KEY, &now.to_be_bytes())?;
+                    Rotation { keep_previous: false }
+                } else {
+                    let Some(rotation) = plan_rotation(&record, now) else {
+                        return Ok(false);
+                    };
+                    rotation
                 };
                 rotate_signed_prekey(&mut record, &identity, rotation);
                 record
@@ -578,19 +649,19 @@ impl ArciumCore {
         Ok(true)
     }
 
-    /// Records that the relay accepted a bundle naming the signed prekey
-    /// `spk` at `now`, if that is the current signed prekey and no
-    /// acceptance of it was recorded yet: from then on it ages
-    /// (`plan_rotation`). Opens a transaction only when it writes, and reads
-    /// the record again inside it.
+    /// Records that the relay accepted a bundle naming the pair `prekey_id`
+    /// at `now`, if that is the current pair and no acceptance of it was
+    /// recorded yet: from then on it ages (`plan_rotation`). Opens a
+    /// transaction only when it writes, and reads the record again inside
+    /// it.
     pub(crate) fn note_prekeys_published(
         &self,
-        spk: &[u8; SPK_ID_LEN],
+        prekey_id: &[u8; PREKEY_ID_V2_LEN],
         now: u64,
     ) -> Result<(), CoreError> {
+        self.require_switched()?;
         let due = |record: &PrekeyRecord| {
-            record.published_at == PUBLISHED_NOT_YET
-                && spk_id(record.signed_prekey_pk().as_bytes()) == *spk
+            record.published_at == PUBLISHED_NOT_YET && record.current.id() == *prekey_id
         };
         #[cfg(test)]
         if prekey_hooks::fail_note() {
@@ -616,21 +687,18 @@ impl ArciumCore {
         Ok(())
     }
 
-    /// Whether `handshake` from `peer` is the handshake this device's latest
-    /// responder session with `peer` came from, in any encoding that derives
-    /// the same keys ([`handshake_identity`], [`accepted_handshake_key`]).
-    /// `false` if it does not parse, and if no such session was recorded:
-    /// none exists, an older build stored it, or the record cannot be read
+    /// Whether `handshake` from `peer` is, byte for byte, the handshake this
+    /// device's latest responder session with `peer` came from
+    /// ([`handshake_identity`], [`accepted_handshake_key`]). `false` if no
+    /// such session was recorded: none exists, or the record cannot be read
     /// (which must not stop a round).
     pub(crate) fn is_accepted_handshake(&self, peer: &[u8; 32], handshake: &[u8]) -> Result<bool, CoreError> {
-        let Ok(parsed) = unpack_initiator_handshake(handshake) else {
-            return Ok(false);
-        };
+        self.require_switched()?;
         let store = self.store.lock().map_err(|_| CoreError::Storage {
             msg: "mutex poisoned".into(),
         })?;
         match store.get(&accepted_handshake_key(peer)) {
-            Ok(bytes) => Ok(bytes.as_slice() == handshake_identity(&parsed)),
+            Ok(bytes) => Ok(bytes.as_slice() == handshake_identity(handshake)),
             Err(StorageError::NotFound | StorageError::Decryption) => Ok(false),
             Err(e) => Err(e.into()),
         }
@@ -641,16 +709,20 @@ impl ArciumCore {
     /// first message under a handshake recorded beside that session. X3DH
     /// runs from the recorded handshake against the prekeys held now,
     /// checked again by the same rules as for a promotion, with the one-time
-    /// prekey only read, and the message is decrypted on that result in
-    /// memory (`Messenger::first_message_authenticates`). Nothing is written
-    /// or consumed: the session, the recorded handshake and the prekey
-    /// record stay exactly as they are.
+    /// prekey only read, and against `peer`'s pinned card read now; the
+    /// message is decrypted on that result in memory
+    /// (`Messenger::first_message_authenticates`). Nothing is written or
+    /// consumed but, when the message does not authenticate, the count of
+    /// first messages that failed under the pair (`failed_first`, N2): the
+    /// session, the recorded handshake and the prekey record stay exactly as
+    /// they are.
     ///
     /// `false` when no handshake is recorded beside the session, when it
-    /// names another peer, and when it can no longer be answered (its
-    /// one-time prekey was consumed, or its signed prekey is neither the
-    /// current nor the previous one): without that key no message can
-    /// authenticate under it here.
+    /// names another peer, when `peer` is not pinned, when it can no longer
+    /// be answered (its one-time prekey was consumed, or its pair is neither
+    /// the current nor the previous one): without that key no message can
+    /// authenticate under it here; and when `peer` wore the pair out with
+    /// failed first messages: nothing is decapsulated then.
     pub(crate) fn beside_authenticates(
         &self,
         session_id: u64,
@@ -658,7 +730,7 @@ impl ArciumCore {
         wire: &[u8],
     ) -> Result<bool, CoreError> {
         let identity = self.require_identity()?;
-        let (store, messenger) = self.lock()?;
+        let (mut store, messenger) = self.lock()?;
         let map = |e| CoreError::messaging(session_id, e);
         let Some(provisional) = messenger
             .provisional_handshake(&store, session_id)
@@ -673,21 +745,28 @@ impl ArciumCore {
         if handshake.identity_pk.to_bytes() != *peer {
             return Ok(false);
         }
+        let Some(card) = pinned(&store, peer)? else {
+            return Ok(false);
+        };
         let record = unpack_prekeys(&Zeroizing::new(store.get(PREKEYS_KEY)?))?;
         let Ok(which) = check_answerable(&record, &handshake) else {
             return Ok(false);
         };
+        if failed_first::spent(&store, peer, &handshake.prekey_id)? {
+            return Ok(false);
+        }
+        let Some((_, opk_sk)) = record.opk.as_ref() else {
+            return Ok(false);
+        };
+        let session = responder_session(&identity, &card, record.pair(which)?, opk_sk, &handshake)?;
         let our_identity_pk = PublicKey::from(&identity.dh_key);
-        let session = responder_session(
-            &identity,
-            our_identity_pk,
-            record.signed_prekey(which)?,
-            record.opk.as_ref().map(|(_, sk)| sk),
-            &handshake,
-        )?;
-        messenger
+        let authenticates = messenger
             .first_message_authenticates(our_identity_pk.to_bytes(), session, wire)
-            .map_err(map)
+            .map_err(map)?;
+        if !authenticates {
+            failed_first::note_failure(&mut store, peer, &handshake.prekey_id)?;
+        }
+        Ok(authenticates)
     }
 
     /// A `HANDSHAKE_REFUSAL_V1` from this device for `handshake`,

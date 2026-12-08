@@ -59,7 +59,9 @@ const FLAG_CONFLICT_BEFORE_OPTION_A: u8 = 1;
 /// The peer's published bundle names keys other than its pinned card.
 const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// Do not start a session: wait for the peer's handshake (set when this
-/// device resolved a conflict).
+/// device resolved a conflict, and by the switch to version 2 where this
+/// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
+/// once a session the peer holds exists, and by `reset_session`.
 const FLAG_ACCEPT_ONLY: u8 = 4;
 /// A handshake from the peer was refused.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
@@ -69,9 +71,19 @@ const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 /// until they send the contact a text or reset the session themselves.
 const FLAG_PEER_RESET: u8 = 32;
 /// Start a session with the contact at the next round even with no text
-/// queued: the user reset the session (`reset_session`). Cleared once a
-/// session exists.
+/// queued: the user reset the session (`reset_session`), or the switch to
+/// version 2 found this device's identity key the greater
+/// ([`switch_meta_writes`]). Cleared once a session exists.
 const FLAG_RESTART: u8 = 64;
+/// Every flag above: each describes a session, or a bundle or handshake of
+/// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
+const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
+    | FLAG_IDENTITY_MISMATCH
+    | FLAG_ACCEPT_ONLY
+    | FLAG_HANDSHAKE_REFUSED
+    | FLAG_CONFLICT
+    | FLAG_PEER_RESET
+    | FLAG_RESTART;
 
 /// Where a history entry stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -172,7 +184,10 @@ pub enum ChatSessionState {
     /// A session exists here, but no message from the peer has authenticated
     /// under it yet: this device started it and the peer has not answered.
     AwaitingPeer,
-    /// This device resolved a conflict and waits for the peer's handshake.
+    /// This device waits for the peer's handshake and starts no session of
+    /// its own: it resolved a conflict, or the switch to version 2 left the
+    /// first session to the peer (the device with the greater identity
+    /// key). `reset_session` ends the wait.
     AwaitingPeerSession,
     /// A message from the peer authenticated under this session and was
     /// committed here — the only thing that establishes a session.
@@ -203,9 +218,10 @@ pub struct Conversation {
     /// the user sends the contact a text or resets the session.
     pub peer_reset: bool,
     /// Why a session with the contact cannot be started now (its keys are
-    /// not on the relay; its bundle is of a newer version), or that its
-    /// handshake is of a newer version (`NOTE_PEER_NEWER_RESPONDER`), if
-    /// known; empty otherwise. Any of these can show with no text queued
+    /// not on the relay; its bundle is of an older or a newer version), or
+    /// that its handshake is of an older or a newer version
+    /// (`NOTE_PEER_OLDER_RESPONDER`, `NOTE_PEER_NEWER_RESPONDER`), if known;
+    /// empty otherwise. Any of these can show with no text queued
     /// (after a reset, or after texts were given up), so the app heads it
     /// "Messages are queued:" only while a text is queued.
     pub note: String,
@@ -592,8 +608,8 @@ pub(super) fn restart_after_refusal(
         Ok(()) | Err(CoreError::SessionAlreadyExists { .. }) => Ok(()),
         Err(e) if matches!(e, CoreError::Storage { .. }) => Err(e),
         Err(e) => {
-            if matches!(e, CoreError::UnsupportedProtocolVersion { .. }) {
-                set_note(messenger, peer, NOTE_PEER_NEWER)?;
+            if let CoreError::UnsupportedProtocolVersion { version, .. } = e {
+                set_note(messenger, peer, version_note(version, false))?;
             }
             report.errors.push(format!("restarting the session: {e}"));
             Ok(())
@@ -601,15 +617,98 @@ pub(super) fn restart_after_refusal(
     }
 }
 
-/// The note when the contact's bundle is of a version or suite this build
-/// does not support. No link and no version: the relay can serve such a
-/// bundle (docs/NET-MESSAGING.md, section 8).
+/// The note when the contact's bundle is of a later version, or of a suite
+/// this build does not support. No link and no version: the relay can
+/// serve such a bundle (docs/NET-MESSAGING.md, section 8).
 pub(super) const NOTE_PEER_NEWER: &str =
     "this contact uses a newer version of the app: update this app to write to them";
-/// The note when a pinned contact's handshake is of a version or suite this
-/// build does not support.
+/// The note when a pinned contact's handshake is of a later version, or of a
+/// suite this build does not support.
 pub(super) const NOTE_PEER_NEWER_RESPONDER: &str =
     "this contact uses a newer version of the app: update this app to talk to them";
+/// The note when the contact's bundle is of an earlier version than this
+/// build's (version 1): no session is started, and texts stay queued
+/// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 8).
+pub(super) const NOTE_PEER_OLDER: &str =
+    "this contact uses an older version of the app: they have to update it before you can write to them";
+/// The note when a pinned contact's handshake is of an earlier version than
+/// this build's: it is refused with reason 4.
+pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
+    "this contact uses an older version of the app: they have to update it before you can talk to them";
+
+/// Which note a bundle (`responder` false) or a handshake (`responder`
+/// true) of `version`, which this build does not support, calls for: the
+/// contact has to update for an earlier version, this app for a later one
+/// (or for an unknown suite of this version). The version byte is read
+/// before anything authenticates it; it only chooses the wording, so a
+/// relay that forges it gets a wrong note and nothing else (design
+/// section 8).
+pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
+    match (version < crate::PROTOCOL_VERSION_V2, responder) {
+        (true, false) => NOTE_PEER_OLDER,
+        (true, true) => NOTE_PEER_OLDER_RESPONDER,
+        (false, false) => NOTE_PEER_NEWER,
+        (false, true) => NOTE_PEER_NEWER_RESPONDER,
+    }
+}
+
+/// The chat records' part of the switch to version 2
+/// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7), for the contacts `peers` of
+/// the device whose identity key is `our`: for each, the chat record with
+/// every session flag ([`SESSION_FLAGS`]) and the note cleared, since each
+/// describes a session, or a bundle or handshake of one, that is gone; and
+/// with the flag that decides who starts the first session after the switch
+/// (owner's decision Р58 а): [`FLAG_RESTART`] where `our` is the greater
+/// key (by the byte comparison `resolve_session_conflict` uses), so that
+/// device starts it at its next round, with no text needed;
+/// [`FLAG_ACCEPT_ONLY`] where it is the smaller, so that device waits for
+/// the contact's handshake (`AwaitingPeerSession`) and starts no session of
+/// its own, until a session exists or its user resets the session
+/// (`reset_session`). Two devices with texts queued at the switch so start
+/// one session, not two that conflict. After it the usual rule applies
+/// again: both flags are cleared once a session the contact holds exists.
+///
+/// Returned as writes that commit only if the record is still what was
+/// read here (or still absent: a contact without a chat record gets one).
+/// A record that cannot be read or decoded is left as it is: every reader
+/// refuses it anyway (`corrupt("meta")`). The name, the history counters
+/// and every other field stay.
+pub(crate) fn switch_meta_writes(
+    store: &core_storage::EncryptedStore,
+    our: &[u8; 32],
+    peers: &[[u8; 32]],
+) -> Result<Vec<SideWrite>, CoreError> {
+    let mut out = Vec::new();
+    for peer in peers {
+        let key = meta_key(peer);
+        let old = match store.get(&key) {
+            Ok(bytes) => Some(bytes),
+            Err(StorageError::NotFound) => None,
+            Err(StorageError::Decryption) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let mut meta = match &old {
+            Some(bytes) => match Meta::decode(bytes) {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            },
+            None => Meta::default(),
+        };
+        let first = if our > peer { FLAG_RESTART } else { FLAG_ACCEPT_ONLY };
+        meta.flags = (meta.flags & !SESSION_FLAGS) | first;
+        meta.note.clear();
+        let new = Zeroizing::new(meta.encode());
+        let write = match old {
+            Some(bytes) if bytes == *new => continue,
+            Some(bytes) => SideWrite::replace(key, Zeroizing::new(bytes), new),
+            None => SideWrite::insert(key, new),
+        };
+        out.push(write.map_err(|_| CoreError::Storage {
+            msg: "chat meta key is reserved".into(),
+        })?);
+    }
+    Ok(out)
+}
 
 /// Sets the note for `peer`; cleared where every note is.
 pub(super) fn set_note(messenger: &NetworkMessenger, peer: &[u8; 32], note: &str) -> Result<(), CoreError> {
@@ -683,6 +782,7 @@ impl NetworkMessenger {
     /// date with the local stores first (received texts, receipts, queued
     /// texts a session now exists for); nothing is sent or fetched.
     pub fn chat_entries(&self, peer: Vec<u8>) -> Result<Vec<ChatEntry>, CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
         self.refresh(&key)?;
@@ -702,6 +802,7 @@ impl NetworkMessenger {
         before_seq: Option<u64>,
         limit: u32,
     ) -> Result<Vec<ChatEntry>, CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
         if !(1..=MAX_PAGE).contains(&limit) {
@@ -744,6 +845,7 @@ impl NetworkMessenger {
         app_id: Vec<u8>,
         text: String,
     ) -> Result<ChatEntry, CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         let maybe_recorded = || CoreError::RepeatableOutcomeUnknown {
             session_id: handle_of(&key),
@@ -854,6 +956,7 @@ impl NetworkMessenger {
     /// `UnknownContact` if the contact is not (or no longer) pinned; an
     /// `InvalidArgument` if the history has no outgoing text with this id.
     pub fn cancel_text(&self, peer: Vec<u8>, app_id: Vec<u8>) -> Result<ChatEntry, CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
         let client = client_id::text(&app_id);
@@ -920,6 +1023,7 @@ impl NetworkMessenger {
     /// one sent while this runs) is abandoned with it and ends `NotDelivered`.
     /// Every step repeats safely after a crash; calling it again completes it.
     pub fn resolve_session_conflict(&self, peer: Vec<u8>) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
         let meta = self.meta(&key)?;
@@ -969,6 +1073,7 @@ impl NetworkMessenger {
     /// process death part way is not completed by itself: calling it again
     /// completes it. Works without a connection.
     pub fn reset_session(&self, peer: Vec<u8>) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
         if self.meta(&key)?.flags & FLAG_CONFLICT != 0 {
@@ -1024,6 +1129,7 @@ impl NetworkMessenger {
     /// pinned, but not every call checks the card); so do not run the two
     /// concurrently. The Android app runs both on its one sync thread.
     pub fn delete_contact(&self, peer: Vec<u8>) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         let handle = handle_of(&key);
         // Forgetting is refused while a commit on the handle has an unknown
@@ -1037,6 +1143,7 @@ impl NetworkMessenger {
                 open_key(&key),
                 accepted_handshake_key(&key),
                 crate::network::far_wait_key(handle),
+                crate::failed_first::failed_first_key(&key),
             ];
             also.extend(store.list_keys_with_prefix(&entry_namespace(&key))?);
             // Each index key with an empty last part is this contact's prefix
@@ -1116,6 +1223,7 @@ fn merge(into: &mut SyncReport, r: SyncReport) {
 
 impl NetworkMessenger {
     fn sync_conversations_round(&self, report: &mut SyncReport) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let peers: Vec<[u8; 32]> = self
             .core
             .contacts()?
@@ -1163,8 +1271,8 @@ impl NetworkMessenger {
                               they have to open the app while connected"
                         .into();
                 })?,
-                Err(CoreError::UnsupportedProtocolVersion { .. }) => {
-                    set_note(self, peer, NOTE_PEER_NEWER)?
+                Err(CoreError::UnsupportedProtocolVersion { version, .. }) => {
+                    set_note(self, peer, version_note(version, false))?
                 }
                 Err(CoreError::PeerIdentityMismatch) => {
                     self.update_meta(peer, |m| m.flags |= FLAG_IDENTITY_MISMATCH)?

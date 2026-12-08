@@ -90,15 +90,18 @@ impl NetworkMessenger {
                 }
             }
             // A handshake of a version or suite this build does not
-            // support, from a pinned contact: the contact runs a later
-            // build. It is refused with reason 4, so that build learns why
-            // (instead of retransmitting into silence), within the same
-            // per-contact limit as every refusal, and the user is told to
-            // update, only when a refusal is queued: a flood within the limit
+            // support, from a pinned contact: the contact runs an earlier
+            // build (version 1) or a later one. It is refused with reason 4,
+            // never answered with a session of that version (design section
+            // 8, rule 2), so that build learns why (instead of
+            // retransmitting into silence), within the same per-contact
+            // limit as every refusal, and the user is told who has to
+            // update (`chat::version_note`, by the unauthenticated version
+            // byte), only when a refusal is queued: a flood within the limit
             // writes nothing. A stranger's (above) gets no answer.
             Envelope::UnsupportedHandshake { body, .. } => {
                 if self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)? {
-                    chat::set_note(self, &sender, chat::NOTE_PEER_NEWER_RESPONDER)?;
+                    chat::set_note(self, &sender, chat::version_note(body[0], true))?;
                 }
                 report.dropped += 1;
                 Ok(Fate::Delete)
@@ -334,14 +337,14 @@ impl NetworkMessenger {
     /// consumed it, or a confirmation of our own session replaced it) gives
     /// that restart up and makes it again from the current bundle. Without
     /// the refusal it would wait for good. Never refused: a late
-    /// retransmission of the handshake our responder session came from
-    /// (`ArciumCore::is_accepted_handshake`, which also knows it in another
-    /// encoding a relay put in its place), whose one-time prekey we consumed
-    /// when we accepted it. The contact retransmits it until our receipt
-    /// arrives, and a refusal naming it would end the session the contact
-    /// has just made. A responder session stored by an older build has no
-    /// such record: then the handshake is refused, which ends the contact's
-    /// session only if our receipt has not reached it yet. No error is
+    /// retransmission of the handshake our responder session came from,
+    /// byte for byte (`ArciumCore::is_accepted_handshake`; in version 2 a
+    /// session is made from exactly the bytes of its handshake), whose
+    /// one-time prekey we consumed when we accepted it. The contact
+    /// retransmits it until our receipt arrives, and a refusal naming it
+    /// would end the session the contact has just made. A copy whose bytes
+    /// a relay changed is refused, and the refusal names those bytes, which
+    /// the contact's handshake is not: the contact drops it. No error is
     /// reported: nothing here needs this user.
     fn record_restart(
         &self,

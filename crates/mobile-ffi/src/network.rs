@@ -35,7 +35,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use core_crypto::spk_id::spk_id;
 use core_storage::StorageError;
 use relay::address::{AddressError, RelayAddress, ADDRESS_PREFIX};
 use relay::client::{ClientError, Connection, Connector, TcpConnector};
@@ -509,15 +508,19 @@ impl NetworkMessenger {
     /// not replaced here, except once, the first time on a store an earlier
     /// build wrote (`ArciumCore::replace_prekey_once`).
     pub fn publish_prekeys(&self) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let mut conn = self.connect_owner()?;
         self.put_bundle(&mut conn)
     }
 
     /// Starts a session with the pinned contact `peer`: fetches its bundle,
-    /// refuses it with `PeerIdentityMismatch` unless both identity keys equal
-    /// the pinned card, runs X3DH, and commits the session with an OPEN
+    /// refuses it with `UnsupportedProtocolVersion` unless it is of version
+    /// 2 (a contact that has not updated yet publishes version 1) and with
+    /// `PeerIdentityMismatch` unless both identity keys equal the pinned
+    /// card, runs X3DH version 2, and commits the session with an OPEN
     /// message. The handshake and the OPEN message are sent by `sync`.
     pub fn start_session(&self, peer: Vec<u8>) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         let peer = peer_key(&peer)?;
         let card = self.require_contact(&peer)?;
         let handle = handle_of(&peer);
@@ -562,6 +565,7 @@ impl NetworkMessenger {
         text: Vec<u8>,
     ) -> Result<SentText, CoreError> {
         let text = Zeroizing::new(text);
+        self.core.require_switched()?;
         let peer = peer_key(&peer)?;
         self.require_contact(&peer)?;
         if client_message_id.is_empty() || client_message_id.len() > 63 {
@@ -581,6 +585,7 @@ impl NetworkMessenger {
     /// delivery to the application is at least once, and `message_id`
     /// identifies a repeat.
     pub fn received_texts(&self, peer: Vec<u8>) -> Result<Vec<ReceivedText>, CoreError> {
+        self.core.require_switched()?;
         // The application's copy of each text is made here, at the boundary,
         // and nowhere earlier.
         Ok(self
@@ -602,6 +607,7 @@ impl NetworkMessenger {
     /// would leave its sender waiting, since a repeated message is answered
     /// only if the original was (`receipt_again`).
     pub fn mark_read(&self, peer: Vec<u8>, message_id: Vec<u8>) -> Result<bool, CoreError> {
+        self.core.require_switched()?;
         let key = peer_key(&peer)?;
         let handle = handle_of(&key);
         if let Ok(id) = <[u8; 32]>::try_from(message_id.as_slice()) {
@@ -620,6 +626,7 @@ impl NetworkMessenger {
 
     /// Ids of own texts to `peer` still waiting for the peer's receipt.
     pub fn undelivered(&self, peer: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreError> {
+        self.core.require_switched()?;
         let handle = handle_of(&peer_key(&peer)?);
         Ok(self
             .core
@@ -633,7 +640,9 @@ impl NetworkMessenger {
     /// One round with the relay: publish the bundle, (re)send whatever is
     /// pending, fetch this device's mailbox and process it, send the receipts
     /// that produced. Local state stays consistent whatever fails; the report
-    /// lists the failures.
+    /// lists the failures. No round runs before the store has been switched
+    /// to version 2 (`ArciumCore::require_switched`): the report then holds
+    /// that error, and nothing was sent or fetched.
     pub fn sync(&self) -> SyncReport {
         let mut report = SyncReport::default();
         let mut relay_refusals = RelayRefusals::default();
@@ -846,17 +855,14 @@ impl NetworkMessenger {
         self.core.maintain_prekeys(now)?;
         crash_point("bundle_after_maintain");
         let bundle = self.core.export_prekey_bundle()?;
-        let spk = bundle
-            .get(68..100)
-            .and_then(|pk| <[u8; 32]>::try_from(pk).ok())
-            .map(|pk| spk_id(&pk))
-            .ok_or_else(|| CoreError::Storage {
-                msg: "exported bundle is malformed".into(),
-            })?;
+        let parsed = unpack_prekey_bundle(&bundle).map_err(|_| CoreError::Storage {
+            msg: "exported bundle is malformed".into(),
+        })?;
+        let pair = crate::prekey_id_v2(&parsed.signed_prekey_pk, &parsed.pq_prekey_pk);
         conn.put_bundle(self.core.our_identity_pk()?, bundle)
             .map_err(network)?;
         crash_point("bundle_after_put");
-        self.core.note_prekeys_published(&spk, now)
+        self.core.note_prekeys_published(&pair, now)
     }
 
     /// Contacts that have a session, with its handle.
@@ -873,6 +879,7 @@ impl NetworkMessenger {
     }
 
     fn sync_round(&self, report: &mut SyncReport, relay_refusals: &mut RelayRefusals) -> Result<(), CoreError> {
+        self.core.require_switched()?;
         // Taken, so that a round that fails anywhere starts the next one
         // from the beginning; set again below only by a round cut short.
         let from = std::mem::take(&mut *self.resume.lock().expect("resume"));

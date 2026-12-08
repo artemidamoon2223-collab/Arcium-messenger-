@@ -428,6 +428,18 @@ fn failed_checks_beside_an_established_session_are_counted_up_to_the_bound() {
     let sender = key_of(&alice);
     let forged = super::handshake_from_public(&sender, &bundle);
     inject(&addr, &bob, Envelope::Handshake { sender, handshake: forged }.encode());
+    // Messages that cannot be a session's first one are not tried beside
+    // it (`responder::can_be_first`).
+    for n in 1..=FAILED_FIRST_BOUND {
+        let mut wire = forged_first();
+        wire[36..40].copy_from_slice(&n.to_be_bytes());
+        inject(&addr, &bob, Envelope::Message { sender, wire }.encode());
+    }
+    let before = decapsulations::count();
+    bob.net.sync();
+    assert_eq!(decapsulations::count() - before, 0, "not tried");
+    assert!(counts(&bob.core, &alice.pk).is_empty());
+
     for _ in 0..2 * FAILED_FIRST_BOUND {
         inject(&addr, &bob, Envelope::Message { sender, wire: forged_first() }.encode());
     }
@@ -448,6 +460,72 @@ fn failed_checks_beside_an_established_session_are_counted_up_to_the_bound() {
         .unwrap()
         .iter()
         .any(|e| !e.outgoing && e.text.0.starts_with("still the session")));
+    relay.stop();
+}
+
+/// After this device's session with a contact is gone (as the switch to
+/// version 2 retires every one), the relay still holds messages of it, and
+/// the contact's handshake and first message of a new session come after
+/// them, in one mailbox listing. Only a message that can be the first one
+/// of a session is tried as one (`responder::can_be_first`): the old ones
+/// wait, nothing is worn out, and the first message makes the session.
+/// (Before, each old message was tried under the new handshake and
+/// counted, and the eighth wore the pair out for the contact.)
+#[test]
+fn messages_of_an_older_session_waiting_with_a_new_start_wear_nothing_out() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    alice.net.chat_send(bob.pk.clone(), b"hello".to_vec(), "hello".into()).unwrap();
+    for _ in 0..3 {
+        for d in [&alice, &bob] {
+            assert!(d.net.sync_conversations().errors.is_empty());
+        }
+    }
+    let established = |a: &Device, b: &Device| a.net.conversation(b.pk.clone()).unwrap().session;
+    assert_eq!(established(&alice, &bob), ChatSessionState::Established);
+
+    // Alice writes on; Bob fetches nothing, and then his session is gone.
+    for i in 0..2 * FAILED_FIRST_BOUND {
+        alice
+            .net
+            .chat_send(bob.pk.clone(), format!("old {i}").into_bytes(), format!("old {i}"))
+            .unwrap();
+    }
+    alice.net.sync_conversations();
+    assert_eq!(stored_messages(&relay, &bob).len(), 2 * FAILED_FIRST_BOUND as usize);
+    // As the switch to version 2 retires it (`remove_session` keeps a
+    // session the peer holds).
+    let handle = local_session_handle(alice.pk.clone()).unwrap();
+    {
+        let store = bob.core.store.lock().unwrap();
+        for ns in ["session:", "handle:"] {
+            for key in store.list_keys_with_prefix(ns).unwrap() {
+                store.delete(&key).unwrap();
+            }
+        }
+    }
+    assert!(!bob.core.has_session(handle).unwrap());
+    // Alice starts again: a handshake and its first message, after them.
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    alice.net.sync_conversations();
+    assert_eq!(stored_messages(&relay, &bob).len(), 2 * FAILED_FIRST_BOUND as usize + 1);
+
+    let before = decapsulations::count();
+    bob.net.sync();
+    assert_eq!(decapsulations::count() - before, 1, "only the first message was tried");
+    assert!(counts(&bob.core, &alice.pk).is_empty(), "nothing worn out");
+    assert!(bob.core.has_session(handle).unwrap(), "the first message made the session");
+    for _ in 0..3 {
+        for d in [&alice, &bob] {
+            d.net.sync_conversations();
+        }
+    }
+    assert_eq!(established(&alice, &bob), ChatSessionState::Established);
+    assert_eq!(established(&bob, &alice), ChatSessionState::Established);
     relay.stop();
 }
 

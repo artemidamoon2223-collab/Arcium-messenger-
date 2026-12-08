@@ -1,4 +1,4 @@
-use core_crypto::ratchet::{DoubleRatchet, RatchetError};
+use core_crypto::ratchet::{DoubleRatchet, Header, RatchetError};
 use core_crypto::x3dh_v2::{
     prekey_id_v2, signed_prekey_object_v2, x3dh_initiate_v2, x3dh_respond_v2, PinnedIdentity,
     PqPrekeySecret, PqPublicKey, PrekeyBundleV2, ResponderPrekeysV2, X3dhV2Error, CIPHER_SUITE_V2,
@@ -721,14 +721,19 @@ impl ArciumCore {
     /// names another peer, when `peer` is not pinned, when it can no longer
     /// be answered (its one-time prekey was consumed, or its pair is neither
     /// the current nor the previous one): without that key no message can
-    /// authenticate under it here; and when `peer` wore the pair out with
-    /// failed first messages: nothing is decapsulated then.
+    /// authenticate under it here; when `peer` wore the pair out with
+    /// failed first messages; and when `wire` cannot be the first message
+    /// of a session (`responder::can_be_first`): nothing is decapsulated
+    /// then.
     pub(crate) fn beside_authenticates(
         &self,
         session_id: u64,
         peer: &[u8; 32],
         wire: &[u8],
     ) -> Result<bool, CoreError> {
+        if !can_be_first(wire) {
+            return Ok(false);
+        }
         let identity = self.require_identity()?;
         let (mut store, messenger) = self.lock()?;
         let map = |e| CoreError::messaging(session_id, e);

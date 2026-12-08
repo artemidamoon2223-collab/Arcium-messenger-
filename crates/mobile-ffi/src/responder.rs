@@ -101,8 +101,29 @@ pub(crate) fn responder_session(
     })
 }
 
+/// Whether `wire` can be the first message of a session this device
+/// answers as responder: the first message of the initiator's first sending
+/// chain, whose ratchet header reads `pn` = 0 and `n` = 0. A session starts
+/// there (`DoubleRatchet::init_alice`), and whatever the initiator commits
+/// first on it (OPEN, at every start: `NetworkMessenger::start_session`) is
+/// that message; it stays in the initiator's outbox, retransmitted, until
+/// the session is confirmed or given up. Only such a message is tried as a
+/// first message (one ML-KEM decapsulation each): a later message of the
+/// same session waits until the first one has made the session, and a
+/// message of another session of the contact (an older one, which the
+/// relay may still hold) is not tried at all. A message forged with this
+/// header is tried, and counted when it fails (`failed_first`).
+pub(crate) fn can_be_first(wire: &[u8]) -> bool {
+    Header::from_bytes(wire).is_ok_and(|h| h.pn == 0 && h.n == 0)
+}
+
 /// Creates the responder session for `provisional` from the initiator's
 /// first message `wire`, if it authenticates (see `establish_session_responder`).
+/// A message that cannot be the first one ([`can_be_first`]) is not tried:
+/// `NoSession`, as for a message with no session at all, so the network
+/// layer keeps it until the first message has made the session; one too
+/// short to hold a ratchet header is malformed, as before.
+///
 /// X3DH runs again from the provisional handshake against the prekeys held
 /// now, which are checked again first, and against the initiator's pinned
 /// card read now. The session is stored — together with the prekey record
@@ -123,6 +144,11 @@ pub(crate) fn accept_first_message(
     provisional: ProvisionalHandshake,
     wire: &[u8],
 ) -> Result<Received, CoreError> {
+    match Header::from_bytes(wire) {
+        Ok(header) if header.pn == 0 && header.n == 0 => {}
+        Ok(_) => return Err(CoreError::NoSession { session_id }),
+        Err(_) => return Err(CoreError::messaging(session_id, MessagingError::MalformedMessage)),
+    }
     let handshake = unpack_initiator_handshake(&provisional.handshake)?;
     let peer = provisional.peer_identity_pk;
     if handshake.identity_pk.to_bytes() != peer {

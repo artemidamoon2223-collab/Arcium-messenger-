@@ -14,7 +14,13 @@
 //!   authenticate (`accept_first_message`), and a check beside a session
 //!   that finds the message does not authenticate there
 //!   (`ArciumCore::beside_authenticates`). Each is one decapsulation, so
-//!   many messages under one recorded handshake count as many.
+//!   many messages under one recorded handshake count as many. Only a
+//!   message whose ratchet header can be that of a session's first message
+//!   is tried at all (`responder::can_be_first`), so an honest contact's
+//!   other messages (of an older session the relay still holds, or later
+//!   ones of a new session that arrive before its first) are not
+//!   decapsulated for and wear nothing out; a relay can forge that header,
+//!   and the bound covers it.
 //! - **The bound.** Once [`FAILED_FIRST_BOUND`] are counted for a contact
 //!   and a pair, nothing more is decapsulated for that contact under that
 //!   pair ([`spent`]): its handshakes are refused as naming a stale pair

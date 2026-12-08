@@ -194,7 +194,8 @@ impl PrekeyPair {
         &self.signed_prekey_sk
     }
 
-    /// The PQ prekey's seed.
+    /// The PQ prekey's seed (tests read it; this module packs it).
+    #[cfg(test)]
     pub(crate) fn pq_seed(&self) -> &Zeroizing<[u8; PQ_SEED_LEN]> {
         &self.pq_seed
     }

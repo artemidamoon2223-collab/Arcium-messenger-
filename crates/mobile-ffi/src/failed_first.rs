@@ -20,7 +20,10 @@
 //!   pair ([`spent`]): its handshakes are refused as naming a stale pair
 //!   (`StaleSignedPrekey`, refusal reason 3) and its first messages are not
 //!   tried. So the relay gets at most the bound times the number of pinned
-//!   contacts decapsulations per pair.
+//!   contacts decapsulations per pair. The counts of the current and the
+//!   previous pair are kept apart: both can be answerable at once, and a
+//!   single count that started again at every change of pair would let
+//!   failures alternating between the two go on without end.
 //! - **The early rotation.** The next round's maintenance replaces a live
 //!   pair (current or previous) that some contact has worn out, keeping no
 //!   previous pair, so the worn seeds are deleted
@@ -32,11 +35,13 @@
 //!   limit holds the rotation back, a worn pair stays refused for the
 //!   contacts that wore it; the scheduled rotations go on as before.
 //! - **Where it is stored, and when it is reset.** One record per contact
-//!   ([`failed_first_key`]): the pair it counts for and the count. A
-//!   failure under another pair starts the count again for that pair, so a
-//!   rotation resets it in effect; a count for a pair that is no longer
-//!   held is never read. It goes with the contact (`delete_contact`). The
-//!   time of the last early rotation is one record of the device.
+//!   ([`failed_first_key`]): a count for each pair held when it was last
+//!   written (the current and the previous one, so at most two). Each
+//!   failure drops the counts of pairs no longer held ([`note_failure`]),
+//!   so a rotation resets them in effect; until then, a count for a pair
+//!   that is no longer held is never read. It goes with the contact
+//!   (`delete_contact`). The time of the last early rotation is one record
+//!   of the device.
 //!
 //! The bound, 8, is above what an honest contact causes: its first
 //! messages authenticate, and the failures it can cause without an attacker
@@ -59,42 +64,69 @@ pub(crate) const EARLY_ROTATION_KEY: &str = "prekeys/early-rotation";
 /// The namespace of [`failed_first_key`].
 pub(crate) const FAILED_FIRST_NAMESPACE: &str = "hsfail:";
 
-/// `FAILED_FIRST_RECORD_V1` of `peer`: version (1) = 1, the `prekey_id` of
-/// the pair it counts for (8), the count (4, big-endian). Local, never sent.
+/// `FAILED_FIRST_RECORD_V1` of `peer`: version (1) = 1, the number of
+/// counts (1) = 1 or 2, and for each the `prekey_id` of the pair it counts
+/// for (8) and the count (4, big-endian). Local, never sent.
 pub(crate) fn failed_first_key(peer: &[u8; 32]) -> String {
     let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
     format!("{FAILED_FIRST_NAMESPACE}v1/{hex}")
 }
 
 const RECORD_VERSION: u8 = 1;
-const RECORD_LEN: usize = 1 + PREKEY_ID_V2_LEN + 4;
+const ENTRY_LEN: usize = PREKEY_ID_V2_LEN + 4;
+/// The pairs held at once: the current and the previous one.
+const MAX_COUNTS: usize = 2;
 
-fn encode(prekey_id: &[u8; PREKEY_ID_V2_LEN], count: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(RECORD_LEN);
+type Counts = Vec<([u8; PREKEY_ID_V2_LEN], u32)>;
+
+fn encode(counts: &Counts) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + counts.len() * ENTRY_LEN);
     out.push(RECORD_VERSION);
-    out.extend_from_slice(prekey_id);
-    out.extend_from_slice(&count.to_be_bytes());
+    // At most `MAX_COUNTS`: `note_failure` keeps only the pairs held.
+    out.push(counts.len() as u8);
+    for (id, count) in counts {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&count.to_be_bytes());
+    }
     out
 }
 
 /// `None` for anything but a well-formed record: it then counts as none,
 /// and is replaced at the next failure.
-fn decode(bytes: &[u8]) -> Option<([u8; PREKEY_ID_V2_LEN], u32)> {
-    if bytes.len() != RECORD_LEN || bytes[0] != RECORD_VERSION {
+fn decode(bytes: &[u8]) -> Option<Counts> {
+    let (&[version, n], entries) = bytes.split_first_chunk::<2>()?;
+    let n = usize::from(n);
+    if version != RECORD_VERSION || !(1..=MAX_COUNTS).contains(&n) || entries.len() != n * ENTRY_LEN {
         return None;
     }
-    Some((
-        bytes[1..9].try_into().expect("8 bytes"),
-        u32::from_be_bytes(bytes[9..].try_into().expect("4 bytes")),
-    ))
+    Some(
+        entries
+            .chunks_exact(ENTRY_LEN)
+            .map(|e| {
+                let (id, count) = e.split_at(PREKEY_ID_V2_LEN);
+                (
+                    id.try_into().expect("8 bytes"),
+                    u32::from_be_bytes(count.try_into().expect("4 bytes")),
+                )
+            })
+            .collect(),
+    )
 }
 
-fn read(get: Result<Vec<u8>, StorageError>) -> Result<Option<([u8; PREKEY_ID_V2_LEN], u32)>, CoreError> {
+fn read(get: Result<Vec<u8>, StorageError>) -> Result<Counts, CoreError> {
     match get {
-        Ok(bytes) => Ok(decode(&bytes)),
-        Err(StorageError::NotFound | StorageError::Decryption) => Ok(None),
+        Ok(bytes) => Ok(decode(&bytes).unwrap_or_default()),
+        Err(StorageError::NotFound | StorageError::Decryption) => Ok(Counts::new()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// The ids of the pairs `record` holds: the current one, and the previous
+/// one if any.
+pub(crate) fn live_pairs(record: &PrekeyRecord) -> Vec<[u8; PREKEY_ID_V2_LEN]> {
+    let mut live = vec![record.current.id()];
+    live.extend(record.prev.as_ref().map(PrekeyPair::id));
+    live
 }
 
 /// Whether `peer` has worn out the pair `prekey_id`: nothing more is
@@ -105,23 +137,30 @@ pub(crate) fn spent(
     prekey_id: &[u8; PREKEY_ID_V2_LEN],
 ) -> Result<bool, CoreError> {
     Ok(read(store.get(&failed_first_key(peer)))?
-        .is_some_and(|(id, count)| id == *prekey_id && count >= FAILED_FIRST_BOUND))
+        .iter()
+        .any(|(id, count)| id == prekey_id && *count >= FAILED_FIRST_BOUND))
 }
 
 /// Counts one first message from `peer` under the pair `prekey_id` that did
-/// not authenticate, in its own transaction.
+/// not authenticate, in its own transaction. `live` are the pairs of the
+/// prekey record the caller answered from ([`live_pairs`]), `prekey_id`
+/// among them: the counts of other pairs are dropped, so at most two are
+/// kept.
 pub(crate) fn note_failure(
     store: &mut EncryptedStore,
     peer: &[u8; 32],
     prekey_id: &[u8; PREKEY_ID_V2_LEN],
+    live: &[[u8; PREKEY_ID_V2_LEN]],
 ) -> Result<(), CoreError> {
     let key = failed_first_key(peer);
     let tx = store.transaction()?;
-    let count = match read(tx.get(&key))? {
-        Some((id, count)) if id == *prekey_id => count.saturating_add(1),
-        _ => 1,
-    };
-    tx.put(&key, &encode(prekey_id, count))?;
+    let mut counts = read(tx.get(&key))?;
+    counts.retain(|(id, _)| live.contains(id));
+    match counts.iter_mut().find(|(id, _)| id == prekey_id) {
+        Some((_, count)) => *count = count.saturating_add(1),
+        None => counts.push((*prekey_id, 1)),
+    }
+    tx.put(&key, &encode(&counts))?;
     tx.commit()?;
     Ok(())
 }
@@ -142,13 +181,13 @@ pub(crate) fn worn_out(
     if keys.is_empty() {
         return Ok(false);
     }
-    let mut live = vec![record.current.id()];
-    live.extend(record.prev.as_ref().map(PrekeyPair::id));
+    let live = live_pairs(record);
     for key in keys {
-        if let Some((id, count)) = read(get(key))? {
-            if count >= FAILED_FIRST_BOUND && live.contains(&id) {
-                return Ok(true);
-            }
+        if read(get(key))?
+            .iter()
+            .any(|(id, count)| *count >= FAILED_FIRST_BOUND && live.contains(id))
+        {
+            return Ok(true);
         }
     }
     Ok(false)

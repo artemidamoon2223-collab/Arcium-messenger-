@@ -764,7 +764,8 @@ impl ArciumCore {
             .first_message_authenticates(our_identity_pk.to_bytes(), session, wire)
             .map_err(map)?;
         if !authenticates {
-            failed_first::note_failure(&mut store, peer, &handshake.prekey_id)?;
+            let live = failed_first::live_pairs(&record);
+            failed_first::note_failure(&mut store, peer, &handshake.prekey_id, &live)?;
         }
         Ok(authenticates)
     }

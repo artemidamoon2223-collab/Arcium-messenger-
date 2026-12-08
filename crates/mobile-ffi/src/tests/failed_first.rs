@@ -23,14 +23,24 @@ fn forged_first() -> Vec<u8> {
     wire
 }
 
-/// The count `core` holds for `peer`: the pair it counts for and how many.
-fn count(core: &ArciumCore, peer: &[u8]) -> Option<([u8; 8], u32)> {
+/// The counts `core` holds for `peer`, read from the record's bytes
+/// (version, number of counts, then the pair and the count of each), in
+/// the order of the pairs' ids. Empty without a record.
+fn counts(core: &ArciumCore, peer: &[u8]) -> Vec<([u8; 8], u32)> {
     let peer: [u8; 32] = peer.try_into().unwrap();
-    match core.store.lock().unwrap().get(&failed_first_key(&peer)) {
-        Ok(b) => Some((b[1..9].try_into().unwrap(), u32::from_be_bytes(b[9..13].try_into().unwrap()))),
-        Err(core_storage::StorageError::NotFound) => None,
+    let b = match core.store.lock().unwrap().get(&failed_first_key(&peer)) {
+        Ok(b) => b,
+        Err(core_storage::StorageError::NotFound) => return Vec::new(),
         Err(e) => panic!("{e}"),
-    }
+    };
+    assert_eq!(b[0], 1, "version");
+    assert_eq!(b.len(), 2 + 12 * usize::from(b[1]));
+    let mut out: Vec<_> = b[2..]
+        .chunks(12)
+        .map(|e| (e[..8].try_into().unwrap(), u32::from_be_bytes(e[8..].try_into().unwrap())))
+        .collect();
+    out.sort();
+    out
 }
 
 fn record_of(core: &ArciumCore) -> PrekeyRecord {
@@ -78,9 +88,9 @@ fn failed_first_messages_wear_a_pair_out_for_their_contact() {
     let alice_pk = alice.our_identity_pk().unwrap();
 
     fail_first(&bob, 7, FAILED_FIRST_BOUND - 1);
-    assert_eq!(count(&bob, &alice_pk), Some((pair, FAILED_FIRST_BOUND - 1)));
+    assert_eq!(counts(&bob, &alice_pk), [(pair, FAILED_FIRST_BOUND - 1)]);
     fail_first(&bob, 7, 1);
-    assert_eq!(count(&bob, &alice_pk), Some((pair, FAILED_FIRST_BOUND)));
+    assert_eq!(counts(&bob, &alice_pk), [(pair, FAILED_FIRST_BOUND)]);
 
     // Worn out: no more decapsulation for Alice under this pair.
     let record = read_record(&bob);
@@ -90,7 +100,7 @@ fn failed_first_messages_wear_a_pair_out_for_their_contact() {
             Err(CoreError::StaleSignedPrekey)
         ));
     }
-    assert_eq!(count(&bob, &alice_pk), Some((pair, FAILED_FIRST_BOUND)), "not counted: not tried");
+    assert_eq!(counts(&bob, &alice_pk), [(pair, FAILED_FIRST_BOUND)], "not counted: not tried");
     let first = alice.encrypt_message(1, b"genuine".to_vec()).unwrap();
     assert!(matches!(bob.receive_message(7, first), Err(CoreError::StaleSignedPrekey)));
     assert!(!bob.has_session(7).unwrap());
@@ -184,10 +194,10 @@ fn counts_are_per_contact_count_beside_a_session_and_go_with_the_contact() {
         assert!(!dave.beside_authenticates(1, &erin_pk, &forged_first()).unwrap());
     }
     let pair = record_of(&dave).current.id();
-    assert_eq!(count(&dave, &erin_pk), Some((pair, FAILED_FIRST_BOUND)));
+    assert_eq!(counts(&dave, &erin_pk), [(pair, FAILED_FIRST_BOUND)]);
     let genuine = erin.encrypt_message(1, b"erin".to_vec()).unwrap();
     assert!(!dave.beside_authenticates(1, &erin_pk, &genuine).unwrap(), "worn out: not tried");
-    assert_eq!(count(&dave, &erin_pk), Some((pair, FAILED_FIRST_BOUND)));
+    assert_eq!(counts(&dave, &erin_pk), [(pair, FAILED_FIRST_BOUND)]);
     assert!(matches!(
         dave.record_handshake_beside(1, &erin_hs),
         Err(CoreError::StaleSignedPrekey)
@@ -195,10 +205,62 @@ fn counts_are_per_contact_count_beside_a_session_and_go_with_the_contact() {
 
     // Deleting Carol deletes her count.
     let carol_pk = carol.our_identity_pk().unwrap();
-    assert!(count(&bob, &carol_pk).is_some());
+    assert!(!counts(&bob, &carol_pk).is_empty());
     let net = NetworkMessenger::new(bob.clone(), "127.0.0.1:9".into(), 0, 2000);
     net.delete_contact(carol_pk.to_vec()).unwrap();
-    assert!(count(&bob, &carol_pk).is_none());
+    assert!(counts(&bob, &carol_pk).is_empty());
+}
+
+/// The current and the previous pair can both be answered at once (after a
+/// scheduled rotation, while the one-time prekey is unchanged). Failures
+/// alternating between a handshake under each are counted apart, so each
+/// pair is worn out at the bound and nothing more is decapsulated under
+/// either; the early rotation then replaces both, and the next failure
+/// drops the counts of the pairs no longer held.
+#[test]
+fn failures_alternating_between_the_current_and_the_previous_pair_reach_the_bound() {
+    let (bob, _) = peer_with_prekeys(70);
+    let alice = fresh_core(71);
+    alice.save_identity(Identity::generate()).unwrap();
+    recorded(&bob, &alice, 7);
+    let old = record_of(&bob).current.id();
+    bob.note_prekeys_published(&old, T0).unwrap();
+    assert!(bob.maintain_prekeys(T0 + P).unwrap(), "the scheduled rotation");
+    let record = record_of(&bob);
+    let new = record.current.id();
+    assert_eq!(record.prev.as_ref().map(PrekeyPair::id), Some(old), "the old pair is kept");
+    alice.remove_session(1).unwrap();
+    let hs = alice
+        .establish_session_initiator(1, bob.export_prekey_bundle().unwrap())
+        .unwrap();
+    bob.establish_session_responder(8, hs).unwrap();
+
+    // Handle 7 holds a handshake under the previous pair, 8 one under the
+    // current pair.
+    for _ in 0..FAILED_FIRST_BOUND {
+        fail_first(&bob, 7, 1);
+        fail_first(&bob, 8, 1);
+    }
+    let mut both = vec![(old, FAILED_FIRST_BOUND), (new, FAILED_FIRST_BOUND)];
+    both.sort();
+    assert_eq!(counts(&bob, &alice.our_identity_pk().unwrap()), both);
+    for handle in [7, 8] {
+        assert!(matches!(
+            bob.receive_message(handle, forged_first()),
+            Err(CoreError::StaleSignedPrekey)
+        ));
+    }
+
+    assert!(bob.maintain_prekeys(T0 + P).unwrap(), "rotated early");
+    let after = record_of(&bob);
+    assert!(after.prev.is_none());
+    alice.remove_session(1).unwrap();
+    let hs = alice
+        .establish_session_initiator(1, bob.export_prekey_bundle().unwrap())
+        .unwrap();
+    bob.establish_session_responder(8, hs).unwrap();
+    fail_first(&bob, 8, 1);
+    assert_eq!(counts(&bob, &alice.our_identity_pk().unwrap()), [(after.current.id(), 1)]);
 }
 
 /// Over the relay: whoever can write to Bob's mailbox makes first messages
@@ -241,7 +303,7 @@ fn a_mailbox_writer_forging_first_messages_gets_one_early_rotation_per_period() 
     };
     forge(2 * FAILED_FIRST_BOUND);
     bob.net.sync();
-    assert_eq!(count(&bob.core, &alice.pk).map(|c| c.1), Some(FAILED_FIRST_BOUND));
+    assert_eq!(counts(&bob.core, &alice.pk), [(first_pair, FAILED_FIRST_BOUND)]);
     assert!(relay.stored(&key_of(&bob)).is_empty(), "every forgery was read and deleted");
 
     bob.net.sync();

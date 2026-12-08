@@ -133,6 +133,7 @@ pub(crate) fn accept_first_message(
     let card = pinned(store, &peer)?.ok_or(CoreError::UnknownContact)?;
     let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
     let mut record = unpack_prekeys(&record_bytes)?;
+    let live = failed_first::live_pairs(&record);
     let our_identity_pk = PublicKey::from(&identity.dh_key);
     let answerable = check_answerable(&record, &handshake).and_then(|which| {
         if failed_first::spent(store, &peer, &handshake.prekey_id)? {
@@ -192,7 +193,7 @@ pub(crate) fn accept_first_message(
         // Decapsulated under the pair, and not authenticated: counted
         // (N2, `failed_first`).
         Err(e @ (MessagingError::Ratchet(_) | MessagingError::MalformedMessage)) => {
-            failed_first::note_failure(store, &peer, &handshake.prekey_id)?;
+            failed_first::note_failure(store, &peer, &handshake.prekey_id, &live)?;
             Err(CoreError::messaging(session_id, e))
         }
         Err(e) => Err(CoreError::messaging(session_id, e)),

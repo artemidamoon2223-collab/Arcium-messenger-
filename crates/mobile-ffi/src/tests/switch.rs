@@ -415,14 +415,21 @@ fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
 /// first then completed the switch and wrote a record the switch deletes
 /// (its new prekey record). The second's retirement requires the marker
 /// absent, so it deletes nothing, and its switch ends finding the marker.
+/// (A store without contacts: with contacts, the second's chat records
+/// would conflict with the first's anyway.)
 #[test]
 fn a_switch_another_process_completed_meanwhile_is_not_undone() {
-    let path = copy_of(V1, "every-alice.db");
+    let path = tempdir().unwrap().keep().join("db").to_str().unwrap().to_string();
+    {
+        let store = EncryptedStore::open(&path, [1; 32]).unwrap();
+        store.put(PREKEYS_KEY, b"a version-1 prekey record").unwrap();
+    }
     let first = path.clone();
     let written = std::rc::Rc::new(std::cell::RefCell::new(None));
     let seen = written.clone();
     switch_hooks::set_before_retirement(move || {
         let core = ArciumCore::new(first, key32(1)).unwrap();
+        core.save_identity(Identity::generate()).unwrap();
         core.establish_prekeys().unwrap();
         *seen.borrow_mut() = Some(read_record(&core));
     });
@@ -644,6 +651,8 @@ fn a_refused_first_start_whose_restart_fails_is_started_again() {
     greater.net.cancel_text(smaller.pk.clone(), g_app).unwrap();
     round(&[&smaller, &greater]);
     assert_eq!(session(&greater, &smaller), ChatSessionState::AwaitingPeer, "started, no text");
+    // A round of the greater one with its own session still unconfirmed.
+    round(&[&greater]);
     smaller.core.establish_prekeys().unwrap();
     let r = smaller.net.sync_conversations();
     assert!(r.errors.iter().any(|e| e.contains("stale")), "refused: {:?}", r.errors);

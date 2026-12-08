@@ -553,6 +553,33 @@ fn an_unreadable_chat_record_does_not_end_the_message_pass() {
     relay.stop();
 }
 
+/// As above, when the contact's genuine first message authenticates beside
+/// our session (both started at once): the conflict cannot be recorded in
+/// the unreadable chat record. That is reported, and the message pass goes
+/// on: the message is read and deleted (the contact retransmits it).
+#[test]
+fn an_unreadable_chat_record_does_not_end_the_pass_when_a_conflict_is_found() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    alice.net.publish_prekeys().unwrap();
+    bob.net.publish_prekeys().unwrap();
+    bob.net.start_session(alice.pk.clone()).unwrap();
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    alice.net.sync();
+    assert_eq!(stored_messages(&relay, &bob).len(), 1, "Alice's first message");
+    let meta = format!("chat-meta:v1/{}", alice.pk.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    bob.core.store.lock().unwrap().put(&meta, b"not a chat record").unwrap();
+    let before = decapsulations::count();
+    let r = bob.net.sync();
+    assert_eq!(decapsulations::count() - before, 1, "checked beside Bob's session");
+    assert!(r.errors.iter().any(|e| e.contains("recording a session conflict")), "{:?}", r.errors);
+    assert!(stored_messages(&relay, &bob).is_empty(), "read and deleted");
+    relay.stop();
+}
+
 fn key_of(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
 }

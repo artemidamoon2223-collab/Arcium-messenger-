@@ -218,10 +218,14 @@ impl NetworkMessenger {
                 // abort the round either.
                 if !first && self.own_unconfirmed(handle)? && !self.conflict_recorded(&sender, report) {
                     match self.core.beside_authenticates(handle, &sender, wire) {
-                        Ok(true) => {
-                            chat::set_flag(self, &sender, chat::CONFLICT)?;
-                            crash_point("conflict_after_flag");
-                        }
+                        // A chat record that cannot be written leaves the
+                        // conflict unrecorded, reported: the contact
+                        // retransmits its first message, which is checked
+                        // again.
+                        Ok(true) => match chat::set_flag(self, &sender, chat::CONFLICT) {
+                            Ok(()) => crash_point("conflict_after_flag"),
+                            Err(e) => report.errors.push(format!("recording a session conflict: {e}")),
+                        },
                         Ok(false) => {}
                         Err(e) => report
                             .errors

@@ -49,7 +49,10 @@
 //! list keys, so the records are listed first; inside the transaction the
 //! pending outgoing messages and the chat records are read again (a chat
 //! record changed meanwhile fails the transaction, which the next call
-//! repeats), and after it the namespaces are listed again.
+//! repeats), and after it the namespaces are listed again. Each of its
+//! transactions requires the marker absent, so when another process on the
+//! same file completes the switch meanwhile, nothing it writes after its
+//! marker is deleted here, and this switch ends finding the marker.
 
 use super::*;
 use core_protocol::messaging::SWITCH_DELETED_NAMESPACES;
@@ -186,9 +189,18 @@ impl ArciumCore {
             let our = PublicKey::from(&self.require_identity_in(&store)?.dh_key).to_bytes();
             network::chat::switch_meta_writes(&store, &our, &peers)?
         };
-        messenger
-            .retire_for_switch(&mut store, &deleted_here(), &chat)
-            .map_err(|e| CoreError::messaging(0, e))?;
+        #[cfg(test)]
+        switch_hooks::before_retirement();
+        // Each transaction of the retirement requires the marker absent:
+        // another instance on this file (another process) may have completed
+        // the switch since it was read above, and then started writing
+        // sessions, which must not be deleted here.
+        if let Err(e) = messenger.retire_for_switch(&mut store, &deleted_here(), &chat, SWITCH_MARKER_KEY) {
+            return match marker_present(store.get(SWITCH_MARKER_KEY))? {
+                true => Ok(()),
+                false => Err(CoreError::messaging(0, e)),
+            };
+        }
         #[cfg(test)]
         if switch_hooks::stop_before_marker() {
             return Err(CoreError::Storage {
@@ -226,15 +238,32 @@ fn marker_present(read: Result<Vec<u8>, StorageError>) -> Result<bool, CoreError
 }
 
 /// Test aids, per thread: a switch that fails before it changes anything,
-/// while set; and one that stops, once, after its retirement and before
-/// its marker, as a process death there would.
+/// while set; one that stops, once, after its retirement and before its
+/// marker, as a process death there would; and an action of another
+/// process between the read of the marker and the retirement.
 #[cfg(test)]
 pub(crate) mod switch_hooks {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    type Hook = Box<dyn FnOnce()>;
 
     thread_local! {
         static FAILING: Cell<bool> = const { Cell::new(false) };
         static STOP_BEFORE_MARKER: Cell<bool> = const { Cell::new(false) };
+        static BEFORE_RETIREMENT: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    /// Runs `f` once, in the next switch, after it read the marker absent
+    /// and before its retirement: as another process on the same file then
+    /// would.
+    pub(crate) fn set_before_retirement(f: impl FnOnce() + 'static) {
+        BEFORE_RETIREMENT.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn before_retirement() {
+        if let Some(f) = BEFORE_RETIREMENT.with(|h| h.borrow_mut().take()) {
+            f();
+        }
     }
 
     pub(crate) fn set_failing(on: bool) {

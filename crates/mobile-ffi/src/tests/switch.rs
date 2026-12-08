@@ -401,6 +401,28 @@ fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
     assert_eq!(all_records(&twice, 1), all_records(&once, 1));
 }
 
+/// Two processes on one file: the second read the marker absent, and the
+/// first then completed the switch and wrote a record the switch deletes
+/// (its new prekey record). The second's retirement requires the marker
+/// absent, so it deletes nothing, and its switch ends finding the marker.
+#[test]
+fn a_switch_another_process_completed_meanwhile_is_not_undone() {
+    let path = copy_of(V1, "every-alice.db");
+    let first = path.clone();
+    let written = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = written.clone();
+    switch_hooks::set_before_retirement(move || {
+        let core = ArciumCore::new(first, key32(1)).unwrap();
+        core.establish_prekeys().unwrap();
+        *seen.borrow_mut() = Some(read_record(&core));
+    });
+    let second = ArciumCore::new(path.clone(), key32(1)).unwrap();
+    assert!(second.switched.load(std::sync::atomic::Ordering::Acquire), "it found the marker");
+    let record = written.borrow().clone().expect("the first process wrote its record");
+    assert_eq!(read_record(&second), record, "the first process's record is kept");
+    assert!(all_records(&path, 1).contains_key(SWITCH_MARKER_KEY));
+}
+
 /// The switch deletes the version-1 prekey record; the first round makes a
 /// new one (a fresh pair and one-time prekey, no previous pair) and
 /// publishes a version-2 bundle from it.

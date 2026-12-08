@@ -64,20 +64,31 @@ impl Messenger {
     /// gate of `mobile-ffi`). Repeating the call is safe: a store with
     /// nothing left to retire only gets `extra`. Forgets every unresolved
     /// commit this messenger holds: its session is gone.
+    ///
+    /// `marker` is the key of the caller's record of a completed switch.
+    /// Each transaction commits only while no record exists there
+    /// ([`MessagingError::Conflict`] otherwise, with nothing written by that
+    /// transaction): another instance on the same store (another process)
+    /// may complete its switch and start writing sessions after this one
+    /// listed the records, and none of what it writes then is deleted here.
     pub fn retire_for_switch(
         &mut self,
         store: &mut EncryptedStore,
         also: &[&str],
         extra: &[SideWrite],
+        marker: &str,
     ) -> Result<(), MessagingError> {
+        let guard = SideWrite::require_absent(marker.to_string()).map_err(MessagingError::SideWrite)?;
         let listed = retired_keys(store, also)?;
-        retire_listed(store, &listed, extra)?;
+        retire_listed(store, &listed, extra, &guard)?;
         self.unresolved.clear();
+        #[cfg(test)]
+        hooks::after_first(store);
         let late = retired_keys(store, also)?;
         if late.is_empty() {
             return Ok(());
         }
-        retire_listed(store, &late, &[])?;
+        retire_listed(store, &late, &[], &guard)?;
         if retired_keys(store, also)?.is_empty() {
             Ok(())
         } else {
@@ -113,13 +124,14 @@ fn peer_in_outbox_key(key: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// One transaction of [`Messenger::retire_for_switch`]: marks each pending
-/// outgoing message in `listed` abandoned, deletes `listed`, and applies
-/// `extra`.
+/// One transaction of [`Messenger::retire_for_switch`], only while `guard`
+/// holds (the caller's marker is absent): marks each pending outgoing
+/// message in `listed` abandoned, deletes `listed`, and applies `extra`.
 fn retire_listed(
     store: &mut EncryptedStore,
     listed: &[String],
     extra: &[SideWrite],
+    guard: &SideWrite,
 ) -> Result<(), MessagingError> {
     let outbox: Vec<(&String, [u8; 32])> = listed
         .iter()
@@ -140,13 +152,17 @@ fn retire_listed(
             sendids.extend(keys_under(store, "sendid:", &sendid_key(peer, &[]))?);
         }
     }
-    for (index, w) in extra.iter().enumerate() {
-        if listed.iter().any(|k| k == w.key()) || extra[..index].iter().any(|o| o.key() == w.key()) {
+    let writes: Vec<&SideWrite> = extra.iter().chain(std::iter::once(guard)).collect();
+    for (index, w) in writes.iter().enumerate() {
+        if listed.iter().any(|k| k == w.key()) || writes[..index].iter().any(|o| o.key() == w.key()) {
             return Err(MessagingError::SideWrite(SideWriteError::DuplicateKey));
         }
     }
 
     let tx = store.transaction().map_err(MessagingError::NotCommitted)?;
+    if !guard.apply_in(&tx).map_err(MessagingError::Store)? {
+        return Err(MessagingError::Conflict(Conflict::RecordChanged));
+    }
     let abandoned = |id: &[u8; MESSAGE_ID_LEN]| encode_id_record(ABANDONED_MAGIC, id);
     for (key, peer) in &outbox {
         let message = match tx.get(key) {
@@ -192,4 +208,29 @@ fn retire_listed(
         }
     }
     commit_repeatable(tx)
+}
+
+/// Test aid, per thread: runs once on the store after the first
+/// transaction of `retire_for_switch` commits, as another instance writing
+/// to the same store then would.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use core_storage::EncryptedStore;
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce(&mut EncryptedStore)>;
+
+    thread_local! {
+        static AFTER_FIRST: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set_after_first(f: impl FnOnce(&mut EncryptedStore) + 'static) {
+        AFTER_FIRST.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn after_first(store: &mut EncryptedStore) {
+        if let Some(f) = AFTER_FIRST.with(|h| h.borrow_mut().take()) {
+            f(store);
+        }
+    }
 }

@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::durable::SideWrite;
 
+/// The caller's record of a completed switch, which each transaction of
+/// the retirement requires absent.
+const SWITCHED: &str = "app:v1/switched";
+
 /// Every namespace these tests write, plus unrelated application data.
 const NAMESPACES: [&str; 9] = [
     "session:", "handle:", "hsin:", "hsout:", "outbox:", "inbox:", "seen:", "sendid:", "app:",
@@ -89,7 +93,7 @@ fn every_session_record_goes_and_every_message_record_stays() {
     }
     p.a.put("own:v1/gone", b"a record of the caller's").unwrap();
     let marker = SideWrite::insert("app:v1/marker".into(), Zeroizing::new(vec![1])).unwrap();
-    p.am.retire_for_switch(&mut p.a, &["own:"], &[marker]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &["own:"], &[marker], SWITCHED).unwrap();
     assert!(p.a.list_keys_with_prefix("own:").unwrap().is_empty(), "the caller's namespace is emptied");
 
     let after = snapshot(&p.a);
@@ -125,7 +129,7 @@ fn every_session_record_goes_and_every_message_record_stays() {
     assert_eq!(after["app:v1/marker"], [1]);
 
     // Again: nothing is left to retire, and nothing changes.
-    p.am.retire_for_switch(&mut p.a, &["own:"], &[]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &["own:"], &[], SWITCHED).unwrap();
     assert_eq!(snapshot(&p.a), after);
 }
 
@@ -141,7 +145,7 @@ fn a_failed_precondition_of_the_callers_records_writes_nothing() {
     )
     .unwrap();
     assert!(matches!(
-        p.am.retire_for_switch(&mut p.a, &[], &[stale]),
+        p.am.retire_for_switch(&mut p.a, &[], &[stale], SWITCHED),
         Err(MessagingError::ExtraConflict { index: 0, .. })
     ));
     assert_eq!(snapshot(&p.a), snap, "nothing was written");
@@ -149,10 +153,42 @@ fn a_failed_precondition_of_the_callers_records_writes_nothing() {
     // A record of the caller's that names a key the switch deletes.
     let clash = SideWrite::insert(handshake_key(&p.bob_pk), Zeroizing::new(vec![1])).unwrap();
     assert!(matches!(
-        p.am.retire_for_switch(&mut p.a, &[], &[clash]),
+        p.am.retire_for_switch(&mut p.a, &[], &[clash], SWITCHED),
         Err(MessagingError::SideWrite(SideWriteError::DuplicateKey))
     ));
     assert_eq!(snapshot(&p.a), snap, "nothing was written");
+}
+
+/// Another instance on the same store completed its switch: its marker is
+/// there, and the retirement writes nothing, in its first transaction (the
+/// marker was written before it) as in its second (the marker and a record
+/// of a new session were written after the first committed).
+#[test]
+fn a_switch_another_instance_completed_meanwhile_is_not_undone() {
+    let Before { mut p, .. } = before();
+    p.a.put(SWITCHED, &[1]).unwrap();
+    let snap = snapshot(&p.a);
+    let side = SideWrite::insert("app:v1/meta".into(), Zeroizing::new(vec![1])).unwrap();
+    assert!(matches!(
+        p.am.retire_for_switch(&mut p.a, &[], &[side], SWITCHED),
+        Err(MessagingError::Conflict(_))
+    ));
+    assert_eq!(snapshot(&p.a), snap, "nothing was written");
+    assert!(p.a.get("app:v1/meta").is_err());
+
+    let Before { mut p, .. } = before();
+    crate::messaging::switch::hooks::set_after_first(|store| {
+        store.put(SWITCHED, &[1]).unwrap();
+        store.put(&handle_key(9), b"a session of the other instance").unwrap();
+    });
+    assert!(matches!(
+        p.am.retire_for_switch(&mut p.a, &[], &[], SWITCHED),
+        Err(MessagingError::Conflict(_))
+    ));
+    assert_eq!(p.a.get(&handle_key(9)).unwrap(), b"a session of the other instance");
+    assert!(in_namespaces(&snapshot(&p.a), &SWITCH_DELETED_NAMESPACES)
+        .keys()
+        .all(|k| *k == handle_key(9)));
 }
 
 /// An outbox record that cannot be read names its message only in its
@@ -165,7 +201,7 @@ fn a_damaged_outbox_record_still_leaves_its_text_abandoned() {
     } = before();
     p.a.put(&outbox_key(&p.bob_pk, &pending.message_id), b"not a record")
         .unwrap();
-    p.am.retire_for_switch(&mut p.a, &[], &[]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &[], &[], SWITCHED).unwrap();
     assert!(in_namespaces(&snapshot(&p.a), &SWITCH_DELETED_NAMESPACES).is_empty());
     assert_eq!(
         p.am.prior_send(&mut p.a, &p.bob_pk, b"pending").unwrap(),

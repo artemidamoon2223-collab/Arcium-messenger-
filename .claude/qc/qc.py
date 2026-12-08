@@ -132,6 +132,12 @@ RULES = [
     ("crates/mobile-ffi/src/responder.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/messaging_api.rs", {"PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/contacts.rs", {"IDENTITY", "CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
+    # The one-time switch to version 2 of the first contact (retires every
+    # session in the store) and the count of failed first messages (N2).
+    ("crates/mobile-ffi/src/switch.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
+    ("crates/mobile-ffi/src/failed_first.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
+    # Stores written by an earlier build, and the code that wrote them.
+    ("crates/mobile-ffi/fixtures/", {"CRYPTO", "DURABLE_STATE"}),
     # The network layer moves what the durable layer committed: outbox,
     # receipts (ACK), the relay delete, the history and the far-skip record.
     ("crates/mobile-ffi/src/network", {"NETWORK", "PROTOCOL", "DURABLE_STATE"}),

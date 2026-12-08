@@ -399,6 +399,58 @@ fn once_a_conflict_is_recorded_nothing_more_is_decapsulated_beside_our_session()
     relay.stop();
 }
 
+/// Beside an established session (the restart path, option B): a
+/// handshake "from" the contact that anyone can make from Bob's bundle,
+/// and first messages under it that do not authenticate. Each check
+/// decapsulates and is counted, until the bound; the session stays, and
+/// the conversation goes on.
+#[test]
+fn failed_checks_beside_an_established_session_are_counted_up_to_the_bound() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    alice.net.chat_send(bob.pk.clone(), b"hello".to_vec(), "hello".into()).unwrap();
+    for _ in 0..3 {
+        for d in [&alice, &bob] {
+            assert!(d.net.sync_conversations().errors.is_empty());
+        }
+    }
+    assert_eq!(bob.net.conversation(alice.pk.clone()).unwrap().session, ChatSessionState::Established);
+
+    let bundle = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .get_bundle(key_of(&bob))
+        .unwrap()
+        .unwrap();
+    let sender = key_of(&alice);
+    let forged = super::handshake_from_public(&sender, &bundle);
+    inject(&addr, &bob, Envelope::Handshake { sender, handshake: forged }.encode());
+    for _ in 0..2 * FAILED_FIRST_BOUND {
+        inject(&addr, &bob, Envelope::Message { sender, wire: forged_first() }.encode());
+    }
+    let pair = record_of(&bob.core).current.id();
+    let before = decapsulations::count();
+    bob.net.sync();
+    assert_eq!(decapsulations::count() - before, u64::from(FAILED_FIRST_BOUND));
+    assert_eq!(counts(&bob.core, &alice.pk), [(pair, FAILED_FIRST_BOUND)]);
+    assert!(relay.stored(&key_of(&bob)).is_empty(), "every forgery was read and deleted");
+
+    assert_eq!(bob.net.conversation(alice.pk.clone()).unwrap().session, ChatSessionState::Established);
+    alice.net.chat_send(bob.pk.clone(), b"again".to_vec(), "still the session".into()).unwrap();
+    alice.net.sync_conversations();
+    bob.net.sync_conversations();
+    assert!(bob
+        .net
+        .chat_entries(alice.pk.clone())
+        .unwrap()
+        .iter()
+        .any(|e| !e.outgoing && e.text.0.starts_with("still the session")));
+    relay.stop();
+}
+
 fn key_of(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
 }

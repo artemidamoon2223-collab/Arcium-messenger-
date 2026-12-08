@@ -342,6 +342,11 @@ fn send_and_receive_before_the_marker_are_refused() {
         rows
     };
     let untouched = raw(&path_a);
+    let card = {
+        let carol = fresh_core(9);
+        carol.save_identity(Identity::generate()).unwrap();
+        carol.contact_card().unwrap()
+    };
 
     switch_hooks::set_failing(true);
     let alice = ArciumCore::new(path_a.clone(), key32(1)).unwrap();
@@ -356,6 +361,10 @@ fn send_and_receive_before_the_marker_are_refused() {
     refused(alice.has_session(to_bob).map(|_| ()), "has_session");
     refused(alice.pending_incoming(to_bob).map(|_| ()), "pending_incoming");
     refused(alice.export_prekey_bundle().map(|_| ()), "export");
+    refused(alice.establish_prekeys(), "establish_prekeys");
+    // A contact added now would be taken for one of version 1 by the
+    // switch's choice of who starts the first session.
+    refused(alice.add_contact(card.clone()).map(|_| ()), "add_contact");
     let net = NetworkMessenger::new(alice.clone(), addr.clone(), 0, 2000);
     for r in [net.sync(), net.sync_conversations()] {
         assert!(r.errors.iter().any(|e| e.contains("switch fails")), "{:?}", r.errors);
@@ -374,6 +383,7 @@ fn send_and_receive_before_the_marker_are_refused() {
 
     switch_hooks::set_failing(false);
     assert!(!alice.has_session(to_bob).unwrap(), "switched: the version-1 session is gone");
+    alice.add_contact(card).unwrap();
     assert!(matches!(
         alice.receive_message(to_bob, wire),
         Err(CoreError::NoSession { .. })

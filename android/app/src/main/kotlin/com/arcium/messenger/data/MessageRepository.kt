@@ -6,22 +6,25 @@ import com.arcium.messenger.ffi.ArciumCoreWrapper
 private const val PUBLIC_KEY_BYTES = 32
 
 /**
- * `INITIATOR_HANDSHAKE_V1`, always exactly this long:
+ * `INITIATOR_HANDSHAKE_V2` (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 4), always
+ * exactly this long:
  * `protocol_version(1) || cipher_suite(1) || flags(1) || reserved(1) ||
- * identity_dh_pk(32) || ephemeral_pk(32) || spk_id(8) || opk_id(8)`.
+ * identity_dh_pk(32) || ephemeral_pk(32) || prekey_id(8) || opk_id(8) ||
+ * kem_ciphertext(1568)`.
  */
-private const val HANDSHAKE_BYTES = 84
+private const val HANDSHAKE_BYTES = 1652
 
 /**
- * `PREKEY_BUNDLE_V1`, always exactly this long:
+ * `PREKEY_BUNDLE_V2` (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 4), always
+ * exactly this long:
  * `protocol_version(1) || cipher_suite(1) || flags(1) || reserved(1) ||
  * identity_dh_pk(32) || signing_pk(32) || signed_prekey_pk(32) ||
- * spk_signature(64) || opk_id(8) || opk_pk(32)`.
+ * prekey_signature(64) || opk_id(8) || opk_pk(32) || pq_key_type(1) ||
+ * pq_prekey_pk(1568)`.
  *
- * One length, not two: v1 zero-fills the one-time prekey fields when absent
- * rather than shortening the structure, so there is no length to branch on.
+ * One length: every part is always present.
  */
-private const val BUNDLE_BYTES = 204
+private const val BUNDLE_BYTES = 1773
 
 /**
  * Offset of the X25519 DH identity in both wire structures. Both carry the same
@@ -140,7 +143,7 @@ class MessageRepository(
      * [IDENTITY_OFFSET]), or this throws IllegalStateException having created no
      * session.
      *
-     * Returns the 84-byte `INITIATOR_HANDSHAKE_V1` the peer needs for
+     * Returns the 1652-byte `INITIATOR_HANDSHAKE_V2` the peer needs for
      * [acceptSessionAsResponder]. **Returning it is not sending it.**
      */
     fun startSessionAsInitiator(peerIdentityPk: ByteArray, peerPrekeyBundle: ByteArray): ByteArray {
@@ -154,7 +157,7 @@ class MessageRepository(
     }
 
     /**
-     * Accepts [peerIdentityPk]'s 84-byte [initiatorHandshake] (what that peer's
+     * Accepts [peerIdentityPk]'s 1652-byte [initiatorHandshake] (what that peer's
      * [startSessionAsInitiator] produced) as the X3DH responder. Requires
      * [publishOwnPrekeys] to have run here first.
      *
@@ -174,9 +177,10 @@ class MessageRepository(
         // Same binding as the initiator path, for the same reason: the identity
         // Rust will key the session from is the one inside the handshake.
         requireHandshakeIdentityMatches(peerIdentityPk, initiatorHandshake)
-        // The whole structure goes across: the handshake also names which signed
-        // prekey and which one-time prekey it used, and Rust needs both to decide
-        // whether this device can still answer it. Slicing out the two keys here,
+        // The whole structure goes across: the handshake also names which prekey
+        // pair and which one-time prekey it used, and carries the ML-KEM
+        // ciphertext; Rust needs all of it to decide whether this device can
+        // still answer it. Slicing out the two keys here,
         // as the pre-v1 API did, would discard exactly that.
         core.establishSessionResponder(handleFor(peerIdentityPk), initiatorHandshake)
     }
@@ -267,7 +271,7 @@ class MessageRepository(
     }
 
     /**
-     * Requires [initiatorHandshake] to be exactly 84 bytes whose carried identity
+     * Requires [initiatorHandshake] to be exactly 1652 bytes whose carried identity
      * is exactly [peerIdentityPk]. Throws before any session is created, so a
      * session established with one peer can never be recorded under another
      * peer's identity.

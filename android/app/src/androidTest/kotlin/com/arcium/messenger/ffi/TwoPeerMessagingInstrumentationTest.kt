@@ -51,15 +51,14 @@ class TwoPeerMessagingInstrumentationTest {
     private companion object {
         const val PUBLIC_KEY_BYTES = 32
 
-        /** `INITIATOR_HANDSHAKE_V1` — one fixed length, no variant. */
-        const val HANDSHAKE_BYTES = 84
+        /** `INITIATOR_HANDSHAKE_V2` — one fixed length, no variant. */
+        const val HANDSHAKE_BYTES = 1652
 
         /**
-         * `PREKEY_BUNDLE_V1` — one fixed length. v1 zero-fills the one-time
-         * prekey fields when absent instead of shortening the structure, so
-         * unlike the pre-v1 format there is no second valid size.
+         * `PREKEY_BUNDLE_V2` — one fixed length: every part, the one-time
+         * prekey and the ML-KEM-1024 PQ prekey included, is always present.
          */
-        const val BUNDLE_BYTES = 204
+        const val BUNDLE_BYTES = 1773
 
         /**
          * Offset of the X25519 DH identity in both structures: each opens with
@@ -119,7 +118,7 @@ class TwoPeerMessagingInstrumentationTest {
         return p
     }
 
-    /** Bob's real X25519 DH identity, read out of his exported v1 bundle. */
+    /** Bob's real X25519 DH identity, read out of his exported v2 bundle. */
     private fun x25519IdentityFromBundle(bundle: ByteArray): ByteArray {
         assertEquals(
             "prekey bundle must be exactly $BUNDLE_BYTES bytes",
@@ -129,7 +128,7 @@ class TwoPeerMessagingInstrumentationTest {
         return bundle.copyOfRange(IDENTITY_OFFSET, IDENTITY_OFFSET + PUBLIC_KEY_BYTES)
     }
 
-    /** Alice's real X25519 DH identity, read out of the v1 handshake. */
+    /** Alice's real X25519 DH identity, read out of the v2 handshake. */
     private fun x25519IdentityFromHandshake(handshake: ByteArray): ByteArray {
         assertEquals(
             "initiator handshake must be exactly $HANDSHAKE_BYTES bytes",

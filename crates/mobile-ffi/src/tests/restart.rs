@@ -488,6 +488,11 @@ fn a_late_copy_of_the_handshake_the_session_came_from_is_never_refused() {
             // Her text came before the retransmitted OPEN in Bob's mailbox:
             // kept, since it cannot be a first message, and read at the
             // round after the OPEN made the session.
+            assert!(
+                !chat(&bob, &alice).iter().any(|(out, _, _)| !out),
+                "{substitute:?}: not read yet"
+            );
+            assert_eq!(stored_messages(&relay, &bob).len(), 1, "{substitute:?}: kept on the relay");
             round(&[&bob]);
         }
         assert!(

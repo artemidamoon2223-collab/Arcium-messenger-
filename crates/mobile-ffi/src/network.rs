@@ -563,7 +563,12 @@ impl NetworkMessenger {
     /// taken by `send_text` even if this call then fails (for example with
     /// no session yet); repeating it is how to send. A text longer than
     /// `wire::MAX_CONTENT` bytes does not fit the largest envelope size and
-    /// is refused (`InvalidArgument`) before the id is taken.
+    /// is refused (`InvalidArgument`) before the id is taken. On this
+    /// device's own unconfirmed session whose OPEN was never committed (a
+    /// crash inside `start_session`, or a session made with
+    /// `establish_session_initiator` directly), the OPEN is committed first:
+    /// it must be the session's first message, the only one the contact
+    /// makes the session from.
     pub fn send_text(
         &self,
         peer: Vec<u8>,

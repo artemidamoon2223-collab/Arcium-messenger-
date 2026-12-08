@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use core_storage::{StorageError, StoreTransaction};
 use zeroize::Zeroizing;
 
-use super::wire::client_id;
+use super::wire::{client_id, Payload};
 use super::{crash_point, handle_of, peer_key, NetworkMessenger, SyncReport, TextState};
 use crate::messaging_api::SendResult;
 use core_protocol::durable::SideWrite;
@@ -77,6 +77,8 @@ const FLAG_PEER_RESET: u8 = 32;
 /// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
 /// then, a start that fails and a started session the contact refuses
 /// (`restart_after_refusal`) are followed by a new start at the next round,
+/// and a session left without its OPEN by a crash inside `start_session`
+/// gets it at the next round ([`NetworkMessenger::ensure_first_message`]),
 /// so a crash or one failed fetch cannot end the attempts.
 const FLAG_RESTART: u8 = 64;
 /// Every flag above: each describes a session, or a bundle or handshake of
@@ -1323,6 +1325,51 @@ impl NetworkMessenger {
         self.retire_session_texts(peer, stage, Retire::Unconfirmed, None)
     }
 
+    /// Keeps true, for our own unconfirmed session with `peer` (one this
+    /// device started and the contact has not confirmed), that its first
+    /// message (`pn` = 0, `n` = 0), the only one the contact makes the
+    /// session from (`responder::can_be_first`), is still in the outbox.
+    /// Called before anything is committed on that session other than by
+    /// `start_session` (`refresh`, `send_text`), and every round (`refresh`).
+    ///
+    /// `start_session` commits the session and then its OPEN, in two
+    /// transactions: a process death or a failed commit between them leaves
+    /// a session with no OPEN, on which a text would be committed first,
+    /// and a text can be cancelled before it is transmitted. So: the OPEN
+    /// is committed here if it has no send record (the same client id, so a
+    /// `start_session` running at the same time commits it once); then, if
+    /// no pending message of the session can be its first one, the first
+    /// was given up (a store written before this check, where a text was
+    /// committed first and cancelled), and the session can never be
+    /// confirmed: it is given up as a refused one is (its texts
+    /// `NotDelivered`), and the next round starts a new one (a queued text,
+    /// or `FLAG_RESTART`).
+    pub(super) fn ensure_first_message(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
+        let handle = handle_of(peer);
+        if !self.core.has_session(handle)? {
+            return Ok(());
+        }
+        let Some(handshake) = self.core.initiator_handshake(handle)? else {
+            return Ok(());
+        };
+        if self.confirmed(handle)? {
+            return Ok(());
+        }
+        let open = client_id::open(&handshake);
+        if self.core.prior_send(peer, &open)?.is_none() {
+            self.core.send_committed(handle, &open, &Payload::Open.encode()?)?;
+        }
+        let first_pending = self
+            .core
+            .pending_outgoing(handle)?
+            .iter()
+            .any(|m| crate::can_be_first(&m.wire));
+        if !first_pending {
+            self.retire_unconfirmed_session(peer, "first")?;
+        }
+        Ok(())
+    }
+
     /// The contact restarted the session (option B): its first message under
     /// the handshake recorded beside our established session authenticated
     /// there (`NetworkMessenger::take_message`). Gives our session up as
@@ -1725,6 +1772,10 @@ impl NetworkMessenger {
         // every `chat_send` and `chat_entries`, so recovery cannot wait for
         // the next received message.
         self.core.recover_if_unresolved(handle)?;
+        // Before any text is committed on our own unconfirmed session: its
+        // first message must be its OPEN, still pending (it may give the
+        // session up).
+        self.ensure_first_message(peer)?;
         let has_session = self.core.has_session(handle)?;
         if has_session {
             // Received texts: into the history, then marked read.

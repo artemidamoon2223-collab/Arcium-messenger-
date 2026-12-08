@@ -52,6 +52,10 @@ fn net_crash_child() {
         "chat_sync" => {
             device.net.sync_conversations();
         }
+        "start" => {
+            let peer = std::fs::read(dir.join("peer")).unwrap();
+            device.net.start_session(peer).unwrap();
+        }
         "cancel" => {
             let peer = std::fs::read(dir.join("peer")).unwrap();
             device.net.cancel_text(peer, b"cancel".to_vec()).unwrap();
@@ -460,6 +464,103 @@ fn a_sender_killed_while_sending_from_the_chat_sends_the_text_once() {
         assert_eq!(relay.canary_hits(), 0);
         relay.stop();
     }
+}
+
+/// The initiator dies between committing its new session and committing
+/// its OPEN (`start_after_session`). After the restart the OPEN is
+/// committed before anything else, so it is still the session's first
+/// message, the only one the contact makes the session from: a text
+/// committed and then cancelled before it was transmitted does not keep the
+/// contact from making the session, and the next text arrives. (Before, the
+/// cancelled text was the session's first message, and the session never
+/// formed.)
+#[cfg(unix)]
+#[test]
+fn a_device_killed_between_its_new_session_and_its_open_still_sends_the_open_first() {
+    use crate::network::chat::{ChatEntryState, ChatSessionState};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    run_child(&alice, &addr, "start", Some("start_after_session"), &bob.pk);
+
+    let alice = alice.restart(&addr);
+    let handle = local_session_handle(bob.pk.clone()).unwrap();
+    assert!(alice.core.has_session(handle).unwrap());
+    assert!(alice.core.pending_outgoing(handle).unwrap().is_empty(), "died before its OPEN");
+    let canary = String::from_utf8(CANARY.to_vec()).unwrap();
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"t1".to_vec(), format!("cancelled{canary}"))
+        .unwrap();
+    alice.net.cancel_text(bob.pk.clone(), b"t1".to_vec()).unwrap();
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"t2".to_vec(), format!("after the crash{canary}"))
+        .unwrap();
+    chat_rounds(&[&alice, &bob, &alice], 3);
+
+    for (a, b) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(a.net.conversation(b.pk.clone()).unwrap().session, ChatSessionState::Established);
+    }
+    let received = bob.net.chat_entries(alice.pk.clone()).unwrap();
+    assert_eq!(received.len(), 1, "the cancelled text never arrives");
+    assert!(received[0].text.0.starts_with("after the crash"));
+    let sent = alice.net.chat_entries(bob.pk.clone()).unwrap();
+    assert_eq!(
+        sent.iter().map(|e| e.state).collect::<Vec<_>>(),
+        [ChatEntryState::Cancelled, ChatEntryState::Delivered]
+    );
+    relay.stop();
+}
+
+/// A store written before that check: on a session left without its OPEN,
+/// a text was committed first (as n = 0) and given up before it was
+/// transmitted. The session can never form, as its first message is gone.
+/// The next round commits the OPEN, finds no pending message that can be
+/// the first one, gives the session up, and starts a new one, which
+/// carries the next text.
+#[test]
+fn a_session_whose_first_message_was_given_up_is_started_again() {
+    use crate::network::chat::ChatSessionState;
+    use crate::network::wire::Payload;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    let handle = local_session_handle(bob.pk.clone()).unwrap();
+    let bundle = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .get_bundle(bob.pk.as_slice().try_into().unwrap())
+        .unwrap()
+        .unwrap();
+    let first = alice.core.establish_session_initiator(handle, bundle).unwrap();
+    let payload = Payload::Text(Zeroizing::new(b"first".to_vec())).encode().unwrap();
+    let SendResult::Sent { message } = alice.core.send_committed(handle, &client_id::text(b"t0"), &payload).unwrap()
+    else {
+        panic!("committed");
+    };
+    assert!(crate::can_be_first(&message.wire), "the text is the session's first message");
+    assert!(alice.core.abandon_outgoing(handle, message.message_id).unwrap());
+
+    let canary = String::from_utf8(CANARY.to_vec()).unwrap();
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"t1".to_vec(), format!("on a new session{canary}"))
+        .unwrap();
+    chat_rounds(&[&alice, &bob, &alice], 3);
+    assert_ne!(alice.core.initiator_handshake(handle).unwrap().unwrap(), first, "started again");
+    for (a, b) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(a.net.conversation(b.pk.clone()).unwrap().session, ChatSessionState::Established);
+    }
+    let received = bob.net.chat_entries(alice.pk.clone()).unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(received[0].text.0.starts_with("on a new session"));
+    relay.stop();
 }
 
 /// The recipient dies after accepting a text and before committing its

@@ -592,6 +592,39 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
     }
 }
 
+/// Р58 а when the device with the greater key dies inside its first start,
+/// between committing the session and committing its OPEN, with no text
+/// queued: after the restart the next round commits the OPEN (still the
+/// session's first message) and sends it, and the session forms. (Before,
+/// a session with nothing to send stayed, and both devices waited.)
+#[cfg(unix)]
+#[test]
+fn a_first_start_cut_before_its_open_still_makes_the_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    let g_app = greater.net.chat_entries(smaller.pk.clone()).unwrap()[0].app_id.clone();
+    greater.net.cancel_text(smaller.pk.clone(), g_app).unwrap();
+    round(&[&smaller]); // its version-2 bundle on the relay
+    super::network_crash::run_child(&greater, &addr, "chat_sync", Some("start_after_session"), &smaller.pk);
+
+    let greater = greater.restart(&addr);
+    let handle = local_session_handle(smaller.pk.clone()).unwrap();
+    assert!(greater.core.has_session(handle).unwrap());
+    assert!(greater.core.pending_outgoing(handle).unwrap().is_empty(), "died before its OPEN");
+    for _ in 0..4 {
+        for d in [&smaller, &greater] {
+            let r = d.net.sync_conversations();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+        }
+    }
+    for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+        assert_eq!(session(a, b), ChatSessionState::Established);
+    }
+    assert!(chat(&smaller, &greater).iter().any(|(out, s, _)| *out && *s == S::Delivered));
+    relay.stop();
+}
+
 /// The details of Р58 а: the device with the greater key retries its start
 /// every round while the contact's bundle is still of version 1 (the note
 /// says the contact has to update), and starts once a version-2 bundle is

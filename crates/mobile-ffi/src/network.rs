@@ -540,6 +540,12 @@ impl NetworkMessenger {
             return Err(CoreError::PeerIdentityMismatch);
         }
         let handshake = self.core.establish_session_initiator(handle, bundle)?;
+        // Two transactions: if this process dies here, or the commit below
+        // fails, the next `refresh` (every round, every `chat_send`) or
+        // `send_text` commits the OPEN before anything else
+        // (`chat::ensure_first_message`), so it is still the session's
+        // first message.
+        crash_point("start_after_session");
         // The OPEN message's id names the handshake: a session that replaces
         // an abandoned one (after a refusal) needs an OPEN of its own, and
         // the abandoned one's send record would answer for a shared id.
@@ -577,6 +583,7 @@ impl NetworkMessenger {
             });
         }
         self.claim_for_send_text(&peer, &client_message_id)?;
+        self.ensure_first_message(&peer)?;
         self.send_committed_text(&peer, &client_message_id, text)
     }
 

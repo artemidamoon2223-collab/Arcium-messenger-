@@ -87,8 +87,10 @@ fn every_session_record_goes_and_every_message_record_stays() {
     for ns in SWITCH_DELETED_NAMESPACES {
         assert!(snap.keys().any(|k| k.starts_with(ns)), "the store holds a record in {ns}");
     }
+    p.a.put("own:v1/gone", b"a record of the caller's").unwrap();
     let marker = SideWrite::insert("app:v1/marker".into(), Zeroizing::new(vec![1])).unwrap();
-    p.am.retire_for_switch(&mut p.a, &[marker]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &["own:"], &[marker]).unwrap();
+    assert!(p.a.list_keys_with_prefix("own:").unwrap().is_empty(), "the caller's namespace is emptied");
 
     let after = snapshot(&p.a);
     assert!(
@@ -123,7 +125,7 @@ fn every_session_record_goes_and_every_message_record_stays() {
     assert_eq!(after["app:v1/marker"], [1]);
 
     // Again: nothing is left to retire, and nothing changes.
-    p.am.retire_for_switch(&mut p.a, &[]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &["own:"], &[]).unwrap();
     assert_eq!(snapshot(&p.a), after);
 }
 
@@ -139,7 +141,7 @@ fn a_failed_precondition_of_the_callers_records_writes_nothing() {
     )
     .unwrap();
     assert!(matches!(
-        p.am.retire_for_switch(&mut p.a, &[stale]),
+        p.am.retire_for_switch(&mut p.a, &[], &[stale]),
         Err(MessagingError::ExtraConflict { index: 0, .. })
     ));
     assert_eq!(snapshot(&p.a), snap, "nothing was written");
@@ -147,7 +149,7 @@ fn a_failed_precondition_of_the_callers_records_writes_nothing() {
     // A record of the caller's that names a key the switch deletes.
     let clash = SideWrite::insert(handshake_key(&p.bob_pk), Zeroizing::new(vec![1])).unwrap();
     assert!(matches!(
-        p.am.retire_for_switch(&mut p.a, &[clash]),
+        p.am.retire_for_switch(&mut p.a, &[], &[clash]),
         Err(MessagingError::SideWrite(SideWriteError::DuplicateKey))
     ));
     assert_eq!(snapshot(&p.a), snap, "nothing was written");
@@ -163,7 +165,7 @@ fn a_damaged_outbox_record_still_leaves_its_text_abandoned() {
     } = before();
     p.a.put(&outbox_key(&p.bob_pk, &pending.message_id), b"not a record")
         .unwrap();
-    p.am.retire_for_switch(&mut p.a, &[]).unwrap();
+    p.am.retire_for_switch(&mut p.a, &[], &[]).unwrap();
     assert!(in_namespaces(&snapshot(&p.a), &SWITCH_DELETED_NAMESPACES).is_empty());
     assert_eq!(
         p.am.prior_send(&mut p.a, &p.bob_pk, b"pending").unwrap(),

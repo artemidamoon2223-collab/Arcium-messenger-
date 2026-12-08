@@ -37,16 +37,19 @@ pub const SWITCH_KEPT_NAMESPACES: [&str; 3] = ["inbox:", "seen:", "sendid:"];
 
 impl Messenger {
     /// Retires every session in `store` and every record that exists for
-    /// one (the namespaces of [`SWITCH_DELETED_NAMESPACES`]), and commits
-    /// `extra`, the caller's own records for the switch, in the same
-    /// transaction. The texts this device committed and nobody acknowledged
+    /// one (the namespaces of [`SWITCH_DELETED_NAMESPACES`]), deletes every
+    /// record in the caller's namespaces `also` (its own records that exist
+    /// for a session), and commits `extra`, the caller's own writes for the
+    /// switch, in the same transaction. The texts this device committed and nobody acknowledged
     /// are given up as [`forget_peer`](Self::forget_peer) gives them up: the
     /// send-id record of each pending outgoing message is rewritten as
     /// abandoned, so [`send`](Self::send) and
     /// [`prior_send`](Self::prior_send) report it
     /// [`Abandoned`](super::SendOutcome::Abandoned) and never encrypt it
     /// again. Kept unchanged: [`SWITCH_KEPT_NAMESPACES`] (except those
-    /// send-id records) and every record of another namespace.
+    /// send-id records) and every record of another namespace than these
+    /// and `also` (a key's namespace is as `core-storage` lists it: up to
+    /// and including its first `:`, or the whole key).
     ///
     /// A store transaction cannot list keys, so the records are listed
     /// first; inside the transaction each pending outgoing message is read
@@ -64,17 +67,18 @@ impl Messenger {
     pub fn retire_for_switch(
         &mut self,
         store: &mut EncryptedStore,
+        also: &[&str],
         extra: &[SideWrite],
     ) -> Result<(), MessagingError> {
-        let listed = retired_keys(store)?;
+        let listed = retired_keys(store, also)?;
         retire_listed(store, &listed, extra)?;
         self.unresolved.clear();
-        let late = retired_keys(store)?;
+        let late = retired_keys(store, also)?;
         if late.is_empty() {
             return Ok(());
         }
         retire_listed(store, &late, &[])?;
-        if retired_keys(store)?.is_empty() {
+        if retired_keys(store, also)?.is_empty() {
             Ok(())
         } else {
             Err(MessagingError::Conflict(Conflict::RecordChanged))
@@ -82,10 +86,10 @@ impl Messenger {
     }
 }
 
-/// Every key in [`SWITCH_DELETED_NAMESPACES`].
-fn retired_keys(store: &EncryptedStore) -> Result<Vec<String>, MessagingError> {
+/// Every key in [`SWITCH_DELETED_NAMESPACES`] and in `also`.
+fn retired_keys(store: &EncryptedStore, also: &[&str]) -> Result<Vec<String>, MessagingError> {
     let mut keys = Vec::new();
-    for namespace in SWITCH_DELETED_NAMESPACES {
+    for namespace in SWITCH_DELETED_NAMESPACES.iter().chain(also) {
         keys.extend(
             store
                 .list_keys_with_prefix(namespace)

@@ -516,6 +516,32 @@ fn a_device_killed_between_its_new_session_and_its_open_still_sends_the_open_fir
     relay.stop();
 }
 
+/// As above, through `send_text`: the OPEN is committed before the text,
+/// so the session's first message is still its OPEN.
+#[cfg(unix)]
+#[test]
+fn send_text_after_a_death_before_the_open_commits_the_open_first() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    run_child(&alice, &addr, "start", Some("start_after_session"), &bob.pk);
+
+    let alice = alice.restart(&addr);
+    let handle = local_session_handle(bob.pk.clone()).unwrap();
+    let handshake = alice.core.initiator_handshake(handle).unwrap().unwrap();
+    alice.send(&bob, "t0", "after the crash");
+    let pending = alice.core.pending_outgoing(handle).unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].client_message_id, client_id::open(&handshake), "the OPEN first");
+    assert!(crate::can_be_first(&pending[0].wire));
+    settle(&[&alice, &bob]);
+    assert_eq!(bob.texts(&alice), ["after the crash"]);
+    relay.stop();
+}
+
 /// A store written before that check: on a session left without its OPEN,
 /// a text was committed first (as n = 0) and given up before it was
 /// transmitted. The session can never form, as its first message is gone.

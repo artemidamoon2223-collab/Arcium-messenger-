@@ -63,8 +63,9 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
 /// once a session the peer holds exists, and by `reset_session`; the wait
 /// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
-/// queued for the contact a day or more after this device first saw that
-/// the contact has updated (with no text queued it stays).
+/// queued for the contact once its clock reads a day or more from when
+/// this device first saw that the contact has updated, in either direction
+/// (with no text queued it stays).
 const FLAG_ACCEPT_ONLY: u8 = 4;
 /// A handshake from the peer was refused.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
@@ -92,7 +93,8 @@ const FLAG_RESTART: u8 = 64;
 /// [`FLAG_RESTART`] for) is not waited for forever. It expires
 /// [`SWITCH_WAIT_SECS`] after the first round in which this device, with a
 /// text queued for the contact, saw that the contact has updated (its
-/// bundle on the relay is of version 2: [`switch_seen_key`]); not after
+/// bundle on the relay is of version 2 and carries both keys of the pinned
+/// card: [`switch_seen_key`]); not after
 /// this device's own switch, since the contact, which starts in its first
 /// round after its update, would then race this device's own start.
 /// Set and cleared together with `FLAG_ACCEPT_ONLY`, and cleared when a
@@ -230,10 +232,10 @@ pub enum ChatSessionState {
     /// its own: it resolved a conflict, or the switch to version 2 left the
     /// first session to the peer (the device with the greater identity
     /// key). `reset_session` ends the wait; the switch's wait also ends by
-    /// itself at a round with a text queued for the peer a day or more
-    /// after this device first saw that the peer has updated, and the usual
-    /// rule applies again (that text starts a session); with no text queued
-    /// it stays.
+    /// itself at a round with a text queued for the peer once this device's
+    /// clock reads a day or more from when it first saw that the peer has
+    /// updated, in either direction, and the usual rule applies again (that
+    /// text starts a session); with no text queued it stays.
     AwaitingPeerSession,
     /// A message from the peer authenticated under this session and was
     /// committed here — the only thing that establishes a session.
@@ -723,8 +725,8 @@ pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
 /// its update, and the other one starts a second, conflicting session only
 /// if it lifts its wait first: when that start does not reach it within a
 /// day of its sighting, as its clock reads it in either direction (so also
-/// after a clock step of a day), or when the sighting came from a version-2
-/// bundle a relay served before the contact updated. After it the usual
+/// after a clock step of a day), the sighting possibly made early from a
+/// version-2 bundle a relay served before the contact updated. After it the usual
 /// rule applies again: the flags are cleared once a session the contact
 /// holds exists, or once the wait has expired.
 ///
@@ -1895,10 +1897,13 @@ impl NetworkMessenger {
     /// clock (`this_second`, which tests set). Until a sighting is recorded,
     /// the contact's bundle is fetched (GET_BUNDLE, as a start does): one
     /// of version 2 whose two identity keys are the pinned card's records
-    /// the sighting now, and
-    /// the wait goes on; none, another version or a failed fetch records
-    /// nothing (a failed fetch is listed in `report`, as a failed start
-    /// is).
+    /// the sighting now, and the wait goes on; none, another version, a
+    /// failed fetch (listed in `report`, as a failed start is) or a bundle
+    /// whose signing key differs from the card's records nothing. In that
+    /// last case the wait does not lift, so the identity mismatch a start
+    /// would report (`FLAG_IDENTITY_MISMATCH`) shows only after a reset;
+    /// the contact's own start is refused by the card check on this device
+    /// as well.
     fn switch_wait_over(&self, peer: &[u8; 32], report: &mut SyncReport) -> Result<bool, CoreError> {
         let now = self.this_second();
         if let Some(seen) = self.switch_seen(peer)? {

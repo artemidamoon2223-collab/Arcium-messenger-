@@ -791,6 +791,12 @@ fn a_bundle_with_another_signing_key_is_not_a_sighting() {
     let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
     let mut forged = conn.get_bundle(key(&carol)).unwrap().expect("carol's bundle");
     forged[4..36].copy_from_slice(&key(&greater));
+    // A bundle the parser takes, naming the contact's X25519 key and
+    // another signing key: only the signing-key comparison refuses it.
+    let parsed = crate::unpack_prekey_bundle(&forged).expect("parses");
+    assert_eq!(parsed.identity_pk.to_bytes(), key(&greater));
+    let card = crate::contacts::Card::decode(&greater.core.contact_card().unwrap()).unwrap();
+    assert_ne!(parsed.signing_pk.to_bytes(), card.signing_pk);
     conn.put_bundle(key(&greater), forged).unwrap();
     round(&[&smaller]);
     assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);

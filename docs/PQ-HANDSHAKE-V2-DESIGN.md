@@ -343,8 +343,9 @@ under version 2. This is the automatic re-creation of K2. Who makes the
 first one follows the owner's decisions taken for the switch PR: the device
 with the greater identity key starts it at its first round (Р58 а); the
 other waits for it, and stops waiting a day after the first round in which
-it, with a text queued, sees the contact's bundle of version 2 (Р63 б,
-Р64 б); from then on whoever sends next starts one, as usual.
+it, with a text queued, sees the contact's bundle of version 2 with both
+keys of the pinned card (Р63 б, Р64 б); from then on whoever sends next
+starts one, as usual.
 
 Why not "keep the old session until a version-2 one can be made": the relay
 hands out bundles, and it could keep serving a contact's last version-1

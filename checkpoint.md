@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-08 UTC (after D-304), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
+Updated: 2026-12-08 UTC (after D-307), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS), successor of "Arcium 1.1" (013Fd9vynW9zatywT2BMTB1h; D-258) and "Arcium 1" (013Fd9w25yw1w75yseYxbKXy; D-165)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-305.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-308.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `e634781dfe6b18e4e9449b9c600ed98ca09c7085` (merge of PR #309, the switch to version 2 of the first contact, 2026-12-09, D-304; #308 `6fd7e5c` (D-281); #306 ML-KEM-1024 + v2 derivation `af8f1c1` (D-275); #307 `c5a67e6`; #305 `ba5da77`; #304 `aff9836`; earlier merges: D-201 to D-257)
+- `main` = `7c4266825cfb25e75f16f15dffa9a4a9ad97ce05` (merge of PR #310, CLAUDE.md rule on cryptographic attacks, 2026-12-09, D-307; #309 the switch to version 2 `e634781` (D-304); #308 `6fd7e5c` (D-281); #306 `af8f1c1` (D-275); earlier merges: D-201 to D-268)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- #309 merged (D-304): the switch to version 2 is in `main`. Open: «Р65» (placement of the new CLAUDE.md rule on cryptographic attacks, D-302); archiving the #309 Arcium 2 chat on the Owner's word. OWNER «Р57 а», «Р58 а», «Р63 б», «Р64 б» are in the code.
+- #309 merged (D-304): the switch to version 2 is in `main`. #310 (the CLAUDE.md rule) merged (D-307). Open: the tracker PR (D-306); archiving the #309 Arcium 2 chat on the Owner's word. OWNER «Р57 а», «Р58 а», «Р63 б», «Р64 б» are in the code.
 - OWNER ORDER after #309 (D-287): tracker PR (+ A1, quantum residual risk, A3/R-14); version-floor PR; «Законы и выпуск» (one question on report contents, who receives a report); version 3 (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а; not now); fuzz targets PR if useful, not in CI.
 - PQ handshake order «Р54 а» (D-260, #304 §10): steps 1–3 done (#304, #305, #306); (4) the switch: done, #309; (5) stored contact floor; (6) docs and tracker.
 - PQ decisions «К1 а»–«К4 а» (D-259). Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.

@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-09 UTC (after D-309), by the Builder chat "Arcium 1.3" (013Fd9w1uC3nB3Ve4XckeGeS) at its HANDOFF to "Arcium 1.4" (D-308; read it first after D-165..168); 1.3 was the successor of "Arcium 1.1" (D-258) and "Arcium 1" (D-165)
+Updated: 2026-12-09 UTC (after D-310), by the Builder chat "Arcium 1.4" (013Fd9vyuXbH81fiRPsDPfKr), successor of "Arcium 1.3" (D-308); read D-308 and D-310 after D-165..168
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-310.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-311.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,9 +27,10 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- No open PR. #309 (switch to version 2), #310 (CLAUDE.md rule) and #311 (tracker R-40 … R-48) merged (D-304, D-307, D-309). For the Owner: archive the #309 Arcium 2 chat; delete merged branches on github.com.
-- NEXT for Arcium 1.4 (D-308, OWNER ORDER D-287): version-floor PR (design step 5, rule 3/N1; inputs G3/N1, SPQR idea D-298); «Законы и выпуск» (one question on report contents, who receives a report); version 3 (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а; not now); fuzz targets PR if useful, not in CI.
-- PQ handshake order «Р54 а» (D-260, #304 §10): steps 1–3 done (#304, #305, #306); (4) the switch: done, #309; (5) stored contact floor (next, Arcium 1.4); (6) docs and tracker: tracker done (#311).
+- #312 (draft, docs only): version-floor design, head `dafe28d`; fresh review running; then Arcium 2 on the Owner's word; Owner question «Р66» (when the code lands) open (D-310). Merge only on «Мерж 312».
+- For the Owner, any time: archive the #309 Arcium 2 chat; delete merged branches on github.com.
+- NEXT after #312 (D-308, OWNER ORDER D-287): «Законы и выпуск» (one question on report contents, who receives a report); version 3 (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а; not now); fuzz targets PR if useful, not in CI.
+- PQ handshake order «Р54 а» (D-260, #304 §10): steps 1–3 done (#304, #305, #306); (4) the switch: done, #309; (5) stored contact floor: design #312; (6) docs and tracker: tracker done (#311).
 - PQ decisions «К1 а»–«К4 а» (D-259). Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
 - After that, «Р52 а» (D-258): "laws and release" section (Duet research received, D-285: Play CSS, reports under E2EE; report contents = Owner decision), facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.
 - Owner decisions (D-258): text only, no pictures or attachments (security rule); emoji are plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints with stages B and C.

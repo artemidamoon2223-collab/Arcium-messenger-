@@ -678,7 +678,9 @@ fn rounds_without_conflict(devices: &[&Device], pair: (&Device, &Device), n: usi
 ///   handshake and OPEN) comes only after rounds of the smaller one.
 ///
 /// Both end as one session, no conflict, the smaller one's text delivered.
-/// (At 516dfcb, which counted the day from the switch, both conflicted.)
+/// (At 516dfcb, which counted the day from the switch, case B conflicted;
+/// case A did not, since the greater one's next round read its mailbox
+/// before starting, but the smaller one then started the session itself.)
 #[test]
 fn a_contact_that_updates_more_than_a_day_later_starts_the_only_session() {
     for case_b in [false, true] {
@@ -753,6 +755,7 @@ fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
             set_now(&[&greater, &smaller], now);
             rounds(&[&smaller, &greater], 2);
             assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "{now}");
+            assert_eq!(session(&greater, &smaller), ChatSessionState::None, "{now}");
             assert!(!started(&smaller, &greater) && !started(&greater, &smaller), "{now}: nothing started");
         }
         assert_eq!(seen_record(&smaller, &greater), Some(t1.to_be_bytes().to_vec()), "the first sighting stays");
@@ -760,6 +763,7 @@ fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
         set_now(&[&greater, &smaller], t1.wrapping_add(after));
         rounds_without_conflict(&[&smaller, &greater], (&greater, &smaller), 4);
         assert!(started(&smaller, &greater), "the smaller key started it");
+        assert!(!started(&greater, &smaller), "the greater key started nothing");
         for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
             assert_eq!(session(a, b), ChatSessionState::Established);
         }
@@ -770,6 +774,28 @@ fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
         assert_eq!(seen_record(&smaller, &greater), None, "the expiry deletes the record");
         relay.stop();
     }
+}
+
+/// A version-2 bundle served for the contact's identity key but with
+/// another signing key (a relay, or anyone on a relay without uploads
+/// bound to an account, can serve one before the contact updates) is not a
+/// sighting: both of the pinned card's keys must match, as `start_session`
+/// compares them. (Review of round 5, finding F1.)
+#[test]
+fn a_bundle_with_another_signing_key_is_not_a_sighting() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    let carol = Device::new(&addr, 3);
+    round(&[&carol]); // its version-2 bundle on the relay
+    let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
+    let mut forged = conn.get_bundle(key(&carol)).unwrap().expect("carol's bundle");
+    forged[4..36].copy_from_slice(&key(&greater));
+    conn.put_bundle(key(&greater), forged).unwrap();
+    round(&[&smaller]);
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+    assert_eq!(seen_record(&smaller, &greater), None, "not the pinned signing key");
+    relay.stop();
 }
 
 /// A sighting record that is short or cannot be decrypted (one ciphertext

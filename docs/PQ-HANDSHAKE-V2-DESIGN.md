@@ -312,14 +312,15 @@ replaced:
   sessions that no longer exist;
 - the per-contact session flags are cleared (conflict, identity mismatch,
   accept-only, handshake refused, peer reset, restart, and the unused
-  pre-option-A conflict bit: `network/chat.rs:51-74`). A flag left behind
+  pre-option-A conflict bit: the flag constants at the top of
+  `network/chat.rs`). A flag left behind
   would describe a session or a bundle that is gone; "accept-only" in
   particular would keep this device from ever starting the new session.
   "Identity mismatch" is set again when this device next tries to start a
   session (a text is waiting or a restart was asked for) and the bundle it
-  fetches differs from the pinned card. The switch PR then sets one flag
-  per contact for the first session after it (owner's decisions Р58 а,
-  Р63 б and Р64 б; see below);
+  fetches differs from the pinned card. The switch PR then sets the flags
+  that decide the first session after it (start, or wait with a wait that
+  expires; owner's decisions Р58 а, Р63 б and Р64 б; see below);
 - queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the

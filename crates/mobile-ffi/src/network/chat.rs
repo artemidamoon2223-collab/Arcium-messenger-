@@ -62,8 +62,9 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// device resolved a conflict, and by the switch to version 2 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
 /// once a session the peer holds exists, and by `reset_session`; the wait
-/// the switch set (with [`FLAG_SWITCH_WAIT`]) also a day after this device
-/// first sees that the contact has updated.
+/// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
+/// queued for the contact a day or more after this device first saw that
+/// the contact has updated (with no text queued it stays).
 const FLAG_ACCEPT_ONLY: u8 = 4;
 /// A handshake from the peer was refused.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
@@ -229,9 +230,10 @@ pub enum ChatSessionState {
     /// its own: it resolved a conflict, or the switch to version 2 left the
     /// first session to the peer (the device with the greater identity
     /// key). `reset_session` ends the wait; the switch's wait also ends by
-    /// itself at the first round a day or more after this device, with a
-    /// text queued for the peer, first saw that the peer has updated, and
-    /// the usual rule applies again (that text starts a session).
+    /// itself at a round with a text queued for the peer a day or more
+    /// after this device first saw that the peer has updated, and the usual
+    /// rule applies again (that text starts a session); with no text queued
+    /// it stays.
     AwaitingPeerSession,
     /// A message from the peer authenticated under this session and was
     /// committed here — the only thing that establishes a session.
@@ -718,11 +720,13 @@ pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
 /// it had pinned at its switch, and one it pins later would otherwise wait
 /// for good). Two devices with texts queued at the switch so start one
 /// session: the device with the greater key starts in its first round after
-/// its update, and the other one could start a second, conflicting session
-/// only if that start does not reach it for a whole day after it saw the
-/// update. After it the usual rule applies again: the flags are cleared
-/// once a session the contact holds exists, or once the wait has
-/// expired.
+/// its update, and the other one starts a second, conflicting session only
+/// if it lifts its wait first: when that start does not reach it within a
+/// day of its sighting, as its clock reads it in either direction (so also
+/// after a clock step of a day), or when the sighting came from a version-2
+/// bundle a relay served before the contact updated. After it the usual
+/// rule applies again: the flags are cleared once a session the contact
+/// holds exists, or once the wait has expired.
 ///
 /// Returned as writes that commit only if the record is still what was
 /// read here (or still absent: a contact without a chat record gets one).
@@ -1890,7 +1894,8 @@ impl NetworkMessenger {
     /// updated ([`switch_seen_key`]) and now, in either direction of the
     /// clock (`this_second`, which tests set). Until a sighting is recorded,
     /// the contact's bundle is fetched (GET_BUNDLE, as a start does): one
-    /// of version 2 for the pinned identity records the sighting now, and
+    /// of version 2 whose two identity keys are the pinned card's records
+    /// the sighting now, and
     /// the wait goes on; none, another version or a failed fetch records
     /// nothing (a failed fetch is listed in `report`, as a failed start
     /// is).
@@ -1899,13 +1904,25 @@ impl NetworkMessenger {
         if let Some(seen) = self.switch_seen(peer)? {
             return Ok(now.abs_diff(seen) >= SWITCH_WAIT_SECS);
         }
-        let card = self.require_contact(peer)?;
+        let card = match self.require_contact(peer) {
+            Ok(card) => card,
+            // Deleted meanwhile: nothing to wait for.
+            Err(CoreError::UnknownContact) => return Ok(false),
+            Err(e) => return Err(e),
+        };
         let fetched = self
             .connect()
             .and_then(|mut conn| conn.get_bundle(*peer).map_err(super::network));
         match fetched {
             Ok(Some(bundle)) => {
-                let updated = crate::unpack_prekey_bundle(&bundle).is_ok_and(|b| b.identity_pk.to_bytes() == card.dh_pk);
+                // Both keys of the pinned card, as `start_session` compares
+                // them. The signature is not checked here, as it is not
+                // there before X3DH: a relay can forge a sighting with one
+                // it cannot sign, which only ends this wait early, as a
+                // relay holding the contact's handshake for a day can.
+                let updated = crate::unpack_prekey_bundle(&bundle).is_ok_and(|b| {
+                    b.identity_pk.to_bytes() == card.dh_pk && b.signing_pk.to_bytes() == card.signing_pk
+                });
                 if updated {
                     self.note_switch_seen(peer, now)?;
                 }

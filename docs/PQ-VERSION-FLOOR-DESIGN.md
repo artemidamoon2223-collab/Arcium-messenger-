@@ -42,8 +42,8 @@ can see.** The floor of every contact is 2 from the first start (the
 build has no other version: `crates/mobile-ffi/src/handshake.rs:94-108`
 refuses any other version before parsing), and every session is of the
 build's own version, so the hold never applies. The rules matter from the
-first build that knows two versions (version 3). When their code lands is a
-decision of the owner (section 9).
+first build that knows two versions (version 3); their code lands as the
+first code PR of version 3 (owner's decision Р66 б, section 9).
 
 ## 2. What "version" means here
 
@@ -380,22 +380,24 @@ the `establish_session_initiator` path; a held session sends a text before
 confirmation; a session at
 the build's own version is held; the record survives `delete_contact`.
 
-## 9. Order of work, and the decision it needs
+## 9. Order of work
+
+The owner decided (Р66 б, 2026-12-09) that the code lands as the first code
+PR of the version-3 work, not before it.
 
 1. This design (docs only), its reviews, Arcium 2 on the owner's word.
-2. The code, at one of two times; **the owner decides**:
-   - **now, before version 3**, as the order of 2026-12-08 has it. Weak
-     point: in a version-2 build it changes nothing a user can see
-     (section 1); every test of a start below one's own version or of the
-     hold has to invent a version 3 inside the tests, and the code waits,
-     untried against a real second version, until version 3 exists.
-   - **as the first code PR of version 3**, after version 3's design.
-     Weak point: the version-3 work gets one PR longer, and the stop
-     condition of the version-2 design ("by the first installation by
-     anyone other than the owner, rules 1 to 5 are implemented") then rests
-     on that work being finished before such an installation, as the
-     owner's decision Т2 а already requires of version 3 itself.
-3. `docs/NET-MESSAGING.md` and the findings tracker (step 5 of the
+2. Version 3's design, which applies Rule V and says how version 3 signals
+   itself (section 10).
+3. The code of this design, as the first code PR of version 3, so that its
+   tests run against a real second version instead of one invented inside
+   the tests. Option not taken: the code now, before version 3; in a
+   version-2 build it would change nothing a user can see (section 1).
+   Weak point of the choice: the version-3 work is one PR longer, and the
+   stop condition of the version-2 design ("by the first installation by
+   anyone other than the owner, rules 1 to 5 are implemented") rests on
+   that work being finished before such an installation, as the owner's
+   decision Т2 а already requires of version 3 itself.
+4. `docs/NET-MESSAGING.md` and the findings tracker (step 5 of the
    version-2 design).
 
 ## 10. What this design does not establish

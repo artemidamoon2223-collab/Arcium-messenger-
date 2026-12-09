@@ -863,6 +863,36 @@ fn with_no_text_queued_the_switch_wait_fetches_nothing() {
     relay.stop();
 }
 
+/// The write that lifts the switch's wait reads the flags again (review
+/// finding F4): when a conflict resolution's wait replaced the switch's
+/// between the check and the write, that wait stays.
+#[test]
+fn the_lift_of_the_switch_wait_keeps_a_wait_set_meanwhile() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    greater.net.delete_contact(smaller.pk.clone()).unwrap();
+    greater
+        .net
+        .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+        .unwrap();
+    let t1 = two_days_on();
+    set_now(&[&greater, &smaller], t1);
+    rounds(&[&greater], 1);
+    rounds(&[&smaller], 1); // first sighting
+    smaller.net.set_now(Some(t1 + DAY));
+    // As a conflict resolution would leave the record: its own wait only.
+    let net = smaller.net.clone();
+    let peer = greater.pk.clone();
+    crate::network::chat::test_hooks::set_before_wait_lift(move || {
+        net.clear_flags_for_test(&peer, FLAG_SWITCH_WAIT);
+    });
+    rounds(&[&smaller], 1);
+    assert_eq!(flags_of(&smaller, &greater) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT), FLAG_ACCEPT_ONLY);
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "nothing started");
+    relay.stop();
+}
+
 /// The sighting record goes with the contact and with a reset.
 #[test]
 fn the_sighting_record_goes_with_the_contact_and_with_a_reset() {

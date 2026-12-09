@@ -1334,6 +1334,8 @@ impl NetworkMessenger {
             // updated (Р63 б, Р64 б); from then on the usual rule applies,
             // in this round. With no text nothing is fetched or recorded.
             if flags & FLAG_SWITCH_WAIT != 0 && refresh.waiting > 0 && self.switch_wait_over(peer, report)? {
+                #[cfg(test)]
+                test_hooks::before_wait_lift();
                 // Read again inside the write: a reset or a conflict
                 // resolution may have changed the flags since.
                 self.update_meta(peer, |m| {
@@ -1976,6 +1978,11 @@ impl NetworkMessenger {
         self.update_meta(&peer_key(peer).unwrap(), |m| m.flags |= bits).unwrap();
     }
 
+    /// Test aid: clears the flag bits `bits` in `peer`'s chat record.
+    pub(crate) fn clear_flags_for_test(&self, peer: &[u8], bits: u8) {
+        self.update_meta(&peer_key(peer).unwrap(), |m| m.flags &= !bits).unwrap();
+    }
+
     /// Test aid: the open-entry record of `peer` (building it if absent) and
     /// what a full scan of the history says it should hold.
     pub(crate) fn open_record_and_scan(&self, peer: &[u8]) -> (Vec<u64>, Vec<u64>) {
@@ -2024,6 +2031,20 @@ pub(crate) mod test_hooks {
         static AFTER_QUEUE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static META_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static BEFORE_LIFT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    /// Runs `f` once, on this thread, in the next round that finds the
+    /// switch's wait over, after that check and before the write that
+    /// lifts it.
+    pub(crate) fn set_before_wait_lift(f: impl FnOnce() + 'static) {
+        BEFORE_LIFT.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn before_wait_lift() {
+        if let Some(f) = BEFORE_LIFT.with(|h| h.borrow_mut().take()) {
+            f();
+        }
     }
 
     /// Runs `f` once, on this thread, in the next `chat_send` on this thread

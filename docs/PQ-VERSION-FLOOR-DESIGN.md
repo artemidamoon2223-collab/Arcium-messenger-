@@ -185,14 +185,21 @@ as `Fate::New`, so the switch's own completeness test keeps passing.
   handshake from that contact is refused with reason 4 instead of being
   answered; the notes are today's "update this app" (`NOTE_PEER_NEWER`,
   `NOTE_PEER_NEWER_RESPONDER`, `chat.rs:675-680`). The record is kept.
-  Sessions such a build cannot read are outside this design.
+  Sessions such a build cannot read are outside this design. The contact
+  gets the refusal as for any handshake it sent at a version this device
+  does not answer: it gives its session up and starts again (version-2
+  design, section 8), each time the downgraded device refuses, until the
+  user reinstalls the newer build or deletes and re-adds the contact
+  (INFERRED; the code PR states what the contact is shown).
 - **Below `BUILD_MIN`**: read as `BUILD_MIN`.
 
 ## 4. Where the floor is checked
 
-**Starting a session** (`NetworkMessenger::start_session`,
-`crates/mobile-ffi/src/network.rs:526-560`, and the restart paths that call
-it). The fetched bundle's version N must satisfy
+**Starting a session**, in `ArciumCore::initiate` (`lib.rs:396-475`), the
+one place both start paths go through: `NetworkMessenger::start_session`
+(`crates/mobile-ffi/src/network.rs:526-560`, and the restart paths that
+call it) and the exported `establish_session_initiator`. The bundle's
+version N must satisfy
 
     effective floor  <=  N  <=  this build's own version
 
@@ -226,8 +233,9 @@ never becomes a session while that one exists
 nothing. INFERRED from these paths; the code PR checks it with a test per
 path. Two other cases put a session below the *effective* floor and are
 not covered by this argument: an update whose build drops version N
-(`BUILD_MIN` rises: that build cannot process sessions at N at all, rule
-S, and retires them as version 2 retired version 1), and an older build
+(`BUILD_MIN` rises: under rule S that build cannot process sessions at N,
+so it has to retire them, as version 2 retired version 1; INFERRED, that
+build's design decides), and an older build
 installed over a newer one (3.3). If a later version adds a way for two
 sessions with one contact to
 coexist, this device must send no new text on the one below the floor,
@@ -260,6 +268,14 @@ it is confirmed:
   them onto the next session instead would be friendlier, but it needs a
   new send record for each (a kept one makes `send` return the old
   message: version-2 design, section 7) and is not part of this design.
+
+Only `start_session` makes a session the hold can work on: it commits the
+OPEN with the session, and the outbox is what sends it. The exported
+`establish_session_initiator` makes a session with no OPEN, and the raw
+`send_message` hands its ciphertext to the caller, outside the outbox. So
+`initiate` refuses, on that path, any bundle below the build's own version
+(`UnsupportedProtocolVersion`): a session below one's own version is made
+only through `start_session`, where it is held.
 
 A session at the build's own version is never held; nothing changes for
 it. In a version-2 build no session is below the build's own version, so
@@ -331,6 +347,9 @@ Tests (each must fail on the code before the change, or on a mutation):
 - a start from a bundle above the effective floor raises it in the same
   transaction as the session (a crash before the commit leaves neither),
   through `start_session` and through `establish_session_initiator`;
+- `establish_session_initiator` refuses a bundle below the build's own
+  version; `start_session` accepts it within the floor and holds the
+  session;
 - a raise loses to a second process that raised the record meanwhile (the
   transaction fails, nothing is lowered); an unreadable record makes no
   raise and no failure;

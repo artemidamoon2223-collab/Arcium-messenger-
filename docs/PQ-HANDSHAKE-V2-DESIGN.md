@@ -554,7 +554,8 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    2026-12-08). **Done** by the switch, PR #309, with the owner's
    decisions on the texts not delivered at the switch (given up, Р57 а)
    and on who starts the first session after it (the greater identity
-   key, Р58 а); the PR states its choices for N2.
+   key, Р58 а; the wait this leaves the other device expires a day after
+   its switch, Р63 б); the PR states its choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

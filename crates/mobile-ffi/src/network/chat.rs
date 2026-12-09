@@ -61,7 +61,8 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// Do not start a session: wait for the peer's handshake (set when this
 /// device resolved a conflict, and by the switch to version 2 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
-/// once a session the peer holds exists, and by `reset_session`.
+/// once a session the peer holds exists, and by `reset_session`; the wait
+/// the switch set (with [`FLAG_SWITCH_WAIT`]) also a day after the switch.
 const FLAG_ACCEPT_ONLY: u8 = 4;
 /// A handshake from the peer was refused.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
@@ -82,6 +83,18 @@ const FLAG_PEER_RESET: u8 = 32;
 /// the next round starts again, or a session with its first message. So a
 /// crash or one failed fetch cannot end the attempts.
 const FLAG_RESTART: u8 = 64;
+/// The wait of [`FLAG_ACCEPT_ONLY`] was set by the switch to version 2
+/// ([`switch_meta_writes`]), not by a conflict resolution: it expires
+/// [`SWITCH_WAIT_SECS`] after the switch (owner's decision Р63 б), so a
+/// contact the device with the greater key pinned only after its switch
+/// (and so never got [`FLAG_RESTART`] for) is not waited for forever. Set
+/// and cleared together with `FLAG_ACCEPT_ONLY`, and cleared when a
+/// conflict resolution sets `FLAG_ACCEPT_ONLY`: that wait never expires.
+const FLAG_SWITCH_WAIT: u8 = 128;
+/// How long after the switch to version 2 (`ArciumCore::switched_at`) its
+/// wait ([`FLAG_SWITCH_WAIT`]) lasts: a day, read in either direction of
+/// the clock, as the early rotation's limit is (`failed_first`).
+pub(crate) const SWITCH_WAIT_SECS: u64 = 24 * 60 * 60;
 /// Every flag above: each describes a session, or a bundle or handshake of
 /// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
 const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
@@ -90,7 +103,8 @@ const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
     | FLAG_HANDSHAKE_REFUSED
     | FLAG_CONFLICT
     | FLAG_PEER_RESET
-    | FLAG_RESTART;
+    | FLAG_RESTART
+    | FLAG_SWITCH_WAIT;
 
 /// Where a history entry stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -194,7 +208,9 @@ pub enum ChatSessionState {
     /// This device waits for the peer's handshake and starts no session of
     /// its own: it resolved a conflict, or the switch to version 2 left the
     /// first session to the peer (the device with the greater identity
-    /// key). `reset_session` ends the wait.
+    /// key). `reset_session` ends the wait; the switch's wait also ends by
+    /// itself at the first round a day or more after the switch, and the
+    /// usual rule applies again (a queued text starts a session).
     AwaitingPeerSession,
     /// A message from the peer authenticated under this session and was
     /// committed here — the only thing that establishes a session.
@@ -496,7 +512,8 @@ impl Meta {
 /// also with no text queued; a dead end or an earlier notice no longer
 /// applies.
 fn restart_requested(m: &mut Meta) {
-    m.flags = (m.flags | FLAG_RESTART) & !(FLAG_ACCEPT_ONLY | FLAG_PEER_RESET | FLAG_HANDSHAKE_REFUSED);
+    m.flags = (m.flags | FLAG_RESTART)
+        & !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_PEER_RESET | FLAG_HANDSHAKE_REFUSED);
     m.note.clear();
 }
 
@@ -671,12 +688,16 @@ pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
 /// (owner's decision Р58 а): [`FLAG_RESTART`] where `our` is the greater
 /// key (by the byte comparison `resolve_session_conflict` uses), so that
 /// device starts it at its next round, with no text needed;
-/// [`FLAG_ACCEPT_ONLY`] where it is the smaller, so that device waits for
-/// the contact's handshake (`AwaitingPeerSession`) and starts no session of
-/// its own, until a session exists or its user resets the session
-/// (`reset_session`). Two devices with texts queued at the switch so start
-/// one session, not two that conflict. After it the usual rule applies
-/// again: both flags are cleared once a session the contact holds exists.
+/// [`FLAG_ACCEPT_ONLY`] with [`FLAG_SWITCH_WAIT`] where it is the smaller,
+/// so that device waits for the contact's handshake (`AwaitingPeerSession`)
+/// and starts no session of its own, until a session exists, its user
+/// resets the session (`reset_session`), or [`SWITCH_WAIT_SECS`] have
+/// passed since the switch (owner's decision Р63 б: the device with the
+/// greater key starts only for the contacts it had pinned at its switch,
+/// and one it pins later would otherwise wait for good). Two devices with
+/// texts queued at the switch so start one session, not two that conflict.
+/// After it the usual rule applies again: the flags are cleared once a
+/// session the contact holds exists, or once the wait has expired.
 ///
 /// Returned as writes that commit only if the record is still what was
 /// read here (or still absent: a contact without a chat record gets one).
@@ -704,7 +725,11 @@ pub(crate) fn switch_meta_writes(
             },
             None => Meta::default(),
         };
-        let first = if our > peer { FLAG_RESTART } else { FLAG_ACCEPT_ONLY };
+        let first = if our > peer {
+            FLAG_RESTART
+        } else {
+            FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT
+        };
         meta.flags = (meta.flags & !SESSION_FLAGS) | first;
         meta.note.clear();
         let new = Zeroizing::new(meta.encode());
@@ -1054,11 +1079,12 @@ impl NetworkMessenger {
                 // The peer accepted this session after all: nothing to do.
                 return self.update_known_meta(&key, |m| m.flags &= !FLAG_CONFLICT);
             }
-            self.update_known_meta(&key, |m| m.flags |= FLAG_ACCEPT_ONLY)?;
+            // This wait never expires: it is not the switch's.
+            self.update_known_meta(&key, |m| m.flags = (m.flags | FLAG_ACCEPT_ONLY) & !FLAG_SWITCH_WAIT)?;
             self.retire_unconfirmed_session(&key, "resolve")?;
         }
         self.update_known_meta(&key, |m| {
-            m.flags = (m.flags | FLAG_ACCEPT_ONLY) & !FLAG_CONFLICT;
+            m.flags = (m.flags | FLAG_ACCEPT_ONLY) & !(FLAG_CONFLICT | FLAG_SWITCH_WAIT);
             m.note.clear();
         })
     }
@@ -1264,13 +1290,19 @@ impl NetworkMessenger {
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
                     if peers_session {
-                        m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_RESTART);
+                        m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
                     m.note.clear();
                 })?;
                 continue;
             }
-            let flags = self.meta(peer)?.flags;
+            let mut flags = self.meta(peer)?.flags;
+            // The wait the switch to version 2 left expires a day after it
+            // (Р63 б); from then on the usual rule applies, in this round.
+            if flags & FLAG_SWITCH_WAIT != 0 && self.switch_wait_over()? {
+                self.update_meta(peer, |m| m.flags &= !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT))?;
+                flags &= !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+            }
             if (refresh.waiting == 0 && flags & FLAG_RESTART == 0) || flags & FLAG_ACCEPT_ONLY != 0 {
                 continue;
             }
@@ -1809,6 +1841,19 @@ impl NetworkMessenger {
         Ok(result)
     }
 
+    /// Whether the wait the switch to version 2 left ([`FLAG_SWITCH_WAIT`])
+    /// is over: [`SWITCH_WAIT_SECS`] or more lie between this device's
+    /// switch and now, in either direction of the clock (the clock tests
+    /// set, `this_second`). A switch time that is missing or cannot be read
+    /// (`ArciumCore::switched_at`) counts as over: it must not keep a device
+    /// waiting for good.
+    fn switch_wait_over(&self) -> Result<bool, CoreError> {
+        Ok(self
+            .core
+            .switched_at()?
+            .is_none_or(|at| self.this_second().abs_diff(at) >= SWITCH_WAIT_SECS))
+    }
+
     fn session_state(&self, peer: &[u8; 32], meta: &Meta) -> Result<ChatSessionState, CoreError> {
         let handle = handle_of(peer);
         if !self.core.has_session(handle)? {
@@ -1834,6 +1879,11 @@ impl NetworkMessenger {
 
 #[cfg(test)]
 impl NetworkMessenger {
+    /// Test aid: sets the flag bits `bits` in `peer`'s chat record.
+    pub(crate) fn set_flags_for_test(&self, peer: &[u8], bits: u8) {
+        self.update_meta(&peer_key(peer).unwrap(), |m| m.flags |= bits).unwrap();
+    }
+
     /// Test aid: the open-entry record of `peer` (building it if absent) and
     /// what a full scan of the history says it should hold.
     pub(crate) fn open_record_and_scan(&self, peer: &[u8]) -> (Vec<u64>, Vec<u64>) {

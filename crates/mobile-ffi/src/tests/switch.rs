@@ -23,7 +23,7 @@ use super::*;
 use crate::network::chat::{ChatEntryState as S, ChatSessionState};
 use crate::network::wire::{client_id, Payload};
 use crate::network::NetworkMessenger;
-use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY};
+use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY, SWITCH_TIME_KEY};
 use core_protocol::messaging::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
 
 const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v1-6fd7e5c");
@@ -45,7 +45,12 @@ const STORES: [(&str, &str, u8); 8] = [
 /// there shows here: every one describes a session.
 const FLAG_ACCEPT_ONLY: u8 = 4;
 const FLAG_RESTART: u8 = 64;
-const SESSION_FLAGS: u8 = 0x7f;
+const FLAG_SWITCH_WAIT: u8 = 128;
+const SESSION_FLAGS: u8 = 0xff;
+
+/// The time the switches of a test record (`switch_hooks::set_clock`).
+const T0: u64 = 1_800_000_000;
+const DAY: u64 = crate::network::chat::SWITCH_WAIT_SECS;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -176,6 +181,7 @@ fn the_namespace_table_is_the_designs() {
         ("prekeys/v2", Deleted),
         ("prekeys/renewed-b0", Kept),
         ("switch/v2", New),
+        ("switch-time/v2", New),
         ("hsfail:", New),
         ("prekeys/early-rotation", New),
     ]
@@ -201,6 +207,7 @@ fn the_namespace_table_is_the_designs() {
         (PREKEY_RENEWED_KEY.to_string(), "prekeys/renewed-b0"),
         (IDENTITY_KEY.to_string(), "identity/v1"),
         (SWITCH_MARKER_KEY.to_string(), "switch/v2"),
+        (SWITCH_TIME_KEY.to_string(), "switch-time/v2"),
         (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
     ] {
         assert!(key.starts_with(ns), "{key}");
@@ -252,10 +259,11 @@ fn the_every_record_fixture_holds_every_kind_of_record() {
 /// other record byte for byte, rewrites only the chat records (every
 /// session flag and the note cleared, the flag of who starts the first
 /// session set) and the send-id records of texts given up (as abandoned),
-/// and adds nothing but its marker (and a chat record for a contact that
+/// and adds nothing but its marker and its time (and a chat record for a contact that
 /// had none).
 #[test]
 fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
+    switch_hooks::set_clock(Some(T0));
     for (dir, name, byte) in STORES {
         let path = copy_of(dir, name);
         let before = all_records(&path, byte);
@@ -273,14 +281,22 @@ fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
             }
         }
         for key in after.keys().filter(|k| !before.contains_key(*k)) {
-            assert!(key == SWITCH_MARKER_KEY || key.starts_with("chat-meta:"), "{name}: {key} added");
+            assert!(
+                key == SWITCH_MARKER_KEY || key == SWITCH_TIME_KEY || key.starts_with("chat-meta:"),
+                "{name}: {key} added"
+            );
         }
         assert_eq!(after.get(SWITCH_MARKER_KEY).map(Vec::as_slice), Some(&[1u8][..]), "{name}");
+        assert_eq!(after.get(SWITCH_TIME_KEY), Some(&T0.to_be_bytes().to_vec()), "{name}: its time");
 
         for peer in contacts(&before) {
             let key = format!("chat-meta:v1/{}", hex(&peer));
             let (flags, name_after, note) = meta_parts(&after[&key]);
-            let first = if our > peer { FLAG_RESTART } else { FLAG_ACCEPT_ONLY };
+            let first = if our > peer {
+                FLAG_RESTART
+            } else {
+                FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT
+            };
             assert_eq!(flags & SESSION_FLAGS, first, "{name}: {key}");
             assert_eq!(flags & !SESSION_FLAGS, 0, "{name}: {key}");
             assert!(note.is_empty(), "{name}: {key}: the note is cleared");
@@ -396,6 +412,7 @@ fn send_and_receive_before_the_marker_are_refused() {
 /// again, and the store ends as one switched in one go.
 #[test]
 fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
+    switch_hooks::set_clock(Some(T0));
     let (once, twice) = (copy_of(V1, "every-alice.db"), copy_of(V1, "every-alice.db"));
     switched(&once, 1);
 
@@ -535,6 +552,13 @@ fn texts_not_delivered_at_the_switch_are_given_up() {
     relay.stop();
 }
 
+/// The flags of `d`'s chat record for `peer`, read without the network
+/// layer.
+fn flags_of(d: &Device, peer: &Device) -> u8 {
+    let store = d.core.store.lock().unwrap();
+    meta_parts(&store.get(&format!("chat-meta:v1/{}", hex(&peer.pk))).unwrap()).0
+}
+
 /// The two devices of the queued fixtures, as this build opens them, the
 /// one whose identity key is the greater first.
 fn queued(addr: &str) -> (Device, Device) {
@@ -588,8 +612,151 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
             assert_eq!(entries.iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(), 1);
             assert_eq!(entries.iter().filter(|(out, s, _)| !*out && *s == S::Received).count(), 1);
         }
+        assert_eq!(
+            flags_of(&smaller, &greater) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT),
+            0,
+            "a session the contact holds ends the wait"
+        );
         relay.stop();
     }
+}
+
+/// Р63 б (Arcium 2 finding R309-1): the device with the greater key deletes
+/// the contact and pins it again after its switch, so it has no flag that
+/// makes it start the first session, and no text. The device with the
+/// smaller key, with its text queued, waits for the switch's day: until a
+/// day after its switch nothing is started; from then (exactly a day, in
+/// either direction of the clock) the usual rule applies, its queued text
+/// starts the session, and it ends as one session, no conflict, the text
+/// delivered.
+#[test]
+fn the_wait_the_switch_leaves_expires_after_a_day() {
+    for later in [T0 + DAY, T0 - DAY] {
+        switch_hooks::set_clock(Some(T0));
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        greater.net.delete_contact(smaller.pk.clone()).unwrap();
+        greater
+            .net
+            .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+            .unwrap();
+        let started = |d: &Device, peer: &Device| {
+            d.core
+                .initiator_handshake(local_session_handle(peer.pk.clone()).unwrap())
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        for now in [T0 + 1, T0 + DAY - 1, T0 - (DAY - 1)] {
+            for d in [&greater, &smaller] {
+                d.net.set_now(Some(now));
+            }
+            rounds(&[&smaller, &greater], 2);
+            assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "{now}");
+            assert_eq!(session(&greater, &smaller), ChatSessionState::None, "{now}");
+            assert!(!started(&smaller, &greater) && !started(&greater, &smaller), "{now}: nothing started");
+        }
+
+        for d in [&greater, &smaller] {
+            d.net.set_now(Some(later));
+        }
+        for _ in 0..4 {
+            for d in [&smaller, &greater] {
+                let r = d.net.sync_conversations();
+                assert!(r.errors.is_empty(), "{:?}", r.errors);
+                for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+                    assert!(!matches!(session(a, b), ChatSessionState::Conflict { .. }), "no conflict");
+                }
+            }
+        }
+        assert!(started(&smaller, &greater), "{later}: the smaller key started it");
+        assert!(!started(&greater, &smaller));
+        for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+            assert_eq!(session(a, b), ChatSessionState::Established, "{later}");
+        }
+        assert_eq!(
+            chat(&smaller, &greater).iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(),
+            1,
+            "{later}: its text delivered"
+        );
+        relay.stop();
+    }
+}
+
+/// A switch time that is missing (a store a build before the time was
+/// recorded switched) or cannot be read does not keep a device waiting for
+/// good: the switch's wait counts as over at the next round.
+#[test]
+fn a_missing_or_unreadable_switch_time_ends_the_switch_wait() {
+    for damage in [None, Some(&b"short"[..])] {
+        switch_hooks::set_clock(Some(T0));
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        {
+            let store = smaller.core.store.lock().unwrap();
+            match damage {
+                None => store.delete(SWITCH_TIME_KEY).unwrap(),
+                Some(bytes) => store.put(SWITCH_TIME_KEY, bytes).unwrap(),
+            }
+        }
+        smaller.net.set_now(Some(T0 + 1));
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+        let r = smaller.net.sync_conversations();
+        assert!(r.errors.iter().all(|e| !e.contains("switch")), "{:?}", r.errors);
+        assert_eq!(flags_of(&smaller, &greater) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT), 0, "{damage:?}");
+        relay.stop();
+    }
+}
+
+/// A wait set by a conflict resolution is not the switch's, and does not
+/// expire, however long after the switch: the device that resolved, with a
+/// text queued and the contact's session not yet arrived, starts nothing.
+/// (Its chat record is given the switch's wait bit by hand first: the
+/// resolution clears it.)
+#[test]
+fn a_wait_a_conflict_resolution_set_does_not_expire() {
+    switch_hooks::set_clock(Some(T0));
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    for d in [&alice, &bob] {
+        d.net.set_now(Some(T0));
+        d.net.publish_prekeys().unwrap();
+    }
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    bob.net.start_session(alice.pk.clone()).unwrap();
+    rounds(&[&alice, &bob], 2);
+    let (g, s) = if alice.pk > bob.pk { (&alice, &bob) } else { (&bob, &alice) };
+    assert_eq!(session(g, s), ChatSessionState::Conflict { can_resolve: true });
+    g.net.set_flags_for_test(&s.pk, FLAG_SWITCH_WAIT);
+    g.net.resolve_session_conflict(s.pk.clone()).unwrap();
+    assert_eq!(flags_of(g, s) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT), FLAG_ACCEPT_ONLY);
+    // The contact's session never reaches g here: its mailbox is emptied,
+    // and the contact makes no more rounds.
+    let g_key: [u8; 32] = g.pk.as_slice().try_into().unwrap();
+    let seqs: Vec<u64> = relay.stored(&g_key).into_iter().map(|(seq, _)| seq).collect();
+    if !seqs.is_empty() {
+        relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+            .unwrap()
+            .delete(g_key, seqs)
+            .unwrap();
+    }
+    g.net
+        .chat_send(s.pk.clone(), b"later".to_vec(), "after the resolution".into())
+        .unwrap();
+    g.net.set_now(Some(T0 + 2 * DAY));
+    for _ in 0..2 {
+        let r = g.net.sync_conversations();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+    assert_eq!(session(g, s), ChatSessionState::AwaitingPeerSession, "still waiting");
+    assert!(!g.core.has_session(local_session_handle(s.pk.clone()).unwrap()).unwrap(), "nothing started");
+    assert_eq!(chat(g, s).last().unwrap().1, S::Queued);
+    relay.stop();
 }
 
 /// Р58 а when the device with the greater key dies inside its first start,
@@ -659,8 +826,14 @@ fn the_first_start_waits_for_a_version_2_bundle_and_a_reset_lifts_the_wait() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (greater, smaller) = queued(&addr);
+    assert_eq!(flags_of(&smaller, &greater), FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
     smaller.net.reset_session(greater.pk.clone()).unwrap();
     assert_eq!(session(&smaller, &greater), ChatSessionState::None, "no longer waiting");
+    assert_eq!(
+        flags_of(&smaller, &greater) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT),
+        0,
+        "the reset ends the switch's wait"
+    );
     smaller.net.sync_conversations();
     let note = smaller.net.conversation(greater.pk.clone()).unwrap().note;
     assert!(note.contains("not on the relay"), "it tried to start: {note}");

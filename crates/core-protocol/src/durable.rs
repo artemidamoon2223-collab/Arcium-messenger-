@@ -641,6 +641,80 @@ impl DurableSession {
         }
     }
 
+    /// A new session at generation 0 that is not stored: a transition staged
+    /// on it is stored together with the session by
+    /// [`create_staged`](Self::create_staged).
+    pub(crate) fn unsaved(session: Session, role: SessionRole, our_identity_pk: [u8; 32]) -> Result<Self, OpenError> {
+        let record = encode_session_checkpoint(&session, role, &our_identity_pk, 0).map_err(OpenError::Invalid)?;
+        Ok(Self::new(session, role, our_identity_pk, 0, &record))
+    }
+
+    /// Stores `this`, a session from [`unsaved`](Self::unsaved), as `staged`
+    /// (a transition staged on it) leaves it, only if no record (valid or
+    /// not) exists for this peer, writing `side` in the same transaction:
+    /// the store then holds what [`create_with`](Self::create_with)
+    /// followed by [`commit_with`](Self::commit_with) of `staged` would
+    /// leave, in one commit instead of two. If any precondition fails,
+    /// nothing is written. The instance and the transition's output are
+    /// returned only if every write committed.
+    pub(crate) fn create_staged<S: CheckpointStore, T>(
+        store: &mut S,
+        this: Self,
+        staged: StagedTransition<T>,
+        side: &[SideWrite],
+    ) -> Result<(Self, T), OpenError> {
+        if staged.instance != this.instance || staged.base_generation != 0 {
+            return Err(OpenError::StaleTransition);
+        }
+        this.store_new(store, staged, side)
+    }
+
+    /// The write of [`create_staged`](Self::create_staged) and
+    /// [`ProvisionalSession::promote_with`]: `staged`'s record as this new
+    /// session's first stored state, only if no record exists for the peer,
+    /// with `side` in the same transaction; the staged state is installed
+    /// only if every write committed.
+    fn store_new<S: CheckpointStore, T>(
+        mut self,
+        store: &mut S,
+        staged: StagedTransition<T>,
+        side: &[SideWrite],
+    ) -> Result<(Self, T), OpenError> {
+        let writes = batch(
+            Write {
+                key: &self.key,
+                expect: Expect::Absent,
+                action: Action::Put(&staged.record),
+            },
+            side,
+        )
+        .map_err(OpenError::SideWrite)?;
+        let result = store.write_conditional(&writes);
+        drop(writes);
+        match result {
+            Ok(()) => {
+                let StagedTransition {
+                    ratchet,
+                    record,
+                    output,
+                    generation,
+                    ..
+                } = staged;
+                self.session.ratchet = ratchet;
+                self.generation = generation;
+                self.record_digest = record_digest(&record);
+                Ok((self, output))
+            }
+            Err(WriteFailure::Conflict { index: 0, .. }) => Err(OpenError::AlreadyExists),
+            Err(WriteFailure::Conflict { index, conflict }) => Err(OpenError::SideConflict {
+                index: index - 1,
+                conflict,
+            }),
+            Err(WriteFailure::NotCommitted(e)) => Err(OpenError::NotCommitted(e)),
+            Err(WriteFailure::OutcomeUnknown(e)) => Err(OpenError::OutcomeUnknown(e)),
+        }
+    }
+
     /// Loads the stored session for `binding`.
     ///
     /// `Ok(None)` means no record exists. A record that exists but is
@@ -985,46 +1059,14 @@ impl ProvisionalSession {
         staged: StagedTransition<Zeroizing<Vec<u8>>>,
         side: &[SideWrite],
     ) -> Result<(DurableSession, Zeroizing<Vec<u8>>), OpenError> {
-        let mut inner = self.inner;
+        let inner = self.inner;
         if staged.instance != inner.instance || staged.base_generation != 0 {
             return Err(OpenError::StaleTransition);
         }
         // A responder ratchet gains its receiving chain only through a DH
         // ratchet step inside a decrypt that authenticated (F-1).
         debug_assert!(staged.ratchet.has_receiving_chain());
-        let writes = batch(
-            Write {
-                key: &inner.key,
-                expect: Expect::Absent,
-                action: Action::Put(&staged.record),
-            },
-            side,
-        )
-        .map_err(OpenError::SideWrite)?;
-        let result = store.write_conditional(&writes);
-        drop(writes);
-        match result {
-            Ok(()) => {
-                let StagedTransition {
-                    ratchet,
-                    record,
-                    output,
-                    generation,
-                    ..
-                } = staged;
-                inner.session.ratchet = ratchet;
-                inner.generation = generation;
-                inner.record_digest = record_digest(&record);
-                Ok((inner, output))
-            }
-            Err(WriteFailure::Conflict { index: 0, .. }) => Err(OpenError::AlreadyExists),
-            Err(WriteFailure::Conflict { index, conflict }) => Err(OpenError::SideConflict {
-                index: index - 1,
-                conflict,
-            }),
-            Err(WriteFailure::NotCommitted(e)) => Err(OpenError::NotCommitted(e)),
-            Err(WriteFailure::OutcomeUnknown(e)) => Err(OpenError::OutcomeUnknown(e)),
-        }
+        inner.store_new(store, staged, side)
     }
 }
 

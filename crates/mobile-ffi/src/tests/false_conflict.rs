@@ -107,14 +107,7 @@ fn forged_handshake(addr: &str, from: &Device, to: &Device) -> Vec<u8> {
         .get_bundle(key(to))
         .unwrap()
         .expect("to's bundle is on the relay");
-    let bundle = unpack_prekey_bundle(&bundle).unwrap();
-    let ephemeral = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
-    pack_initiator_handshake(
-        &PublicKey::from(key(from)),
-        &ephemeral,
-        &spk_id(bundle.signed_prekey_pk.as_bytes()),
-        bundle.one_time_prekey_id,
-    )
+    super::handshake_from_public(&key(from), &bundle)
 }
 
 /// A "first message" from `from` anyone can make: a well-formed header

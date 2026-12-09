@@ -551,11 +551,7 @@ fn an_elicited_refusal_proves_nothing_to_a_third_party() {
     // What the attacker has: Bob's public bundle and Carol's public key.
     let mut conn = relay::client::Connection::connect(&addr, Duration::from_secs(2)).unwrap();
     let bundle = conn.get_bundle(key(&bob)).unwrap().unwrap();
-    let mut forged = vec![0u8; crate::INITIATOR_HANDSHAKE_V1_LEN];
-    forged[0..3].copy_from_slice(&[1, 1, 1]); // version, suite, a one-time prekey used
-    forged[4..36].copy_from_slice(&carol.pk);
-    forged[36..68].copy_from_slice(&[9u8; 32]);
-    forged[68..76].copy_from_slice(&core_crypto::spk_id::spk_id(&bundle[68..100].try_into().unwrap()));
+    let mut forged = super::handshake_from_public(&key(&carol), &bundle);
     forged[76..84].copy_from_slice(&0xDEAD_BEEF_u64.to_be_bytes());
     inject(&addr, &bob, Envelope::Handshake { sender: key(&carol), handshake: forged.clone() }.encode());
     bob.sync();

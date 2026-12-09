@@ -1,27 +1,27 @@
-//! The responder side of a first contact: whether a handshake can be
-//! answered, the session it yields, and accepting its first message.
+//! The responder side of a first contact (version 2): whether a handshake
+//! can be answered, the session it yields, and accepting its first message.
 
 use super::*;
 
 /// Whether this device can answer `handshake` from its prekey `record` (the
-/// table on `establish_session_responder`), and under which signed prekey.
-/// Consumes nothing.
+/// table on `establish_session_responder`), and under which pair. Consumes
+/// nothing.
 ///
-/// The current signed prekey is preferred when both would match (a
-/// collision of the 8-byte ids). The previous one answers only while the
-/// one-time prekey held is the one the current signed prekey was made with:
-/// the one-time prekey every bundle naming the previous one was published
-/// with is then gone (every writer that replaces the one-time prekey drops
-/// the previous key too, `PrekeyRecord::renew_one_time_prekey`; this check
-/// does not rely on it).
+/// The current pair is preferred when both would match (a collision of the
+/// 8-byte ids). The previous one answers only while the one-time prekey
+/// held is the one the current pair was made with: the one-time prekey
+/// every bundle naming the previous pair was published with is then gone
+/// (every writer that replaces the one-time prekey drops the previous pair
+/// too, `PrekeyRecord::renew_one_time_prekey`; this check does not rely on
+/// it). A version-2 handshake always names a one-time prekey, and it must
+/// be the one held.
 pub(crate) fn check_answerable(
     record: &PrekeyRecord,
-    handshake: &InitiatorHandshakeV1,
+    handshake: &InitiatorHandshakeV2,
 ) -> Result<Spk, CoreError> {
-    let names = |sk: &StaticSecret| spk_id(PublicKey::from(sk).as_bytes()) == handshake.spk_id;
-    let which = if names(&record.signed_prekey_sk) {
+    let which = if record.current.id() == handshake.prekey_id {
         Spk::Current
-    } else if record.prev.as_ref().is_some_and(names)
+    } else if record.prev.as_ref().is_some_and(|p| p.id() == handshake.prekey_id)
         && record.opk.is_some()
         && record.opk_id() == record.born_opk
     {
@@ -29,42 +29,65 @@ pub(crate) fn check_answerable(
     } else {
         return Err(CoreError::StaleSignedPrekey);
     };
-    match (record.opk_id(), handshake.opk_id) {
-        (Some(held), Some(named)) if held == named => Ok(which),
-        (Some(_), Some(named)) | (None, Some(named)) => {
-            Err(CoreError::OneTimePrekeyUnavailable { opk_id: named })
-        }
-        // Without a one-time prekey nothing stops an exact replay of the
-        // handshake and its first message (tracker X-6), so one is required
-        // whether or not this device holds one.
-        (Some(_), None) | (None, None) => Err(CoreError::OneTimePrekeyRequired),
+    match record.opk_id() {
+        Some(held) if held == handshake.opk_id => Ok(which),
+        _ => Err(CoreError::OneTimePrekeyUnavailable {
+            opk_id: handshake.opk_id,
+        }),
     }
 }
 
-/// The responder's session for `handshake`: X3DH with this device's
-/// identity, its signed prekey `signed_prekey_sk` (the current or the
-/// previous one, as `check_answerable` chose) and the one-time prekey
-/// `opk` the handshake names (if any), and the Double Ratchet initialised
-/// from the root key. Shared by the promotion (`accept_first_message`, which
-/// has taken `opk` out of the prekey record) and the check beside an own
-/// session (`ArciumCore::beside_authenticates`, which only reads it), so
-/// both derive exactly the same keys.
+/// The two pinned cards of a responder's exchange, as `x3dh_v2` takes them:
+/// this device's own (its identity) and the initiator's, `card`.
+pub(crate) fn responder_cards(identity: &Identity, card: &Card) -> Result<(PinnedIdentity, PinnedIdentity), CoreError> {
+    Ok((own_card(identity), card.pinned_identity()?))
+}
+
+/// The card of this device's own identity, as `x3dh_v2` takes it.
+pub(crate) fn own_card(identity: &Identity) -> PinnedIdentity {
+    PinnedIdentity {
+        identity_pk: PublicKey::from(&identity.dh_key),
+        signing_pk: identity.signing_key.verifying_key(),
+    }
+}
+
+/// The responder's session for `handshake`: X3DH version 2 with this
+/// device's identity, the pair `pair` (the current or the previous one, as
+/// `check_answerable` chose), the one-time prekey `opk_sk` the handshake
+/// names, and both pinned cards (`their_card` is the initiator's, looked up
+/// in the store by the caller); and the Double Ratchet initialised from the
+/// root key. Shared by the promotion (`accept_first_message`, which has
+/// taken the one-time prekey out of the prekey record) and the check beside
+/// an own session (`ArciumCore::beside_authenticates`, which only reads
+/// it), so both derive exactly the same keys. The ML-KEM decapsulation runs
+/// here, for every candidate first message (counted when it fails:
+/// `failed_first`).
 pub(crate) fn responder_session(
     identity: &Identity,
-    our_identity_pk: PublicKey,
-    signed_prekey_sk: &StaticSecret,
-    opk: Option<&StaticSecret>,
-    handshake: &InitiatorHandshakeV1,
+    their_card: &Card,
+    pair: &PrekeyPair,
+    opk_sk: &StaticSecret,
+    handshake: &InitiatorHandshakeV2,
 ) -> Result<Session, CoreError> {
-    let bob_session = x3dh_respond(
+    let (our_card, their_card) = responder_cards(identity, their_card)?;
+    #[cfg(test)]
+    decapsulations::note();
+    let pq_prekey_sk = pair.pq_secret();
+    let prekeys = ResponderPrekeysV2 {
+        signed_prekey_sk: pair.signed_prekey_sk(),
+        pq_prekey_sk: &pq_prekey_sk,
+        one_time_prekey_id: handshake.opk_id,
+        one_time_prekey_sk: opk_sk,
+    };
+    let bob_session = x3dh_respond_v2(
         &identity.dh_key,
-        our_identity_pk,
-        signed_prekey_sk,
-        opk,
-        handshake.identity_pk,
+        &our_card,
+        &prekeys,
+        &their_card,
         handshake.ephemeral_pk,
+        &handshake.kem_ciphertext,
     )?;
-    let ratchet = DoubleRatchet::init_bob(&bob_session.root_key, signed_prekey_sk.clone());
+    let ratchet = DoubleRatchet::init_bob(&bob_session.root_key, pair.signed_prekey_sk().clone());
     // This runs for every candidate first message, including ones that will
     // not authenticate. The ratchet holds its own copy and wipes it on drop;
     // this one is wiped now rather than after a store commit.
@@ -78,18 +101,44 @@ pub(crate) fn responder_session(
     })
 }
 
+/// Whether `wire` can be the first message of a session this device
+/// answers as responder: the first message of the initiator's first sending
+/// chain, whose ratchet header reads `pn` = 0 and `n` = 0. A session starts
+/// there (`DoubleRatchet::init_alice`), and whatever the initiator commits
+/// first on it is that message: on a session started by
+/// `NetworkMessenger::start_session`, the OPEN, committed with the session
+/// in one transaction (on one made with `establish_session_initiator`
+/// alone, its first send). It stays in the initiator's outbox,
+/// retransmitted, until the session is confirmed or given up. Only such a
+/// message is tried as a first message (one ML-KEM decapsulation each): a
+/// later message of the same session waits until the first one has made
+/// the session, and of another session of the contact (an older one, which
+/// the relay may still hold) only that session's first message is tried,
+/// and counted when it fails, as a message forged with this header is
+/// (`failed_first`).
+pub(crate) fn can_be_first(wire: &[u8]) -> bool {
+    Header::from_bytes(wire).is_ok_and(|h| h.pn == 0 && h.n == 0)
+}
+
 /// Creates the responder session for `provisional` from the initiator's
 /// first message `wire`, if it authenticates (see `establish_session_responder`).
+/// A message that cannot be the first one ([`can_be_first`]) is not tried:
+/// `NoSession`, as for a message with no session at all, so the network
+/// layer keeps it until the first message has made the session; one too
+/// short to hold a ratchet header is malformed, as before.
 ///
 /// X3DH runs again from the provisional handshake against the prekeys held
-/// now, which are checked again first. The session is stored — together with
-/// the prekey record with a new one-time prekey in place of the one it used
-/// and without a previous signed prekey, only if that record is still
-/// byte-identical to the one read here — only if `wire` decrypts under it;
-/// otherwise nothing is written. Under the previous signed prekey, its
-/// secret is taken out of the record and wiped when this returns. The
-/// signed prekey is not rotated here: the next round does, because the
-/// one-time prekey changed ((E), `plan_rotation`).
+/// now, which are checked again first, and against the initiator's pinned
+/// card read now. The session is stored — together with the prekey record
+/// with a new one-time prekey in place of the one it used and without a
+/// previous pair, only if that record is still byte-identical to the one
+/// read here — only if `wire` decrypts under it; otherwise nothing is
+/// written but the count of first messages that failed under the pair
+/// (`failed_first`). Under the previous pair, its secrets are taken out of
+/// the record and wiped when this returns. The pair is not rotated here:
+/// the next round does, because the one-time prekey changed ((E),
+/// `plan_rotation`). Once that count has reached its bound for the
+/// initiator and the pair, nothing is decapsulated: `StaleSignedPrekey`.
 pub(crate) fn accept_first_message(
     identity: &Identity,
     store: &mut EncryptedStore,
@@ -98,17 +147,31 @@ pub(crate) fn accept_first_message(
     provisional: ProvisionalHandshake,
     wire: &[u8],
 ) -> Result<Received, CoreError> {
+    match Header::from_bytes(wire) {
+        Ok(header) if header.pn == 0 && header.n == 0 => {}
+        Ok(_) => return Err(CoreError::NoSession { session_id }),
+        Err(_) => return Err(CoreError::messaging(session_id, MessagingError::MalformedMessage)),
+    }
     let handshake = unpack_initiator_handshake(&provisional.handshake)?;
-    if handshake.identity_pk.to_bytes() != provisional.peer_identity_pk {
+    let peer = provisional.peer_identity_pk;
+    if handshake.identity_pk.to_bytes() != peer {
         return Err(CoreError::InvalidSessionState {
             session_id,
             msg: "provisional handshake does not match its peer".into(),
         });
     }
+    let card = pinned(store, &peer)?.ok_or(CoreError::UnknownContact)?;
     let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
     let mut record = unpack_prekeys(&record_bytes)?;
+    let live = failed_first::live_pairs(&record);
     let our_identity_pk = PublicKey::from(&identity.dh_key);
-    let which = match check_answerable(&record, &handshake) {
+    let answerable = check_answerable(&record, &handshake).and_then(|which| {
+        if failed_first::spent(store, &peer, &handshake.prekey_id)? {
+            return Err(CoreError::StaleSignedPrekey);
+        }
+        Ok(which)
+    });
+    let which = match answerable {
         Ok(which) => which,
         Err(refused) => {
             // Another instance on this database may have created the session
@@ -123,34 +186,26 @@ pub(crate) fn accept_first_message(
             };
         }
     };
-    let taken = record.opk.take().map(|(_, sk)| sk);
+    let (_, taken) = record.opk.take().ok_or(CoreError::OneTimePrekeyUnavailable {
+        opk_id: handshake.opk_id,
+    })?;
     // Out of the record before it is packed: the record written with the
-    // session holds no previous signed prekey (`renew_one_time_prekey`).
+    // session holds no previous pair (`renew_one_time_prekey`).
     let previous = record.prev.take();
-    let renewed = taken.is_some().then(|| {
-        record.renew_one_time_prekey();
-        pack_prekeys(&record)
-    });
-    let signed_prekey_sk = match which {
-        Spk::Current => &record.signed_prekey_sk,
+    record.renew_one_time_prekey();
+    let renewed = pack_prekeys(&record);
+    let pair = match which {
+        Spk::Current => &record.current,
         Spk::Previous => previous.as_ref().ok_or(CoreError::StaleSignedPrekey)?,
     };
 
-    let session = responder_session(
-        identity,
-        our_identity_pk,
-        signed_prekey_sk,
-        taken.as_ref(),
-        &handshake,
-    )?;
-    let mut extra = match renewed {
-        Some(new_record) => vec![SideWrite::replace(PREKEYS_KEY.into(), record_bytes, new_record)
-            .map_err(|_| CoreError::Storage {
-                msg: "prekey record key is reserved".into(),
-            })?],
-        None => Vec::new(),
-    };
-    extra.push(accepted_handshake_write(store, &provisional.peer_identity_pk, &handshake)?);
+    let session = responder_session(identity, &card, pair, &taken, &handshake)?;
+    let extra = vec![
+        SideWrite::replace(PREKEYS_KEY.into(), record_bytes, renewed).map_err(|_| CoreError::Storage {
+            msg: "prekey record key is reserved".into(),
+        })?,
+        accepted_handshake_write(store, &peer, &provisional.handshake)?,
+    ];
     let first = FirstContact {
         handle: session_id,
         session,
@@ -163,23 +218,28 @@ pub(crate) fn accept_first_message(
         // it was read: another first message consumed the one-time prekey
         // first.
         Err(MessagingError::ExtraConflict { .. }) => Err(CoreError::OneTimePrekeyUnavailable {
-            opk_id: handshake.opk_id.unwrap_or_default(),
+            opk_id: handshake.opk_id,
         }),
+        // Decapsulated under the pair, and not authenticated: counted
+        // (N2, `failed_first`).
+        Err(e @ (MessagingError::Ratchet(_) | MessagingError::MalformedMessage)) => {
+            failed_first::note_failure(store, &peer, &handshake.prekey_id, &live)?;
+            Err(CoreError::messaging(session_id, e))
+        }
         Err(e) => Err(CoreError::messaging(session_id, e)),
     }
 }
 
 /// The side write replacing this device's one-time prekey when its own
 /// initiator session is confirmed: the first message from the peer
-/// committed on it (`Messenger::with_confirm_hook`). The previous signed
-/// prekey goes with it (`PrekeyRecord::renew_one_time_prekey`). The prekey
+/// committed on it (`Messenger::with_confirm_hook`). The previous pair
+/// goes with it (`PrekeyRecord::renew_one_time_prekey`). The prekey
 /// record held now is compared at commit, as when a first message consumes
 /// a prekey.
 ///
 /// Why: a handshake stays answerable for as long as the one-time prekey it
-/// names is the published one and the signed prekey it names is held, and a
-/// signed prekey is held for up to about two periods of rounds that
-/// publish the bundle (tracker R-6, `plan_rotation`). Replacing the one-time prekey here makes every
+/// names is the published one and the pair it names is held, and a pair is
+/// held for up to about two periods of rounds that publish the bundle (tracker R-6, `plan_rotation`). Replacing the one-time prekey here makes every
 /// handshake built from a bundle this device published before its session
 /// with the peer was established unanswerable at once:
 /// - a handshake of the peer recorded beside this session, whose first
@@ -215,4 +275,23 @@ pub(crate) fn replace_prekey_on_confirm(
     let write = SideWrite::replace(PREKEYS_KEY.into(), bytes, pack_prekeys(&record))
         .map_err(MessagingError::SideWrite)?;
     Ok(vec![write])
+}
+
+/// Test aid: how many times `responder_session` ran (each run is one ML-KEM
+/// decapsulation), on this thread.
+#[cfg(test)]
+pub(crate) mod decapsulations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        COUNT.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COUNT.with(Cell::get)
+    }
 }

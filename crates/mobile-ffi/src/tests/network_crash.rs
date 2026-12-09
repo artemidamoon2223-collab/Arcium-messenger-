@@ -462,6 +462,42 @@ fn a_sender_killed_while_sending_from_the_chat_sends_the_text_once() {
     }
 }
 
+/// The initiator dies inside `start_session` before its one commit
+/// (`start_before_commit`), with a text queued. Nothing of the session is
+/// stored: no session, no handshake, no OPEN. After the restart the next
+/// round starts it again, and the text is delivered.
+#[cfg(unix)]
+#[test]
+fn a_device_killed_inside_start_session_before_its_commit_starts_again() {
+    use crate::network::chat::{ChatEntryState, ChatSessionState};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    let canary = String::from_utf8(CANARY.to_vec()).unwrap();
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"t1".to_vec(), format!("queued before the crash{canary}"))
+        .unwrap();
+    run_child(&alice, &addr, "chat_sync", Some("start_before_commit"), &bob.pk);
+
+    let alice = alice.restart(&addr);
+    let handle = local_session_handle(bob.pk.clone()).unwrap();
+    assert!(!alice.core.has_session(handle).unwrap(), "nothing stored");
+    assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Queued);
+    chat_rounds(&[&alice, &bob, &alice], 3);
+    for (a, b) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(a.net.conversation(b.pk.clone()).unwrap().session, ChatSessionState::Established);
+    }
+    let received = bob.net.chat_entries(alice.pk.clone()).unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(received[0].text.0.starts_with("queued before the crash"));
+    assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Delivered);
+    relay.stop();
+}
+
 /// The recipient dies after accepting a text and before committing its
 /// receipt. After the restart the chat reads the text into the history and
 /// marks it read before any sync round; the text must still be answered, or
@@ -582,11 +618,7 @@ fn a_sender_killed_while_cancelling_never_sends_the_text() {
 fn a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle() {
     let spk = |d: &Device| {
         let record = unpack_prekeys(&read_record(&d.core)).unwrap();
-        (
-            spk_id(record.signed_prekey_pk().as_bytes()),
-            record.prev.as_ref().map(|sk| spk_id(PublicKey::from(sk).as_bytes())),
-            record.published_at,
-        )
+        (record.current.id(), record.prev.as_ref().map(PrekeyPair::id), record.published_at)
     };
     let served = |addr: &str, d: &Device| {
         let bundle = relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
@@ -594,7 +626,8 @@ fn a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle(
             .get_bundle(d.pk.as_slice().try_into().unwrap())
             .unwrap()
             .unwrap();
-        spk_id(unpack_prekey_bundle(&bundle).unwrap().signed_prekey_pk.as_bytes())
+        let bundle = unpack_prekey_bundle(&bundle).unwrap();
+        prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
     };
     for point in ["bundle_after_maintain", "bundle_after_put"] {
         let relay = start_relay();

@@ -5,17 +5,18 @@
 //!
 //! ```text
 //! "ARN1"(4) kind(1) sender_identity_dh_pk(32) body
-//!   kind 1: body = INITIATOR_HANDSHAKE_V1 (84 bytes) || zero fill
+//!   kind 1: body = INITIATOR_HANDSHAKE_V2 (1652 bytes) || zero fill
 //!           (any version: the version byte is body byte 0, the suite
-//!           byte 1; one of another version or suite is refused, below)
+//!           byte 1; one of another version or suite, version 1 included,
+//!           is refused, below)
 //!   kind 2: body = header(40) || ciphertext   (the unchanged message format)
 //!   kind 3: body = HANDSHAKE_REFUSAL_V1 (129 bytes, with a MAC only the sender and the recipient can make or check) || zero fill
 //! ```
 //!
 //! Every envelope is exactly as long as one of [`BUCKETS`]: the smallest that
 //! holds it. A handshake or a refusal is filled with zeros after its body,
-//! which has a fixed length, so both are 256 bytes; a receiver refuses any
-//! other length and any fill that is not zero. A message is filled inside its
+//! which has a fixed length, so a handshake is 2048 bytes and a refusal
+//! 256; a receiver refuses any other length and any fill that is not zero. A message is filled inside its
 //! ciphertext instead (`PAYLOAD_V2`), so the relay cannot tell the fill from
 //! the content.
 //!
@@ -198,7 +199,7 @@ impl Envelope {
             }
             KIND_HANDSHAKE => Some(Envelope::Handshake {
                 sender,
-                handshake: fixed_body(bytes, crate::INITIATOR_HANDSHAKE_V1_LEN)?,
+                handshake: fixed_body(bytes, crate::INITIATOR_HANDSHAKE_V2_LEN)?,
             }),
             KIND_MESSAGE => Some(Envelope::Message {
                 sender,
@@ -467,9 +468,9 @@ mod tests {
 
     /// A handshake body of `fill` bytes with the supported version and
     /// suite first (`decode` sets any other header apart).
-    fn v1_body(fill: u8) -> Vec<u8> {
-        let mut hs = vec![fill; crate::INITIATOR_HANDSHAKE_V1_LEN];
-        (hs[0], hs[1]) = (crate::PROTOCOL_VERSION, crate::CIPHER_SUITE);
+    fn v2_body(fill: u8) -> Vec<u8> {
+        let mut hs = vec![fill; crate::INITIATOR_HANDSHAKE_V2_LEN];
+        (hs[0], hs[1]) = (crate::PROTOCOL_VERSION_V2, crate::CIPHER_SUITE_V2);
         hs
     }
 
@@ -478,7 +479,7 @@ mod tests {
         for e in [
             Envelope::Handshake {
                 sender: [1; 32],
-                handshake: v1_body(2),
+                handshake: v2_body(2),
             },
             Envelope::Message {
                 sender: [3; 32],
@@ -596,13 +597,15 @@ mod tests {
         assert_eq!(MESSAGE_OVERHEAD + Payload::Open.encode().unwrap().len(), 256);
         let handshake = Envelope::Handshake {
             sender: [1; 32],
-            handshake: vec![2; crate::INITIATOR_HANDSHAKE_V1_LEN],
+            handshake: vec![2; crate::INITIATOR_HANDSHAKE_V2_LEN],
         };
         let refusal = Envelope::Refusal {
             sender: [1; 32],
             refusal: vec![2; crate::HANDSHAKE_REFUSAL_V1_LEN],
         };
-        assert_eq!((handshake.encode().len(), refusal.encode().len()), (256, 256));
+        // 37 + 1652 = 1689 bytes of handshake envelope: the 2048 bucket
+        // (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 4).
+        assert_eq!((handshake.encode().len(), refusal.encode().len()), (2048, 256));
         // The sizes of the plan, in bytes of envelope.
         let text = |n: usize| MESSAGE_OVERHEAD + Payload::Text(Zeroizing::new(vec![b'x'; n])).encode().unwrap().len();
         assert_eq!(
@@ -645,20 +648,23 @@ mod tests {
             assert_eq!(Payload::decode(&framed(TYPE_TEXT, len, text, next - 1)), None);
         }
 
-        for (kind, body_len) in [(1u8, crate::INITIATOR_HANDSHAKE_V1_LEN), (3, crate::HANDSHAKE_REFUSAL_V1_LEN)] {
-            let body = if kind == 1 { v1_body(6) } else { vec![6; body_len] };
+        for (kind, body_len, bucket) in [
+            (1u8, crate::INITIATOR_HANDSHAKE_V2_LEN, 2048),
+            (3, crate::HANDSHAKE_REFUSAL_V1_LEN, 256),
+        ] {
+            let body = if kind == 1 { v2_body(6) } else { vec![6; body_len] };
             let good = [b"ARN1".as_slice(), &[kind], &[5; 32], &body].concat();
             let mut padded = good.clone();
-            padded.resize(256, 0);
+            padded.resize(bucket, 0);
             assert!(Envelope::decode(&padded).is_some(), "kind {kind}");
             // Unfilled, as an older build sent it.
             assert_eq!(Envelope::decode(&good), None, "kind {kind} unfilled");
-            for at in [37 + body_len, 255] {
+            for at in [37 + body_len, bucket - 1] {
                 let mut bad = padded.clone();
                 bad[at] = 1;
                 assert_eq!(Envelope::decode(&bad), None, "kind {kind} fill byte {at}");
             }
-            for len in [255, 257, 512] {
+            for len in [bucket - 1, bucket + 1, 2 * bucket] {
                 let mut bad = good.clone();
                 bad.resize(len, 0);
                 assert_eq!(Envelope::decode(&bad), None, "kind {kind} of {len} bytes");
@@ -677,7 +683,8 @@ mod tests {
             e.resize(total, fill);
             e
         };
-        for header in [[2, 1], [1, 2], [0, 0], [255, 255]] {
+        // Version 1 (an older build's), a later version, and unknown suites.
+        for header in [[1, 1], [3, 3], [2, 1], [1, 2], [0, 0], [255, 255]] {
             for total in [256, 512] {
                 for fill in [0, 9] {
                     let bytes = env(header, total, fill);
@@ -696,17 +703,17 @@ mod tests {
             }
         }
         // The supported header: the same strict rules as before.
-        let v1 = |total: usize, fill: u8| {
-            let mut e = [b"ARN1".as_slice(), &[1], &[5; 32], &v1_body(0)].concat();
+        let v2 = |total: usize, fill: u8| {
+            let mut e = [b"ARN1".as_slice(), &[1], &[5; 32], &v2_body(0)].concat();
             e.resize(total, fill);
             e
         };
-        assert!(matches!(Envelope::decode(&v1(256, 0)), Some(Envelope::Handshake { .. })));
-        for (total, fill) in [(256, 1), (512, 0), (121, 0), (255, 0), (257, 0)] {
-            assert_eq!(Envelope::decode(&v1(total, fill)), None, "v1 in {total} bytes, fill {fill}");
+        assert!(matches!(Envelope::decode(&v2(2048, 0)), Some(Envelope::Handshake { .. })));
+        for (total, fill) in [(2048, 1), (4096, 0), (1689, 0), (2047, 0), (2049, 0)] {
+            assert_eq!(Envelope::decode(&v2(total, fill)), None, "v2 in {total} bytes, fill {fill}");
         }
         // What this build sends for a handshake is what a refusal of reason 4 names.
-        let hs = vec![7u8; crate::INITIATOR_HANDSHAKE_V1_LEN];
+        let hs = vec![7u8; crate::INITIATOR_HANDSHAKE_V2_LEN];
         let sent = Envelope::Handshake { sender: [5; 32], handshake: hs.clone() }.encode();
         assert_eq!(padded_handshake_body(&hs), sent[37..].to_vec());
     }

@@ -1,10 +1,13 @@
-//! A contact on a later build (docs/NET-MESSAGING.md, sections 3, 6 and 8).
+//! A contact on another build: an earlier one (version 1, a contact that
+//! has not updated yet) or a later one (docs/NET-MESSAGING.md, sections 3,
+//! 6 and 8; docs/PQ-HANDSHAKE-V2-DESIGN.md, section 8).
 //!
 //! A bundle or a handshake of another version or cipher suite is reported
 //! as unsupported whatever its length. A pinned contact's handshake of
 //! another version is answered with a refusal of reason 4 instead of being
 //! deleted in silence, within the per-contact refusal limit, and the user
-//! of each side is told that the other runs a newer version.
+//! is told who has to update: the contact, for version 1 ("older"); this
+//! app, for a later version ("newer").
 
 use std::time::Duration;
 
@@ -51,12 +54,22 @@ fn refusals_for(relay: &relay::server::RelayHandle, to: &Device) -> Vec<Vec<u8>>
         .collect()
 }
 
-/// A handshake envelope "from" `sender` whose body starts with version 2,
-/// `fill` making it differ from another one, in the bucket `total`.
-fn v2_handshake(sender: &Device, total: usize, fill: u8) -> Vec<u8> {
-    let mut env = [b"ARN1".as_slice(), &[1], &key(sender), &[2, 1, fill]].concat();
+/// A handshake envelope "from" `sender` whose body starts with `version`
+/// (suite 1), `fill` making it differ from another one, in the bucket
+/// `total`.
+fn other_version_handshake(sender: &Device, version: u8, total: usize, fill: u8) -> Vec<u8> {
+    let mut env = [b"ARN1".as_slice(), &[1], &key(sender), &[version, 1, fill]].concat();
     env.resize(total, fill);
     env
+}
+
+/// The words the note of a contact on `version` holds.
+fn note_says(version: u8) -> &'static str {
+    if version < 2 {
+        "older version"
+    } else {
+        "newer version"
+    }
 }
 
 /// The refusal fields of `refuser` for `initiator`, naming `hash`.
@@ -95,11 +108,16 @@ fn put_bundle(addr: &str, owner: &Device, bundle: Vec<u8>) {
 }
 
 /// `owner`'s current bundle (published first, so it exists) with its
-/// version byte set to 2.
-fn v2_bundle(owner: &Device) -> Vec<u8> {
+/// version byte set to `version`: for version 1, cut to version 1's 204
+/// bytes with its suite, as a build that has not updated publishes one.
+fn bundle_of_version(owner: &Device, version: u8) -> Vec<u8> {
     owner.net.publish_prekeys().unwrap();
     let mut b = owner.core.export_prekey_bundle().unwrap();
-    b[0] = 2;
+    b[0] = version;
+    if version == 1 {
+        b[1] = 1;
+        b.truncate(204);
+    }
     b
 }
 
@@ -110,7 +128,7 @@ fn refusal_reason_4_opens_and_0_and_5_do_not() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (bob, carol) = (Device::new(&addr, 2), Device::new(&addr, 3));
-    let body = vec![2u8; 219];
+    let body = vec![3u8; 219];
     let made = bob
         .core
         .make_handshake_refusal(key(&carol), &body, crate::RefusalReason::UnsupportedVersion)
@@ -131,77 +149,83 @@ fn refusal_reason_4_opens_and_0_and_5_do_not() {
     relay.stop();
 }
 
-/// A pinned contact's handshake of version 2 draws exactly one refusal of
-/// reason 4, naming the whole envelope body, and the "newer version" note;
-/// a second one within the refusal interval draws none. A stranger's draws
-/// nothing, and no note anywhere.
+/// A pinned contact's handshake of another version, version 1 (84 bytes,
+/// in the smallest bucket, as a build that has not updated sends it) or a
+/// later one, draws exactly one refusal of reason 4, naming the whole
+/// envelope body, and the note saying who has to update; a second one
+/// within the refusal interval draws none. A stranger's draws nothing, and
+/// no note anywhere.
 #[test]
-fn a_pinned_contacts_v2_handshake_gets_one_refusal_of_reason_4() {
-    let relay = start_relay();
-    let addr = relay.addr().to_string();
-    let (bob, carol, eve) = (Device::new(&addr, 2), Device::new(&addr, 3), Device::new(&addr, 4));
-    meet(&bob, &carol);
-    bob.net.publish_prekeys().unwrap();
+fn a_pinned_contacts_handshake_of_another_version_gets_one_refusal_of_reason_4() {
+    for version in [1u8, 3] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (bob, carol, eve) = (Device::new(&addr, 2), Device::new(&addr, 3), Device::new(&addr, 4));
+        meet(&bob, &carol);
+        bob.net.publish_prekeys().unwrap();
 
-    // Eve is no contact of Bob's.
-    inject(&addr, &bob, v2_handshake(&eve, 256, 0));
-    let r = bob.sync();
-    assert!(r.dropped >= 1);
-    assert!(refusals_for(&relay, &eve).is_empty(), "a stranger gets no answer");
-    assert!(bob.net.conversations().unwrap().iter().all(|c| c.note.is_empty()), "and sets no note");
-    assert!(relay.stored(&key(&bob)).is_empty(), "deleted");
+        // Eve is no contact of Bob's.
+        inject(&addr, &bob, other_version_handshake(&eve, version, 256, 0));
+        let r = bob.sync();
+        assert!(r.dropped >= 1);
+        assert!(refusals_for(&relay, &eve).is_empty(), "a stranger gets no answer");
+        assert!(bob.net.conversations().unwrap().iter().all(|c| c.note.is_empty()), "and sets no note");
+        assert!(relay.stored(&key(&bob)).is_empty(), "deleted");
 
-    // Carol's: an 84-byte handshake of version 2, filled as this build
-    // fills one, in the smallest bucket.
-    let mut hs = vec![0u8; crate::INITIATOR_HANDSHAKE_V1_LEN];
-    hs[0] = 2;
-    hs[1] = 1;
-    hs[4..36].copy_from_slice(&carol.pk);
-    let env = Envelope::Handshake { sender: key(&carol), handshake: hs.clone() }.encode();
-    assert!(matches!(Envelope::decode(&env), Some(Envelope::UnsupportedHandshake { .. })));
-    inject(&addr, &bob, env.clone());
-    bob.sync();
-    let refusals = refusals_for(&relay, &carol);
-    assert_eq!(refusals.len(), 1, "one refusal");
-    let opened = carol
-        .core
-        .open_handshake_refusal(&refusals[0], &key(&bob))
-        .unwrap()
-        .expect("Carol can check it");
-    assert_eq!(opened.reason, crate::RefusalReason::UnsupportedVersion);
-    assert_eq!(opened.handshake_hash, crate::handshake_hash(&env[37..]), "the whole body, fill included");
-    assert_eq!(opened.handshake_hash, crate::handshake_hash(&padded_handshake_body(&hs)));
-    assert!(note(&bob, &carol).contains("newer version"), "{}", note(&bob, &carol));
-    assert!(relay.stored(&key(&bob)).is_empty(), "the handshake was deleted");
+        // Carol's: an 84-byte handshake of `version`, filled to the
+        // smallest bucket.
+        let mut hs = vec![0u8; 84];
+        hs[0] = version;
+        hs[1] = 1;
+        hs[4..36].copy_from_slice(&carol.pk);
+        let env = Envelope::Handshake { sender: key(&carol), handshake: hs.clone() }.encode();
+        assert_eq!(env.len(), 256);
+        assert!(matches!(Envelope::decode(&env), Some(Envelope::UnsupportedHandshake { .. })));
+        inject(&addr, &bob, env.clone());
+        bob.sync();
+        let refusals = refusals_for(&relay, &carol);
+        assert_eq!(refusals.len(), 1, "one refusal");
+        let opened = carol
+            .core
+            .open_handshake_refusal(&refusals[0], &key(&bob))
+            .unwrap()
+            .expect("Carol can check it");
+        assert_eq!(opened.reason, crate::RefusalReason::UnsupportedVersion);
+        assert_eq!(opened.handshake_hash, crate::handshake_hash(&env[37..]), "the whole body, fill included");
+        assert_eq!(opened.handshake_hash, crate::handshake_hash(&padded_handshake_body(&hs)));
+        assert!(note(&bob, &carol).contains(note_says(version)), "{}", note(&bob, &carol));
+        assert!(relay.stored(&key(&bob)).is_empty(), "the handshake was deleted");
 
-    // The user resets the session, which clears the note. Another one, of
-    // 512 bytes, within the interval: no second refusal, and no note
-    // written, since none is queued.
-    bob.net.reset_session(carol.pk.clone()).unwrap();
-    assert!(note(&bob, &carol).is_empty());
-    inject(&addr, &bob, v2_handshake(&carol, 512, 1));
-    bob.sync();
-    assert_eq!(refusals_for(&relay, &carol).len(), 1, "no second refusal within the interval");
-    assert!(note(&bob, &carol).is_empty(), "the note is written only with a refusal");
-    assert!(relay.stored(&key(&bob)).iter().all(|(_, e)| e[4] != 1), "deleted all the same");
+        // The user resets the session, which clears the note. Another one, of
+        // 512 bytes, within the interval: no second refusal, and no note
+        // written, since none is queued.
+        bob.net.reset_session(carol.pk.clone()).unwrap();
+        assert!(note(&bob, &carol).is_empty());
+        inject(&addr, &bob, other_version_handshake(&carol, version, 512, 1));
+        bob.sync();
+        assert_eq!(refusals_for(&relay, &carol).len(), 1, "no second refusal within the interval");
+        assert!(note(&bob, &carol).is_empty(), "the note is written only with a refusal");
+        assert!(relay.stored(&key(&bob)).iter().all(|(_, e)| e[4] != 1), "deleted all the same");
 
-    // Once the interval has passed, the next one is answered again.
-    bob.net.set_refusal_interval(Duration::ZERO);
-    inject(&addr, &bob, v2_handshake(&carol, 512, 2));
-    bob.sync();
-    assert_eq!(refusals_for(&relay, &carol).len(), 2);
-    assert!(note(&bob, &carol).contains("newer version"));
-    relay.stop();
+        // Once the interval has passed, the next one is answered again.
+        bob.net.set_refusal_interval(Duration::ZERO);
+        inject(&addr, &bob, other_version_handshake(&carol, version, 512, 2));
+        bob.sync();
+        assert_eq!(refusals_for(&relay, &carol).len(), 2);
+        assert!(note(&bob, &carol).contains(note_says(version)));
+        relay.stop();
+    }
 }
 
 /// Carol, with an unconfirmed session of her own, acts on a refusal of
 /// reason 4 only when its tag checks and it names her handshake by the hash
 /// of its whole envelope body; then she restarts once, and a replay changes
-/// nothing. If Bob's bundle is then of a newer version, she is told to
-/// update instead, and her text stays queued.
+/// nothing. If Bob's bundle is then of another version (version 1, or a
+/// later one), she is told who has to update instead, and her text stays
+/// queued.
 #[test]
 fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once() {
-    for newer_bundle in [false, true] {
+    for other_bundle in [None, Some(1u8), Some(3)] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (bob, carol) = (Device::new(&addr, 2), Device::new(&addr, 3));
@@ -219,7 +243,7 @@ fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once()
             ("wrong tag", bad_tag),
             (
                 "another handshake",
-                tagged(&bob, &carol, &fields(&bob, &carol, &crate::handshake_hash(&[2; 219]), 4)),
+                tagged(&bob, &carol, &fields(&bob, &carol, &crate::handshake_hash(&[3; 219]), 4)),
             ),
             (
                 "the bare handshake's hash, as reasons 1 to 3 name it",
@@ -236,16 +260,16 @@ fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once()
             assert!(note(&carol, &bob).is_empty(), "{what}: no note");
         }
 
-        if newer_bundle {
-            put_bundle(&addr, &bob, v2_bundle(&bob));
+        if let Some(version) = other_bundle {
+            put_bundle(&addr, &bob, bundle_of_version(&bob, version));
         }
         inject(&addr, &carol, refusal_env(&bob, valid.clone()));
         carol.sync();
         let restarted = handshake_of(&carol, &bob);
         assert_ne!(restarted.as_deref(), Some(hs.as_slice()), "the refused session is gone");
-        if newer_bundle {
-            assert_eq!(restarted, None, "no session from a bundle of a newer version");
-            assert!(note(&carol, &bob).contains("newer version"), "{}", note(&carol, &bob));
+        if let Some(version) = other_bundle {
+            assert_eq!(restarted, None, "no session from a bundle of another version");
+            assert!(note(&carol, &bob).contains(note_says(version)), "{}", note(&carol, &bob));
         } else {
             assert!(restarted.is_some(), "restarted from the current bundle");
             assert!(note(&carol, &bob).is_empty());
@@ -259,42 +283,45 @@ fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once()
     }
 }
 
-/// `sync_conversations` against a bundle of version 2: the text stays
-/// queued with the "newer version" note and no session; once the bundle is
-/// one this build supports, the session starts, the note goes, and the
-/// text is delivered.
+/// `sync_conversations` against a bundle of another version: the text
+/// stays queued with the note saying who has to update ("they have to
+/// update it" for version 1, "update this app" for a later one) and no
+/// session; once the bundle is one this build supports, the session starts,
+/// the note goes, and the text is delivered.
 #[test]
-fn a_bundle_of_a_newer_version_leaves_the_text_queued_with_a_note() {
-    let relay = start_relay();
-    let addr = relay.addr().to_string();
-    let (bob, alice) = (Device::new(&addr, 2), Device::new(&addr, 3));
-    meet(&bob, &alice);
-    put_bundle(&addr, &bob, v2_bundle(&bob));
-    alice.net.chat_send(bob.pk.clone(), b"t1".to_vec(), "hello".into()).unwrap();
-    for _ in 0..2 {
-        alice.net.sync_conversations();
-        let c = alice.net.conversation(bob.pk.clone()).unwrap();
-        assert!(c.note.contains("newer version") && c.note.contains("update this app"), "{}", c.note);
-        assert_eq!(c.session, ChatSessionState::None);
-        let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].state, S::Queued);
-    }
+fn a_bundle_of_another_version_leaves_the_text_queued_with_a_note() {
+    for (version, says) in [(1u8, "they have to update it"), (3, "update this app")] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (bob, alice) = (Device::new(&addr, 2), Device::new(&addr, 3));
+        meet(&bob, &alice);
+        put_bundle(&addr, &bob, bundle_of_version(&bob, version));
+        alice.net.chat_send(bob.pk.clone(), b"t1".to_vec(), "hello".into()).unwrap();
+        for _ in 0..2 {
+            alice.net.sync_conversations();
+            let c = alice.net.conversation(bob.pk.clone()).unwrap();
+            assert!(c.note.contains(note_says(version)) && c.note.contains(says), "{}", c.note);
+            assert_eq!(c.session, ChatSessionState::None);
+            let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].state, S::Queued);
+        }
 
-    // Bob's round publishes his real bundle.
-    bob.net.sync_conversations();
-    for _ in 0..3 {
-        alice.net.sync_conversations();
+        // Bob's round publishes his real bundle.
         bob.net.sync_conversations();
+        for _ in 0..3 {
+            alice.net.sync_conversations();
+            bob.net.sync_conversations();
+        }
+        assert!(note(&alice, &bob).is_empty());
+        let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
+        assert_eq!(entries[0].state, S::Delivered);
+        relay.stop();
     }
-    assert!(note(&alice, &bob).is_empty());
-    let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
-    assert_eq!(entries[0].state, S::Delivered);
-    relay.stop();
 }
 
 /// Over a V2 relay: Carol, authenticated as herself, stores a handshake of
-/// version 2 and draws exactly one refusal of reason 4. Neither a third
+/// a later version and draws exactly one refusal of reason 4. Neither a third
 /// party authenticated as itself nor an unauthenticated connection can
 /// store one naming Carol (`Unauthorized`), so nothing answers them.
 #[test]
@@ -310,7 +337,7 @@ fn over_a_v2_relay_only_the_contact_itself_draws_a_refusal_of_reason_4() {
     };
     let unauthorized = |r: Result<(), ClientError>| matches!(r, Err(ClientError::Refused(ErrorCode::Unauthorized)));
 
-    let forged = v2_handshake(&carol, 256, 0);
+    let forged = other_version_handshake(&carol, 3, 256, 0);
     let mut anonymous = Connection::connect_v2(&addr, TIMEOUT).unwrap();
     assert!(unauthorized(anonymous.send(key(&bob), forged.clone())));
     let mut as_mallory = Connection::connect_v2(&addr, TIMEOUT).unwrap();
@@ -336,7 +363,7 @@ fn over_a_v2_relay_only_the_contact_itself_draws_a_refusal_of_reason_4() {
     relay.stop();
 }
 
-/// Bob has an established session with Carol when a handshake of version 2
+/// Bob has an established session with Carol when a handshake of version 1
 /// "from" her arrives: it is still refused with reason 4, the session
 /// survives on both sides, Carol drops the refusal (it names no handshake
 /// of hers), and Bob's note, written by the round's `sync`, is cleared by
@@ -359,16 +386,16 @@ fn beside_an_established_session_reason_4_is_sent_and_the_session_survives() {
     assert_eq!(session(&carol, &bob), ChatSessionState::Established);
 
     // `sync` alone: the refusal is queued and sent, the note written.
-    inject(&addr, &bob, v2_handshake(&carol, 256, 0));
+    inject(&addr, &bob, other_version_handshake(&carol, 1, 256, 0));
     bob.sync();
     assert_eq!(refusals_for(&relay, &carol).len(), 1);
-    assert!(note(&bob, &carol).contains("newer version"));
+    assert!(note(&bob, &carol).contains("older version"));
     assert_eq!(session(&bob, &carol), ChatSessionState::Established);
 
     // A whole round: another one is refused once the interval allows, and
     // the note is set by its `sync`, then cleared in the same round.
     bob.net.set_refusal_interval(Duration::ZERO);
-    inject(&addr, &bob, v2_handshake(&carol, 256, 1));
+    inject(&addr, &bob, other_version_handshake(&carol, 1, 256, 1));
     bob.net.sync_conversations();
     assert_eq!(refusals_for(&relay, &carol).len(), 2);
     assert!(note(&bob, &carol).is_empty(), "cleared in the same round: a session exists");

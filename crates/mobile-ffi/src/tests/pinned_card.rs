@@ -116,3 +116,63 @@ fn a_first_message_creates_no_session_once_the_initiator_is_no_longer_pinned() {
     assert!(has_provisional(&bob, handle), "the record is left as it was");
     assert_eq!(read_record(&bob), record, "no prekey consumed");
 }
+
+/// N5 (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 10, step 3): a responder
+/// that pinned a card with the initiator's DH key and another signing key
+/// makes no session from the initiator's genuine handshake and first
+/// message. Version 2 puts the initiator's signing key, from each side's
+/// own pinned card, into the transcript, so the two sides derive different
+/// root keys and the first message does not authenticate. (Version 1 bound
+/// the initiator's signing key to nothing, so such a card attributed one
+/// person's session to another.) The control: with the genuine card, the
+/// same handshake and message make the session.
+#[test]
+fn a_responder_that_pinned_another_signing_key_for_the_initiator_makes_no_session() {
+    let (alice, bob, bob_bundle) = strangers(240);
+    pin(&alice, &bob);
+    let alice_dh = alice.our_identity_pk().unwrap();
+    let mallory = Identity::generate().public_key_bytes();
+    pin_card(&bob, &alice_dh, &mallory);
+    let handshake = alice.establish_session_initiator(1, bob_bundle).unwrap();
+    let first = alice.encrypt_message(1, b"from alice".to_vec()).unwrap();
+
+    bob.establish_session_responder(5, handshake.clone()).unwrap();
+    assert!(
+        matches!(bob.receive_message(5, first.clone()), Err(CoreError::Crypto { .. })),
+        "the first message does not authenticate"
+    );
+    assert!(!bob.has_session(5).unwrap(), "no session");
+
+    // Control: Bob's store with Alice's genuine card.
+    let control = fresh_core(242);
+    control.save_identity(bob.load_identity().unwrap().unwrap()).unwrap();
+    control
+        .store
+        .lock()
+        .unwrap()
+        .put(PREKEYS_KEY, &read_record(&bob))
+        .unwrap();
+    pin(&control, &alice);
+    control.establish_session_responder(5, handshake).unwrap();
+    assert_eq!(control.decrypt_message(5, first).unwrap(), b"from alice");
+}
+
+/// One signature covers the signed prekey and the PQ prekey together
+/// (`SIGNED_PREKEY_OBJECT_V2`): a bundle whose PQ prekey was replaced by
+/// another, valid one (a relay's, or another bundle's) no longer verifies,
+/// and no key is derived from it.
+#[test]
+fn a_bundle_whose_pq_prekey_was_replaced_is_refused() {
+    let (alice, bob, bob_bundle) = strangers(244);
+    let (_carol, carol_bundle) = peer_with_prekeys(246);
+    pin(&alice, &bob);
+    let mut mixed = bob_bundle.clone();
+    mixed[205..].copy_from_slice(&carol_bundle[205..]);
+    assert!(unpack_prekey_bundle(&mixed).is_ok(), "a well-formed bundle");
+    assert!(matches!(
+        alice.establish_session_initiator(1, mixed),
+        Err(CoreError::BadSignedPrekeySignature)
+    ));
+    assert!(!alice.has_session(1).unwrap());
+    assert!(alice.establish_session_initiator(1, bob_bundle).is_ok(), "the genuine bundle works");
+}

@@ -6,13 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `ARCIUM_X3DH_FORMAT_V1` sizes, restated here because the production copies are
- * file-private in `MessageRepository.kt`. Restating them is deliberate: if the
- * production constants ever change, these must be updated too and the tests below
- * will fail loudly rather than following along silently.
+ * Version-2 sizes (`PREKEY_BUNDLE_V2`, `INITIATOR_HANDSHAKE_V2`), restated here
+ * because the production copies are file-private in `MessageRepository.kt`.
+ * Restating them is deliberate: if the production constants ever change, these
+ * must be updated too and the tests below will fail loudly rather than
+ * following along silently.
  */
-private const val BUNDLE_BYTES = 204
-private const val HANDSHAKE_BYTES = 84
+private const val BUNDLE_BYTES = 1773
+private const val HANDSHAKE_BYTES = 1652
 private const val IDENTITY_OFFSET = 4
 
 /**
@@ -42,33 +43,26 @@ class MessageRepositoryIdentityBindingTest {
 
     private fun key(byte: Byte) = ByteArray(32) { byte }
 
-    /**
-     * A structurally valid `PREKEY_BUNDLE_V1` carrying [identity].
-     *
-     * Always 204 bytes: v1 zero-fills the one-time prekey fields when absent
-     * rather than shortening the structure, so [withOneTimePrekey] flips a flag
-     * and a tail, never the length.
-     */
-    private fun bundle(identity: ByteArray, withOneTimePrekey: Boolean = false): ByteArray {
+    /** A `PREKEY_BUNDLE_V2`-shaped array (1773 bytes) carrying [identity]. */
+    private fun bundle(identity: ByteArray): ByteArray {
         val b = ByteArray(BUNDLE_BYTES) { 7 }
-        b[0] = 0x01 // protocol_version
-        b[1] = 0x01 // cipher_suite
-        b[2] = if (withOneTimePrekey) 0x01 else 0x00
+        b[0] = 0x02 // protocol_version
+        b[1] = 0x02 // cipher_suite
+        b[2] = 0x00 // flags: none defined
         b[3] = 0x00 // reserved
         identity.copyInto(b, IDENTITY_OFFSET)
-        if (!withOneTimePrekey) b.fill(0, 164, BUNDLE_BYTES)
+        b[204] = 0x03 // pq_key_type
         return b
     }
 
-    /** A structurally valid 84-byte `INITIATOR_HANDSHAKE_V1` carrying [identity]. */
+    /** An `INITIATOR_HANDSHAKE_V2`-shaped array (1652 bytes) carrying [identity]. */
     private fun handshake(identity: ByteArray): ByteArray {
         val h = ByteArray(HANDSHAKE_BYTES) { 7 }
-        h[0] = 0x01
-        h[1] = 0x01
-        h[2] = 0x00 // used_otp = 0
+        h[0] = 0x02
+        h[1] = 0x02
+        h[2] = 0x00
         h[3] = 0x00
         identity.copyInto(h, IDENTITY_OFFSET)
-        h.fill(0, 76, HANDSHAKE_BYTES)
         return h
     }
 
@@ -122,7 +116,8 @@ class MessageRepositoryIdentityBindingTest {
     fun `initiator rejects a bundle of unrecognised length before comparing identity`() {
         val alice = key(1)
 
-        for (size in listOf(0, 32, 161, 193, 203, 205)) {
+        // Version 1's length (204) among them: this build parses version 2 only.
+        for (size in listOf(0, 32, 161, 193, 203, 204, 205, 1772, 1774)) {
             val malformed = ByteArray(size).also { if (size >= 36) alice.copyInto(it, IDENTITY_OFFSET) }
             assertThrows(
                 "a $size-byte bundle must be refused",
@@ -132,10 +127,11 @@ class MessageRepositoryIdentityBindingTest {
     }
 
     @Test
-    fun `responder rejects a handshake that is not exactly 84 bytes`() {
+    fun `responder rejects a handshake that is not exactly 1652 bytes`() {
         val alice = key(1)
 
-        for (size in listOf(0, 32, 64, 83, 85, 168)) {
+        // Version 1's length (84) among them.
+        for (size in listOf(0, 32, 64, 83, 84, 85, 168, 1651, 1653)) {
             val malformed = ByteArray(size).also { if (size >= 36) alice.copyInto(it, IDENTITY_OFFSET) }
             assertThrows(
                 "a $size-byte handshake must be refused",
@@ -171,14 +167,13 @@ class MessageRepositoryIdentityBindingTest {
     }
 
     @Test
-    fun `a bundle with a one-time prekey is accepted structurally and still identity-checked`() {
+    fun `a bundle of the right length is accepted structurally and still identity-checked`() {
         val alice = key(1)
         val bob = key(2)
 
-        // The with-OTP form must pass the length check and fail on identity,
-        // proving the flag byte does not disturb the length gate.
+        // A 1773-byte bundle passes the length check and fails on identity.
         val error = assertThrows(IllegalStateException::class.java) {
-            repo().startSessionAsInitiator(bob, bundle(alice, withOneTimePrekey = true))
+            repo().startSessionAsInitiator(bob, bundle(alice))
         }
         assertTrue(error.message!!.contains("peer identity mismatch"))
     }

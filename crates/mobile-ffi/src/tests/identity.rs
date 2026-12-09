@@ -32,19 +32,30 @@ fn raw_rows(path: &str) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     rows
 }
 
-/// Flips one ciphertext byte of the only row, so it no longer authenticates.
+/// The length of the stored identity row: the 24-byte nonce, the 64-byte
+/// record and the 16-byte tag. Every other row of these stores is the
+/// switch's one-byte marker (`switch.rs`), written when the core is made.
+const IDENTITY_ROW_LEN: i64 = 24 + 64 + 16;
+
+/// Flips one ciphertext byte of the identity row, so it no longer
+/// authenticates.
 fn corrupt_only_row(path: &str) {
     let conn = Connection::open(path).unwrap();
     let mut v: Vec<u8> = conn
-        .query_row("SELECT v FROM kv", [], |r| r.get(0))
+        .query_row("SELECT v FROM kv WHERE length(v) = ?1", [IDENTITY_ROW_LEN], |r| r.get(0))
         .unwrap();
     v[30] ^= 0x01; // past the 24-byte nonce
     assert_eq!(
-        conn.execute("UPDATE kv SET v = ?1", [v]).unwrap(),
+        conn.execute("UPDATE kv SET v = ?1 WHERE length(v) = ?2", rusqlite::params![v, IDENTITY_ROW_LEN])
+            .unwrap(),
         1,
         "exactly one row"
     );
 }
+
+/// How many rows the switch's marker takes: one, on every store a core
+/// was made on.
+const MARKER_ROWS: usize = 1;
 
 /// A store holding one identity, written as every build so far writes it.
 fn store_with_identity(byte: u8) -> (String, Arc<ArciumCore>, Vec<u8>) {
@@ -199,7 +210,7 @@ fn creating_in_an_empty_store_stores_exactly_that_identity() {
     let pk = id.public_key_bytes();
     core.save_identity(id).unwrap();
     assert_eq!(loaded_pk(&core), pk);
-    assert_eq!(raw_rows(&path).len(), 1);
+    assert_eq!(raw_rows(&path).len(), MARKER_ROWS + 1);
 }
 
 #[test]
@@ -258,7 +269,7 @@ fn concurrent_creators_store_at_most_one_identity() {
             winners[0].0,
             "round {round}: the winner is stored"
         );
-        assert_eq!(raw_rows(&path).len(), 1, "round {round}");
+        assert_eq!(raw_rows(&path).len(), MARKER_ROWS + 1, "round {round}");
     }
 }
 
@@ -277,5 +288,5 @@ fn a_failed_creation_reports_an_error_and_stores_nothing() {
     writer.execute_batch("ROLLBACK").unwrap();
 
     assert!(matches!(core.load_identity(), Ok(None)), "no false success");
-    assert!(raw_rows(&path).is_empty());
+    assert_eq!(raw_rows(&path).len(), MARKER_ROWS, "only the switch's marker");
 }

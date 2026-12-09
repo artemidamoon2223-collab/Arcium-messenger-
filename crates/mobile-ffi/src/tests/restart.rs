@@ -332,13 +332,7 @@ fn a_forged_restart_replaces_nothing() {
         .get_bundle(key(&alice))
         .unwrap()
         .unwrap();
-    let bundle = unpack_prekey_bundle(&bundle).unwrap();
-    let forged = pack_initiator_handshake(
-        &PublicKey::from(key(&bob)),
-        &PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),
-        &spk_id(bundle.signed_prekey_pk.as_bytes()),
-        bundle.one_time_prekey_id,
-    );
+    let forged = super::handshake_from_public(&key(&bob), &bundle);
     let mut wire = vec![0u8; 40 + 48];
     OsRng.fill_bytes(&mut wire);
     wire[32..40].fill(0);
@@ -447,10 +441,12 @@ fn a_restart_the_contact_can_no_longer_answer_is_refused_and_made_again() {
 /// before his receipt reaches Alice (she retransmits until then). The copy
 /// can no longer be answered, but is not refused: it is the handshake
 /// Bob's session came from, and a refusal naming it would end Alice's.
-/// Also when the relay put another encoding of Alice's ephemeral key in
-/// place of hers before Bob read it, one that derives the same keys, so
-/// the session Bob made is Alice's though the bytes Bob recorded differ
-/// from the copy's (second review of option B).
+/// When the relay put another encoding of Alice's ephemeral key in place
+/// of hers before Bob read it, one X25519 reads as the same point, version
+/// 2 makes no session from it (the transcript binds the bytes): Alice's
+/// first message does not authenticate under it, and the session forms
+/// when her retransmission of the genuine handshake arrives; the late copy
+/// is then the handshake Bob's session came from, byte for byte.
 #[test]
 fn a_late_copy_of_the_handshake_the_session_came_from_is_never_refused() {
     for substitute in [None, Some(0), Some(1)] {
@@ -482,9 +478,23 @@ fn a_late_copy_of_the_handshake_the_session_came_from_is_never_refused() {
                 handshake: changed,
             };
             inject(&addr, &bob, env.encode());
+            round(&[&bob]);
+            assert_eq!(session(&bob, &alice), ChatSessionState::None, "{substitute:?}: no session");
+            round(&[&alice]); // her retransmission of the genuine handshake
         }
         round(&[&bob]);
         assert_eq!(session(&bob, &alice), ChatSessionState::Established, "{substitute:?}");
+        if substitute.is_some() {
+            // Her text came before the retransmitted OPEN in Bob's mailbox:
+            // kept, since it cannot be a first message, and read at the
+            // round after the OPEN made the session.
+            assert!(
+                !chat(&bob, &alice).iter().any(|(out, _, _)| !out),
+                "{substitute:?}: not read yet"
+            );
+            assert_eq!(stored_messages(&relay, &bob).len(), 1, "{substitute:?}: kept on the relay");
+            round(&[&bob]);
+        }
         assert!(
             chat(&bob, &alice).contains(&(false, S::Received, "hello bob".into())),
             "Alice's first message authenticated: {substitute:?}"

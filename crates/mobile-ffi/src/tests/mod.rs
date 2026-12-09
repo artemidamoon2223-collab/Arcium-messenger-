@@ -167,16 +167,38 @@ fn load_identity_returns_err_on_poisoned_mutex() {
 
 // ── Messaging FFI surface ────────────────────────────────────────────────
 
-/// A structurally valid v1 handshake for a peer, with no one-time prekey
-/// named. Used where a test needs the parser to pass so a *later* stage is
-/// what fails; the identity is real, the ephemeral key is arbitrary.
+/// A structurally valid version-2 handshake for a peer, naming a pair and a
+/// one-time prekey that exist nowhere. Used where a test needs the parser to
+/// pass so a *later* stage is what fails; the identity is real, the
+/// ephemeral key and the ciphertext are arbitrary.
 fn synthetic_handshake(identity_pk: &[u8]) -> Vec<u8> {
-    let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V1_LEN];
-    hs[0] = 0x01;
-    hs[1] = 0x01;
+    let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V2_LEN];
+    hs[0] = PROTOCOL_VERSION_V2;
+    hs[1] = CIPHER_SUITE_V2;
     hs[4..36].copy_from_slice(identity_pk);
     hs[36..68].copy_from_slice(&[9u8; 32]);
     hs
+}
+
+/// A version-2 handshake "from" the identity key `from`, built from public
+/// bytes only: `from`, a fresh ephemeral key, the pair and the one-time
+/// prekey a peer's `bundle` names, and a random ML-KEM ciphertext (any
+/// ciphertext of the right length decapsulates, to a secret nobody else
+/// knows). It passes the peer's prekey rules, but no one can make a message
+/// that authenticates under it without the secret of `from`'s identity key
+/// (or the peer's own secrets).
+pub(super) fn handshake_from_public(from: &[u8; 32], bundle: &[u8]) -> Vec<u8> {
+    let bundle = unpack_prekey_bundle(bundle).unwrap();
+    let ephemeral = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
+    let mut ct = [0u8; PQ_CIPHERTEXT_LEN];
+    OsRng.fill_bytes(&mut ct);
+    pack_initiator_handshake(
+        &PublicKey::from(*from),
+        &ephemeral,
+        &prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
+        bundle.one_time_prekey_id,
+        &ct,
+    )
 }
 
 fn fresh_core(byte: u8) -> Arc<ArciumCore> {
@@ -224,8 +246,8 @@ fn establish_prekeys_then_export_bundle_round_trips_stably() {
     assert_eq!(bundle1, bundle2, "export_prekey_bundle must be a pure read (D3), not regenerate");
     assert_eq!(
         bundle1.len(),
-        PREKEY_BUNDLE_V1_LEN,
-        "v1 bundles are always {PREKEY_BUNDLE_V1_LEN} bytes, with or without a one-time prekey"
+        PREKEY_BUNDLE_V2_LEN,
+        "v2 bundles are always {PREKEY_BUNDLE_V2_LEN} bytes"
     );
 }
 
@@ -250,7 +272,7 @@ fn alice_to_bob_full_round_trip_recovers_exact_plaintext() {
     pin_both(&alice, &bob);
 
     let alice_handshake_bytes = alice.establish_session_initiator(session_id, bob_bundle).unwrap();
-    assert_eq!(alice_handshake_bytes.len(), INITIATOR_HANDSHAKE_V1_LEN);
+    assert_eq!(alice_handshake_bytes.len(), INITIATOR_HANDSHAKE_V2_LEN);
 
     bob.establish_session_responder(session_id, alice_handshake_bytes.clone())
         .unwrap();
@@ -445,7 +467,7 @@ fn derived_handle_addresses_a_real_session() {
     bob.save_identity(Identity::generate()).unwrap();
     bob.establish_prekeys().unwrap();
     let bob_bundle = bob.export_prekey_bundle().unwrap();
-    // Bob's X25519 identity public key sits after the 4-byte v1 header.
+    // Bob's X25519 identity public key sits after the 4-byte header.
     let bob_identity_pk = bob_bundle[4..36].to_vec();
 
     let alice = fresh_core(130);
@@ -564,9 +586,9 @@ fn same_handle_for_a_different_peer_is_refused_and_the_first_peer_is_untouched()
 #[test]
 fn failed_initiator_leaves_no_session() {
     let (bob, mut bundle) = peer_with_prekeys(160);
-    // Corrupt the signed-prekey signature (v1 places it at 100..164) so the
-    // bundle is structurally valid and carries a real identity, but the
-    // signed-prekey object fails to verify.
+    // Corrupt the prekey signature (at 100..164) so the bundle is
+    // structurally valid and carries a real identity, but the signed-prekey
+    // object fails to verify.
     bundle[100] ^= 0xFF;
 
     let alice = fresh_core(161);
@@ -699,7 +721,7 @@ fn concurrent_duplicate_establishment_admits_exactly_one() {
     );
 }
 
-// ── ARCIUM_X3DH_FORMAT_V1 ────────────────────────────────────────────────
+// ── Version 2 on the wire ────────────────────────────────────────────────
 
 /// Reads the persisted record straight out of the store, so a test can assert
 /// on durable state instead of inferring it from later behaviour.
@@ -720,24 +742,56 @@ fn has_provisional(core: &ArciumCore, handle: u64) -> bool {
 // ── Parsing ──────────────────────────────────────────────────────────────
 
 #[test]
-fn v1_lengths_are_exactly_as_frozen() {
-    assert_eq!(PREKEY_BUNDLE_V1_LEN, 204);
-    assert_eq!(INITIATOR_HANDSHAKE_V1_LEN, 84);
-    assert_eq!(PREKEY_RECORD_V2_LEN, 138);
+fn v2_lengths_are_exactly_as_designed() {
+    assert_eq!(PREKEY_BUNDLE_V2_LEN, 1773);
+    assert_eq!(INITIATOR_HANDSHAKE_V2_LEN, 1652);
+    assert_eq!(PREKEY_RECORD_V4_LEN, 314);
+    assert_eq!((PROTOCOL_VERSION_V2, CIPHER_SUITE_V2, KEY_TYPE_ML_KEM_1024), (2, 2, 3));
     assert_eq!(PREKEYS_KEY, "prekeys/v2");
     assert_eq!(IDENTITY_KEY, "identity/v1", "identity storage must not change");
 }
 
-/// Neighbouring lengths — including both legacy bundle sizes — must be
-/// refused. 161 and 193 are the strict-cutover cases: a pre-v1 bundle is not
-/// a v1 bundle, and accepting one would reopen everything v1 closes.
+/// The fields of a `PREKEY_BUNDLE_V2` and an `INITIATOR_HANDSHAKE_V2` sit at
+/// the offsets of design section 4, the first 204 and 84 bytes at those of
+/// version 1.
+#[test]
+fn v2_layouts_are_as_designed() {
+    let (bob, bundle) = peer_with_prekeys(198);
+    let identity = bob.require_identity().unwrap();
+    let record = unpack_prekeys(&read_record(&bob)).unwrap();
+    let (opk_id, opk_sk) = record.opk.as_ref().unwrap();
+    assert_eq!(&bundle[..4], &[2, 2, 0, 0]);
+    assert_eq!(&bundle[4..36], PublicKey::from(&identity.dh_key).as_bytes());
+    assert_eq!(bundle[36..68], identity.signing_key.verifying_key().to_bytes());
+    assert_eq!(&bundle[68..100], record.signed_prekey_pk().as_bytes());
+    assert_eq!(bundle[100..164], record.signature.to_bytes());
+    assert_eq!(bundle[164..172], opk_id.to_be_bytes());
+    assert_eq!(&bundle[172..204], PublicKey::from(opk_sk).as_bytes());
+    assert_eq!(bundle[204], 0x03);
+    assert_eq!(&bundle[205..], &record.current.pq_public_key().as_bytes()[..]);
+
+    let alice = fresh_core(199);
+    alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
+    let hs = alice.establish_session_initiator(1, bundle).unwrap();
+    assert_eq!(&hs[..4], &[2, 2, 0, 0]);
+    assert_eq!(hs[4..36], alice.our_identity_pk().unwrap());
+    assert_eq!(hs[68..76], record.current.id());
+    assert_eq!(hs[76..84], opk_id.to_be_bytes());
+    let parsed = unpack_initiator_handshake(&hs).unwrap();
+    assert_eq!(&hs[36..68], parsed.ephemeral_pk.as_bytes());
+    assert_eq!(hs[84..], parsed.kem_ciphertext);
+}
+
+/// Neighbouring lengths, and the lengths of version 1 with this version's
+/// header, must be refused as malformed.
 #[test]
 fn bundle_of_any_other_length_is_rejected() {
     let (_bob, bundle) = peer_with_prekeys(200);
     let alice = fresh_core(201);
     alice.save_identity(Identity::generate()).unwrap();
 
-    for len in [0usize, 32, 161, 193, 203, 205, 408] {
+    for len in [0usize, 32, 161, 193, 203, 204, 205, 408, 1772, 1774, 3546] {
         let mut malformed = bundle.clone();
         malformed.resize(len, 0);
         let err = alice
@@ -750,15 +804,20 @@ fn bundle_of_any_other_length_is_rejected() {
     }
 }
 
+/// A version-2 header on a handshake of any other length.
+fn v2_handshake_of(len: usize) -> Vec<u8> {
+    let mut hs = vec![0u8; len];
+    hs.iter_mut().zip([PROTOCOL_VERSION_V2, CIPHER_SUITE_V2]).for_each(|(b, v)| *b = v);
+    hs
+}
+
 #[test]
 fn handshake_of_any_other_length_is_rejected() {
     let (bob, _bundle) = peer_with_prekeys(202);
-    for len in [0usize, 32, 64, 83, 85, 168] {
-        // A v1 header: the version is checked before the length.
-        let mut hs = vec![0u8; len];
-        hs.iter_mut().zip([PROTOCOL_VERSION, CIPHER_SUITE]).for_each(|(b, v)| *b = v);
+    for len in [0usize, 32, 64, 83, 84, 85, 168, 1651, 1653, 3304] {
+        // The version is checked before the length.
         let err = bob
-            .establish_session_responder(1, hs)
+            .establish_session_responder(1, v2_handshake_of(len))
             .expect_err("a wrong-length handshake must be refused");
         assert!(
             matches!(err, CoreError::InvalidHandshake { .. }),
@@ -767,45 +826,48 @@ fn handshake_of_any_other_length_is_rejected() {
     }
 }
 
+/// Version 1 (a contact that has not updated yet), a later version, and
+/// another suite of this version are each reported as unsupported, never
+/// parsed as this version (design section 8, rule 2).
 #[test]
-fn wrong_protocol_version_or_suite_is_reported_as_unsupported() {
+fn another_protocol_version_or_suite_is_reported_as_unsupported() {
     let (bob, bundle) = peer_with_prekeys(203);
     let alice = fresh_core(204);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
+    let genuine = alice.establish_session_initiator(2, bundle.clone()).unwrap();
 
-    for (idx, label) in [(0usize, "version"), (1usize, "suite")] {
+    for (version, suite) in [(1u8, 1u8), (3, 3), (2, 1), (2, 3), (1, 2)] {
         let mut b = bundle.clone();
-        b[idx] = 0x02;
-        let err = alice.establish_session_initiator(1, b).expect_err(label);
+        (b[0], b[1]) = (version, suite);
+        let err = alice.establish_session_initiator(1, b).expect_err("refused");
         assert!(
-            matches!(err, CoreError::UnsupportedProtocolVersion { .. }),
-            "bundle {label}: expected UnsupportedProtocolVersion, got {err:?}"
+            matches!(err, CoreError::UnsupportedProtocolVersion { version: v, suite: s } if (v, s) == (version, suite)),
+            "bundle {version}/{suite}: expected UnsupportedProtocolVersion, got {err:?}"
         );
 
-        let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V1_LEN];
-        hs[0] = PROTOCOL_VERSION;
-        hs[1] = CIPHER_SUITE;
-        hs[idx] = 0x02;
-        let err = bob.establish_session_responder(1, hs).expect_err(label);
+        let mut hs = genuine.clone();
+        (hs[0], hs[1]) = (version, suite);
+        let err = bob.establish_session_responder(1, hs).expect_err("refused");
         assert!(
             matches!(err, CoreError::UnsupportedProtocolVersion { .. }),
-            "handshake {label}: expected UnsupportedProtocolVersion, got {err:?}"
+            "handshake {version}/{suite}: expected UnsupportedProtocolVersion, got {err:?}"
         );
     }
 }
 
 /// The version and suite are checked before the length: a bundle or a
-/// handshake of another version is unsupported at any length (a later
-/// version may have another one), while a v1 one of any wrong length is
-/// still invalid, and so is one too short to carry a version.
+/// handshake of another version is unsupported at any length (version 1's
+/// lengths included), while a version-2 one of any wrong length is still
+/// invalid, and so is one too short to carry a version.
 #[test]
 fn version_is_checked_before_length() {
     let (bob, bundle) = peer_with_prekeys(209);
     let alice = fresh_core(210);
     alice.save_identity(Identity::generate()).unwrap();
 
-    for (v, s) in [(2u8, CIPHER_SUITE), (PROTOCOL_VERSION, 2)] {
-        for len in [204usize, 205, 300, 1024] {
+    for (v, s) in [(1u8, 1u8), (3, CIPHER_SUITE_V2), (PROTOCOL_VERSION_V2, 1)] {
+        for len in [204usize, 205, 300, 1773, 2048] {
             let mut b = bundle.clone();
             b.resize(len, 0);
             (b[0], b[1]) = (v, s);
@@ -815,7 +877,7 @@ fn version_is_checked_before_length() {
                 "bundle {v}/{s} of {len} bytes: {err:?}"
             );
         }
-        for len in [84usize, 85, 200, 1024] {
+        for len in [84usize, 85, 200, 1652, 2048] {
             let mut hs = vec![0u8; len];
             (hs[0], hs[1]) = (v, s);
             let err = bob.establish_session_responder(1, hs).expect_err("refused");
@@ -825,36 +887,38 @@ fn version_is_checked_before_length() {
             );
         }
     }
-    for b in [vec![], vec![2u8], vec![PROTOCOL_VERSION]] {
+    for b in [vec![], vec![2u8], vec![PROTOCOL_VERSION_V2]] {
         let err = alice.establish_session_initiator(1, b.clone()).expect_err("refused");
         assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "bundle {b:?}: {err:?}");
         let err = bob.establish_session_responder(1, b.clone()).expect_err("refused");
         assert!(matches!(err, CoreError::InvalidHandshake { .. }), "handshake {b:?}: {err:?}");
     }
-    for len in (2..=410usize).filter(|&l| l != PREKEY_BUNDLE_V1_LEN) {
+    for len in (2..=1800usize).filter(|&l| l != PREKEY_BUNDLE_V2_LEN) {
         let mut b = bundle.clone();
         b.resize(len, 0);
         let err = alice.establish_session_initiator(1, b).expect_err("refused");
-        assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "v1 bundle of {len} bytes: {err:?}");
+        assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "v2 bundle of {len} bytes: {err:?}");
     }
-    for len in (2..=170usize).filter(|&l| l != INITIATOR_HANDSHAKE_V1_LEN) {
-        let mut hs = vec![0u8; len];
-        (hs[0], hs[1]) = (PROTOCOL_VERSION, CIPHER_SUITE);
-        let err = bob.establish_session_responder(1, hs).expect_err("refused");
-        assert!(matches!(err, CoreError::InvalidHandshake { .. }), "v1 handshake of {len} bytes: {err:?}");
+    for len in (2..=1700usize).filter(|&l| l != INITIATOR_HANDSHAKE_V2_LEN) {
+        let err = bob.establish_session_responder(1, v2_handshake_of(len)).expect_err("refused");
+        assert!(matches!(err, CoreError::InvalidHandshake { .. }), "v2 handshake of {len} bytes: {err:?}");
     }
 }
 
-/// The reserved byte and the undefined flag bits are refused rather than
-/// ignored: a future version that uses them must not be silently downgraded
-/// into this one.
+/// The reserved byte and every flag bit are refused rather than ignored:
+/// version 2 defines no flag (not even version 1's "one-time prekey
+/// present"), and a future version that uses them must not be silently
+/// downgraded into this one. A wrong key type byte before the PQ prekey is
+/// refused too (design section 8, rule 4).
 #[test]
-fn reserved_byte_and_unknown_flag_bits_are_rejected() {
+fn reserved_byte_flag_bits_and_a_wrong_key_type_are_rejected() {
     let (bob, bundle) = peer_with_prekeys(205);
     let alice = fresh_core(206);
     alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
+    let genuine_hs = alice.establish_session_initiator(2, bundle.clone()).unwrap();
 
-    for (idx, value) in [(3usize, 0x01u8), (2usize, 0b1000_0001)] {
+    for (idx, value) in [(3usize, 0x01u8), (2usize, 0x01), (2, 0x80), (2, 0b1000_0001)] {
         let mut b = bundle.clone();
         b[idx] = value;
         assert!(
@@ -865,9 +929,7 @@ fn reserved_byte_and_unknown_flag_bits_are_rejected() {
             "bundle byte {idx} = {value:#04x} must be refused"
         );
 
-        let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V1_LEN];
-        hs[0] = PROTOCOL_VERSION;
-        hs[1] = CIPHER_SUITE;
+        let mut hs = genuine_hs.clone();
         hs[idx] = value;
         assert!(
             matches!(
@@ -877,37 +939,40 @@ fn reserved_byte_and_unknown_flag_bits_are_rejected() {
             "handshake byte {idx} = {value:#04x} must be refused"
         );
     }
+    for key_type in [0x00u8, 0x01, 0x02, 0x04, 0xFF] {
+        let mut b = bundle.clone();
+        b[204] = key_type;
+        assert!(
+            matches!(
+                alice.establish_session_initiator(1, b),
+                Err(CoreError::InvalidPrekeyBundle { msg }) if msg.contains("key type")
+            ),
+            "key type {key_type:#04x} must be refused"
+        );
+    }
+    // The genuine handshake passes.
+    bob.establish_session_responder(1, genuine_hs).unwrap();
 }
 
-/// "No one-time prekey" has exactly one encoding. Leaving the tail free would
-/// carry a channel inside an otherwise authentic structure.
+/// The ML-KEM-1024 encapsulation key of a bundle is checked as FIPS 203
+/// requires: a coefficient that is not reduced modulo q makes the bundle
+/// invalid, before its signature is looked at (design section 4).
 #[test]
-fn absent_one_time_prekey_must_be_all_zero() {
+fn a_bundle_whose_pq_prekey_fails_the_fips_203_check_is_refused() {
     let (bob, bundle) = peer_with_prekeys(207);
     let alice = fresh_core(208);
     alice.save_identity(Identity::generate()).unwrap();
-
+    pin_both(&alice, &bob);
     let mut b = bundle.clone();
-    b[2] = 0x00; // clear has_otp but leave the tail populated
+    // The first 12-bit coefficient set to 4095 > q = 3329.
+    b[205] = 0xFF;
+    b[206] |= 0x0F;
+    let err = alice.establish_session_initiator(1, b).expect_err("refused");
     assert!(
-        matches!(
-            alice.establish_session_initiator(1, b),
-            Err(CoreError::InvalidPrekeyBundle { .. })
-        ),
-        "bundle with has_otp=0 and a non-zero tail must be refused"
+        matches!(&err, CoreError::InvalidPrekeyBundle { msg } if msg.contains("ML-KEM")),
+        "expected InvalidPrekeyBundle (ML-KEM), got {err:?}"
     );
-
-    let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V1_LEN];
-    hs[0] = PROTOCOL_VERSION;
-    hs[1] = CIPHER_SUITE;
-    hs[76] = 0x01; // used_otp=0 but an id is present
-    assert!(
-        matches!(
-            bob.establish_session_responder(1, hs),
-            Err(CoreError::InvalidHandshake { msg }) if !msg.contains("low order")
-        ),
-        "handshake with used_otp=0 and a non-zero id must be refused"
-    );
+    assert!(alice.establish_session_initiator(1, bundle).is_ok(), "the genuine bundle works");
 }
 
 /// R-24: a handshake whose initiator identity or ephemeral key has low
@@ -919,9 +984,7 @@ fn handshake_with_a_low_order_key_is_rejected() {
     let mut low = [0u8; 32];
     low[0] = 1; // u = 1, order 4
     for (identity, ephemeral) in [(low, good.to_bytes()), (good.to_bytes(), low), ([0u8; 32], good.to_bytes())] {
-        let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V1_LEN];
-        hs[0] = PROTOCOL_VERSION;
-        hs[1] = CIPHER_SUITE;
+        let mut hs = v2_handshake_of(INITIATOR_HANDSHAKE_V2_LEN);
         hs[4..36].copy_from_slice(&identity);
         hs[36..68].copy_from_slice(&ephemeral);
         let err = bob
@@ -962,44 +1025,41 @@ fn a_contact_card_with_a_low_order_identity_key_is_refused() {
     assert_eq!(alice.contacts().unwrap().len(), 1);
 }
 
-/// `hsacc:` knows a handshake by the keys it derives (option B): every
-/// ephemeral key a relay can put in place of the initiator's and still
-/// derive the same keys gives the same identity, checked here with a
-/// real Diffie-Hellman; a fresh ephemeral key, another prekey id or no
-/// one-time prekey give another.
+/// Version 2 binds the ephemeral key's bytes (design section 5): a relay
+/// that puts another encoding of the initiator's ephemeral key in its place,
+/// one X25519 reads as the same point, gets the handshake recorded, but its
+/// first message does not authenticate under it and no session is made; the
+/// genuine bytes make one. So `hsacc:` can know a handshake by its bytes
+/// ([`handshake_identity`]), as the design proposed for this step.
 #[test]
-fn a_handshake_is_known_in_every_encoding_of_its_keys() {
+fn a_reencoded_ephemeral_key_makes_no_session_and_another_handshake_identity() {
     use super::tests::net_harness::same_keys_other_encodings;
-    let identity_pk = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
-    let ephemeral = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())).to_bytes();
-    let handshake = |e: [u8; 32]| InitiatorHandshakeV1 {
-        identity_pk,
-        ephemeral_pk: PublicKey::from(e),
-        spk_id: [7; SPK_ID_LEN],
-        opk_id: Some(9),
-    };
-    let id = handshake_identity(&handshake(ephemeral));
+    let (bob, bundle) = peer_with_prekeys(212);
+    let alice = fresh_core(213);
+    alice.save_identity(Identity::generate()).unwrap();
+    pin_both(&alice, &bob);
+    let hs = alice.establish_session_initiator(1, bundle).unwrap();
+    let first = alice.encrypt_message(1, b"first".to_vec()).unwrap();
+    let ephemeral: [u8; 32] = hs[36..68].try_into().unwrap();
     for other in same_keys_other_encodings(ephemeral) {
-        assert_ne!(other, ephemeral);
         let any = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
         assert_eq!(
             any.diffie_hellman(&PublicKey::from(other)).as_bytes(),
             any.diffie_hellman(&PublicKey::from(ephemeral)).as_bytes(),
             "the same keys"
         );
-        assert_eq!(handshake_identity(&handshake(other)), id);
+        let mut swapped = hs.clone();
+        swapped[36..68].copy_from_slice(&other);
+        assert_ne!(handshake_identity(&swapped), handshake_identity(&hs));
+        bob.establish_session_responder(1, swapped).unwrap();
+        assert!(
+            matches!(bob.receive_message(1, first.clone()), Err(CoreError::Crypto { .. })),
+            "the first message does not authenticate under the re-encoded handshake"
+        );
+        assert!(!bob.has_session(1).unwrap());
     }
-    let fresh = PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())).to_bytes();
-    assert_ne!(handshake_identity(&handshake(fresh)), id);
-    for change in [
-        |h: &mut InitiatorHandshakeV1| h.opk_id = Some(10),
-        |h: &mut InitiatorHandshakeV1| h.opk_id = None,
-        |h: &mut InitiatorHandshakeV1| h.spk_id = [8; SPK_ID_LEN],
-    ] {
-        let mut h = handshake(ephemeral);
-        change(&mut h);
-        assert_ne!(handshake_identity(&h), id);
-    }
+    bob.establish_session_responder(1, hs).unwrap();
+    assert_eq!(bob.decrypt_message(1, first).unwrap(), b"first");
 }
 
 /// R-24: a bundle whose one-time prekey has low order is refused by the
@@ -1011,7 +1071,6 @@ fn bundle_with_a_low_order_one_time_prekey_is_rejected() {
     let alice = fresh_core(216);
     alice.save_identity(Identity::generate()).unwrap();
     pin_both(&alice, &bob);
-    assert_eq!(bundle[2], FLAG_OTP, "the bundle carries a one-time prekey");
     let mut forged = bundle.clone();
     forged[172..204].copy_from_slice(&[0u8; 32]);
     let err = alice
@@ -1155,33 +1214,27 @@ fn wrong_one_time_prekey_id_does_not_consume_the_current_one() {
     assert_eq!(read_record(&bob), before, "the held prekey must survive untouched");
 }
 
-/// Anti-downgrade. Stripping the one-time prekey from a bundle in flight
-/// leaves a signature that still verifies, so the responder — not the
-/// signature — is what must refuse the weaker handshake.
+/// Anti-downgrade. Version 2 has no form without a one-time prekey: a
+/// bundle whose one-time prekey is stripped in flight (zeroed, or cut out)
+/// is refused by the initiator, so no weaker handshake is ever built from it
+/// (design section 8, rule 1). Its signature still verifies: the one-time
+/// prekey is outside it.
 #[test]
-fn stripping_the_one_time_prekey_is_refused_rather_than_downgraded() {
+fn stripping_the_one_time_prekey_leaves_no_weaker_handshake() {
     let (bob, bob_bundle) = peer_with_prekeys(226);
     let alice = fresh_core(227);
     alice.save_identity(Identity::generate()).unwrap();
     pin_both(&alice, &bob);
 
-    let mut stripped = bob_bundle.clone();
-    stripped[2] = 0x00;
-    stripped[164..204].fill(0);
-
-    // Alice accepts it: the signed object does not cover these bytes.
-    let handshake = alice.establish_session_initiator(1, stripped).unwrap();
-    assert_eq!(handshake[2] & FLAG_OTP, 0, "Alice built an SPK-only handshake");
-
-    let before = read_record(&bob);
-    let err = bob
-        .establish_session_responder(1, handshake)
-        .expect_err("Bob still publishes a one-time prekey, so this must be refused");
-    assert!(
-        matches!(err, CoreError::OneTimePrekeyRequired),
-        "expected OneTimePrekeyRequired, got {err:?}"
-    );
-    assert_eq!(read_record(&bob), before);
+    let mut zeroed = bob_bundle.clone();
+    zeroed[164..204].fill(0);
+    let err = alice.establish_session_initiator(1, zeroed).expect_err("refused");
+    assert!(matches!(&err, CoreError::Handshake { msg } if msg.contains("low order")), "{err:?}");
+    let cut = [&bob_bundle[..164], &bob_bundle[204..]].concat();
+    let err = alice.establish_session_initiator(1, cut).expect_err("refused");
+    assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "{err:?}");
+    assert!(!alice.has_session(1).unwrap());
+    assert!(alice.establish_session_initiator(1, bob_bundle).is_ok(), "the genuine bundle works");
 }
 
 /// A bundle from before a rotation names a signed prekey this device no
@@ -1208,17 +1261,17 @@ fn stale_signed_prekey_is_rejected() {
     assert_eq!(read_record(&bob), before);
 }
 
-/// X-6. A handshake without a one-time prekey is refused also when this
-/// device holds none: on that path nothing would stop an exact replay
-/// (the root key re-derives identically). No normal writer produces a
-/// record without a one-time prekey — `establish_prekeys` and the consume
-/// path both publish one — so the record is constructed directly.
+/// X-6. A record that holds no one-time prekey (no writer leaves one) is
+/// never published, and answers no handshake: one that names a one-time
+/// prekey this device does not hold is refused as unavailable, never
+/// answered on a path without it.
 #[test]
-fn a_handshake_without_a_one_time_prekey_is_refused_even_when_none_is_held() {
+fn without_a_one_time_prekey_nothing_is_published_or_answered() {
     let (bob, bob_bundle) = peer_with_prekeys(230);
     let alice = fresh_core(231);
     alice.save_identity(Identity::generate()).unwrap();
     pin_both(&alice, &bob);
+    let handshake = alice.establish_session_initiator(1, bob_bundle).unwrap();
 
     // Strip the one-time prekey from Bob's stored record.
     let mut record = unpack_prekeys(&read_record(&bob)).unwrap();
@@ -1229,23 +1282,17 @@ fn a_handshake_without_a_one_time_prekey_is_refused_even_when_none_is_held() {
         .put(PREKEYS_KEY, &pack_prekeys(&record))
         .unwrap();
     assert!(current_opk_id(&bob).is_none());
+    assert!(matches!(bob.export_prekey_bundle(), Err(CoreError::Storage { .. })));
 
-    // Alice must also hold an SPK-only bundle, or the two sides disagree
-    // about dh4 — which is the mismatch the identifiers exist to surface.
-    let mut spk_only = bob_bundle.clone();
-    spk_only[2] = 0x00;
-    spk_only[164..204].fill(0);
-
-    let handshake = alice.establish_session_initiator(1, spk_only).unwrap();
-    assert_eq!(handshake[2] & FLAG_OTP, 0, "Alice built an SPK-only handshake");
+    let named = u64::from_be_bytes(handshake[76..84].try_into().unwrap());
     let before = read_record(&bob);
     for attempt in 0..2 {
         let err = bob
             .establish_session_responder(1, handshake.clone())
-            .expect_err("a handshake without a one-time prekey is never answered");
+            .expect_err("no one-time prekey is held, so naming one must fail");
         assert!(
-            matches!(err, CoreError::OneTimePrekeyRequired),
-            "attempt {attempt}: expected OneTimePrekeyRequired, got {err:?}"
+            matches!(err, CoreError::OneTimePrekeyUnavailable { opk_id } if opk_id == named),
+            "attempt {attempt}: expected OneTimePrekeyUnavailable, got {err:?}"
         );
         assert_eq!(read_record(&bob), before, "the refusal must not touch the record");
         assert!(!has_provisional(&bob, 1), "attempt {attempt}: nothing is recorded");
@@ -1254,62 +1301,32 @@ fn a_handshake_without_a_one_time_prekey_is_refused_even_when_none_is_held() {
         bob.encrypt_message(1, b"x".to_vec()),
         Err(CoreError::NoSession { session_id: 1 })
     ));
-
-    // And a handshake that names a one-time prekey Bob does not hold must be
-    // refused as unavailable — never quietly accepted on the SPK-only path.
-    // The bundle keeps Bob's real signed prekey (so spk_id matches and this
-    // reaches the OPK check), but advertises a one-time prekey that exists
-    // nowhere; the OPK fields sit outside the signature, so it still verifies.
-    let mut phantom = bob_bundle.clone();
-    phantom[2] = FLAG_OTP;
-    phantom[164..172].copy_from_slice(&0x5EED_5EED_5EED_5EEDu64.to_be_bytes());
-    phantom[172..204].copy_from_slice(&[0x42u8; 32]);
-    // A second initiator: Alice already holds her one session with Bob,
-    // and sessions are stored one per peer identity.
-    let dave = fresh_core(232);
-    dave.save_identity(Identity::generate()).unwrap();
-    pin_both(&dave, &bob);
-    let named = dave.establish_session_initiator(2, phantom).unwrap();
-    assert_eq!(named[2] & FLAG_OTP, FLAG_OTP, "Alice must have set used_otp");
-
-    let before = read_record(&bob);
-    let err = bob
-        .establish_session_responder(3, named)
-        .expect_err("no one-time prekey is held, so naming one must fail");
-    assert!(
-        matches!(err, CoreError::OneTimePrekeyUnavailable { opk_id } if opk_id == 0x5EED_5EED_5EED_5EED),
-        "expected OneTimePrekeyUnavailable, got {err:?}"
-    );
-    assert_eq!(read_record(&bob), before, "the refusal must not touch the record");
-    assert!(matches!(
-        bob.encrypt_message(3, b"x".to_vec()),
-        Err(CoreError::NoSession { session_id: 3 })
-    ));
 }
 
 /// Whether `wire` authenticates at `core` as the first message under
 /// `handshake`, with the session derived from `core`'s identity, the
-/// signed prekey of `record` and `opk`: what someone holding those
-/// secrets could read. Read-only.
+/// current pair of `record` and the one-time prekey `opk`: what someone
+/// holding those secrets could read. Read-only.
 fn first_message_opens(
     core: &ArciumCore,
     record: &PrekeyRecord,
-    opk: Option<&StaticSecret>,
+    opk: &StaticSecret,
     handshake: &[u8],
     wire: &[u8],
 ) -> bool {
     let identity = core.require_identity().unwrap();
     let our = PublicKey::from(&identity.dh_key);
     let hs = unpack_initiator_handshake(handshake).unwrap();
-    let session = responder_session(&identity, our, &record.signed_prekey_sk, opk, &hs).unwrap();
-    let (_store, messenger) = core.lock().unwrap();
+    let (store, messenger) = core.lock().unwrap();
+    let card = crate::contacts::pinned(&store, &hs.identity_pk.to_bytes()).unwrap().unwrap();
+    let session = responder_session(&identity, &card, &record.current, opk, &hs).unwrap();
     messenger
         .first_message_authenticates(our.to_bytes(), session, wire)
         .unwrap()
 }
 
-fn held_opk(record: &PrekeyRecord) -> Option<StaticSecret> {
-    record.opk.as_ref().map(|(_, sk)| sk.clone())
+fn held_opk(record: &PrekeyRecord) -> StaticSecret {
+    record.opk.as_ref().map(|(_, sk)| sk.clone()).expect("a one-time prekey is held")
 }
 
 fn opk_id_of(record: &PrekeyRecord) -> Option<u64> {
@@ -1347,8 +1364,8 @@ fn what_a_device_keeps_after_a_first_contact_does_not_read_it_again() {
     assert!(opk_id_of(&after).is_some(), "a new one-time prekey is published");
     assert_ne!(opk_id_of(&after), opk_id_of(&before), "the used one-time prekey is replaced");
 
-    let opens = |record: &PrekeyRecord, opk: Option<StaticSecret>| {
-        first_message_opens(&bob, record, opk.as_ref(), &handshake, &first)
+    let opens = |record: &PrekeyRecord, opk: StaticSecret| {
+        first_message_opens(&bob, record, &opk, &handshake, &first)
     };
     assert!(
         opens(&before, held_opk(&before)),
@@ -1357,10 +1374,6 @@ fn what_a_device_keeps_after_a_first_contact_does_not_read_it_again() {
     assert!(
         !opens(&after, held_opk(&after)),
         "what is kept, with the new one-time prekey, must not open it"
-    );
-    assert!(
-        !opens(&after, None),
-        "what is kept, without a one-time prekey, must not open it"
     );
 
     // Nor is the signed prekey the session's own ratchet key any more:
@@ -1430,7 +1443,7 @@ fn a_one_time_prekey_read_beside_a_session_that_wins_is_replaced() {
     let (alice, _bob) = (&s.alice, &s.bob);
     let before = unpack_prekeys(&read_record(alice)).unwrap();
     assert!(
-        first_message_opens(alice, &before, held_opk(&before).as_ref(), &s.bob_hs, &s.bob_first),
+        first_message_opens(alice, &before, &held_opk(&before), &s.bob_hs, &s.bob_first),
         "control: before the confirmation, what Alice keeps reads Bob's first message"
     );
 
@@ -1440,12 +1453,10 @@ fn a_one_time_prekey_read_beside_a_session_that_wins_is_replaced() {
     assert_eq!(after.signed_prekey_pk(), before.signed_prekey_pk());
     assert!(opk_id_of(&after).is_some(), "a new one-time prekey is published");
     assert_ne!(opk_id_of(&after), opk_id_of(&before), "the one Bob's handshake named is replaced");
-    for opk in [held_opk(&after), None] {
-        assert!(
-            !first_message_opens(alice, &after, opk.as_ref(), &s.bob_hs, &s.bob_first),
-            "what Alice keeps no longer reads Bob's given-up first message"
-        );
-    }
+    assert!(
+        !first_message_opens(alice, &after, &held_opk(&after), &s.bob_hs, &s.bob_first),
+        "what Alice keeps no longer reads Bob's given-up first message"
+    );
     // The session goes on.
     let next = s.bob.encrypt_message(1, b"next".to_vec()).unwrap();
     assert_eq!(alice.decrypt_message(1, next).unwrap(), b"next");
@@ -1610,6 +1621,7 @@ mod delete_contact;
 mod durable;
 mod net_harness;
 mod network;
+mod start_session;
 mod network_crash;
 mod delivery_consistency;
 mod first_contact;
@@ -1636,3 +1648,5 @@ mod beyond_recall;
 mod far_skip;
 mod rollback;
 mod pinned_card;
+mod switch;
+mod failed_first;

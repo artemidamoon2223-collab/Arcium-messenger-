@@ -23,22 +23,26 @@ pub enum CoreError {
     SessionIdCollision { session_id: u64 },
     #[error("ratchet error: {msg}")]
     Crypto { msg: String },
-    /// The bytes are not a well-formed `PREKEY_BUNDLE_V1`: wrong length, a
-    /// non-zero reserved byte, unknown flag bits, or a non-canonical
-    /// representation of "no one-time prekey".
+    /// The bytes are not a well-formed `PREKEY_BUNDLE_V2`: wrong length, a
+    /// non-zero reserved byte, a flag bit set (version 2 defines none), a
+    /// wrong key type byte, or an ML-KEM-1024 key that fails the check of
+    /// FIPS 203.
     #[error("invalid prekey bundle: {msg}")]
     InvalidPrekeyBundle { msg: String },
-    /// The bytes are not a well-formed `INITIATOR_HANDSHAKE_V1`.
+    /// The bytes are not a well-formed `INITIATOR_HANDSHAKE_V2`.
     #[error("invalid handshake: {msg}")]
     InvalidHandshake { msg: String },
     /// The peer is speaking a protocol version or cipher suite this build does
-    /// not implement. Distinct from a malformed structure: the bytes parsed far
-    /// enough to name what they are.
+    /// not implement: this build speaks only version 2, so version 1 (a
+    /// contact that has not updated yet) is one too. Distinct from a
+    /// malformed structure: the bytes parsed far enough to name what they
+    /// are.
     #[error("unsupported protocol version {version} / cipher suite {suite}")]
     UnsupportedProtocolVersion { version: u8, suite: u8 },
-    /// The signed-prekey signature did not verify over
-    /// `SIGNED_PREKEY_OBJECT_V1`. The bundle is not authentic — its parts do not
-    /// belong together — so it must not be used, and refetching will not help.
+    /// The prekey signature did not verify over `SIGNED_PREKEY_OBJECT_V2`
+    /// (which covers the identity keys, the signed prekey and the PQ prekey).
+    /// The bundle is not authentic — its parts do not belong together — so it
+    /// must not be used, and refetching will not help.
     #[error("signed prekey signature is not valid for this bundle")]
     BadSignedPrekeySignature,
     /// The named one-time prekey is not the currently usable one: it was either
@@ -47,16 +51,18 @@ pub enum CoreError {
     /// fresh bundle — and this build keeps no history that could tell them apart.
     #[error("one-time prekey {opk_id} is not available")]
     OneTimePrekeyUnavailable { opk_id: u64 },
-    /// A one-time prekey is currently published, but the handshake declined to
-    /// use one. Refusing is what prevents a silent downgrade: the one-time
-    /// prekey fields are outside the signature, so an attacker who strips them
-    /// from a bundle in flight would otherwise get a weaker X3DH accepted.
+    /// A handshake that used no one-time prekey. Version 1 could build one and
+    /// refused it; a version-2 handshake always names one, so this build
+    /// never returns this error (kept for the FFI surface and refusal
+    /// reason 2, whose number stays).
     #[error("this handshake must use the currently published one-time prekey")]
     OneTimePrekeyRequired,
-    /// The handshake names a signed prekey this device no longer holds:
+    /// The handshake names a prekey pair this device no longer holds:
     /// neither the current one nor the previous one, or the previous one
     /// after the one-time prekey it was published with changed. The peer's
-    /// bundle predates a rotation; fetching a fresh one resolves it.
+    /// bundle predates a rotation; fetching a fresh one resolves it. Also
+    /// returned for a pair this initiator's failed first messages wore out
+    /// (`failed_first`), until it is rotated.
     #[error("signed prekey is stale")]
     StaleSignedPrekey,
     /// Another instance on the same database committed this session first.
@@ -142,9 +148,13 @@ impl From<StorageError> for CoreError {
     }
 }
 
-impl From<X3dhError> for CoreError {
-    fn from(e: X3dhError) -> Self {
-        CoreError::Handshake { msg: e.to_string() }
+impl From<X3dhV2Error> for CoreError {
+    fn from(e: X3dhV2Error) -> Self {
+        match e {
+            X3dhV2Error::BadSignature => CoreError::BadSignedPrekeySignature,
+            X3dhV2Error::IdentityMismatch => CoreError::PeerIdentityMismatch,
+            other => CoreError::Handshake { msg: other.to_string() },
+        }
     }
 }
 

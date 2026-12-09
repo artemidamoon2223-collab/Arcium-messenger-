@@ -75,7 +75,8 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
     // One round of Alice's: her handshake, her OPEN and every text.
     alice.sync();
     let first = relay.stored(&key(&bob));
-    let mut want: Vec<(u8, usize)> = vec![(1, 256), (2, 256)];
+    // The handshake (version 2, 1652 bytes) fills the 2048-byte bucket.
+    let mut want: Vec<(u8, usize)> = vec![(1, 2048), (2, 256)];
     want.extend(lens.iter().map(|&n| (2, want_text_envelope(n))));
     let mut got = stored_sizes(&relay, &bob);
     got.sort_unstable();
@@ -197,7 +198,7 @@ fn malformed_handshake_and_refusal_envelopes_are_dropped_and_deleted() {
     }
     .encode();
     let (mut handshake_fill, mut refusal_fill) = (handshake.clone(), refusal.clone());
-    handshake_fill[255] = 1;
+    handshake_fill[2047] = 1;
     refusal_fill[200] = 1;
     for e in [
         handshake_fill,

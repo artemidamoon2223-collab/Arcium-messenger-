@@ -8,6 +8,8 @@
 //! different card for the same X25519 key is refused, and a prekey bundle or a
 //! handshake that names other keys is never used.
 
+use core_crypto::x3dh_v2::PinnedIdentity;
+use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 use x25519_dalek::PublicKey;
 
@@ -33,6 +35,18 @@ impl Card {
         out.extend_from_slice(&self.dh_pk);
         out.extend_from_slice(&self.signing_pk);
         out
+    }
+
+    /// The card as version 2 of the first contact takes it: both keys enter
+    /// the transcript (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5). A signing
+    /// key that is not a valid Ed25519 point makes no session.
+    pub(crate) fn pinned_identity(&self) -> Result<PinnedIdentity, CoreError> {
+        Ok(PinnedIdentity {
+            identity_pk: PublicKey::from(self.dh_pk),
+            signing_pk: VerifyingKey::from_bytes(&self.signing_pk).map_err(|_| CoreError::Handshake {
+                msg: "the pinned card's signing key is not a valid Ed25519 key".into(),
+            })?,
+        })
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, CoreError> {
@@ -101,7 +115,10 @@ impl ArciumCore {
     /// identity already pinned is refused with `ContactIdentityChanged` and
     /// changes nothing: a peer identity is never replaced silently. A card
     /// whose identity key has low order is refused with `InvalidContactCard`.
+    /// Held back, like every call that sends or receives, until the store
+    /// has been switched to version 2 (`switch.rs`).
     pub fn add_contact(&self, card: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        self.require_switched()?;
         let parsed = Card::decode(&card)?;
         // R-24: X3DH refuses a low-order identity key, so every session with
         // such a card would fail; refusing it here pins nothing. Checked only

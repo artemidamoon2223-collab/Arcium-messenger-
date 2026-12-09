@@ -1,9 +1,9 @@
-//! Tracker R-6: the signed prekey is rotated. The prekey record
-//! (`PERSISTED_PREKEY_RECORD_V3`, V2 still read), the rotation rule
-//! (`plan_rotation`), the maintenance and publication note the network
-//! layer runs at the start of a round, and which signed prekey answers a
-//! handshake (`check_answerable`). The network tests are in
-//! `spk_rotation.rs`.
+//! Tracker R-6: the prekey pair (signed prekey and PQ prekey) is rotated.
+//! The prekey record (`PERSISTED_PREKEY_RECORD_V4`; version 1's V2 and V3
+//! are refused), the rotation rule (`plan_rotation`), the maintenance and
+//! publication note the network layer runs at the start of a round, and
+//! which pair answers a handshake (`check_answerable`). The network tests
+//! are in `spk_rotation.rs`.
 
 use super::*;
 use zeroize::ZeroizeOnDrop;
@@ -16,21 +16,47 @@ fn record_of(core: &ArciumCore) -> PrekeyRecord {
     unpack_prekeys(&read_record(core)).unwrap()
 }
 
-fn id_of(sk: &StaticSecret) -> [u8; SPK_ID_LEN] {
-    spk_id(PublicKey::from(sk).as_bytes())
+fn id_of(pair: &PrekeyPair) -> [u8; PREKEY_ID_V2_LEN] {
+    pair.id()
 }
 
-fn current_spk(core: &ArciumCore) -> [u8; SPK_ID_LEN] {
-    id_of(&record_of(core).signed_prekey_sk)
+fn current_spk(core: &ArciumCore) -> [u8; PREKEY_ID_V2_LEN] {
+    id_of(&record_of(core).current)
 }
 
-fn prev_spk(core: &ArciumCore) -> Option<[u8; SPK_ID_LEN]> {
+fn prev_spk(core: &ArciumCore) -> Option<[u8; PREKEY_ID_V2_LEN]> {
     record_of(core).prev.as_ref().map(id_of)
 }
 
+/// A copy of `pair`'s secrets (a pair is not `Clone`: the copy is a test's
+/// choice).
+fn copy_pair(pair: &PrekeyPair) -> PrekeyPair {
+    PrekeyPair::from_parts(pair.signed_prekey_sk().clone(), pair.pq_seed().clone())
+}
+
+/// A pair derives its PQ public key and its id from its seed once, however
+/// often a round reads them (each expansion of the seed leaves a copy that
+/// is not wiped).
+#[test]
+fn a_pair_derives_its_public_key_and_id_once() {
+    let record = unpack_prekeys(&pack_prekeys(&PrekeyRecord::new(&Identity::generate()))).unwrap();
+    let before = crate::prekeys::derivations::count();
+    let id = record.current.id();
+    assert_eq!(record.current.id(), id);
+    let pk = record.current.pq_public_key();
+    assert_eq!(prekey_id_v2(&record.current.signed_prekey_pk(), &pk), id);
+    assert_eq!(record.current.id(), id);
+    let _ = record.current.pq_public_key();
+    assert_eq!(crate::prekeys::derivations::count() - before, 1, "the seed was expanded once");
+}
+
+/// A pair made of the given bytes.
+fn pair_of(spk: [u8; 32], seed: u8) -> PrekeyPair {
+    PrekeyPair::from_parts(StaticSecret::from(spk), Zeroizing::new([seed; PQ_SEED_LEN]))
+}
+
 /// What the network layer does across two rounds a period apart: the relay
-/// accepts the current signed prekey at `at`, and the round at `at + P`
-/// rotates it.
+/// accepts the current pair at `at`, and the round at `at + P` rotates it.
 fn rotate_by_time(core: &ArciumCore, at: u64) {
     core.note_prekeys_published(&current_spk(core), at).unwrap();
     core.maintain_prekeys(at + P).unwrap();
@@ -42,33 +68,32 @@ fn initiator(byte: u8) -> Arc<ArciumCore> {
     core
 }
 
-fn handshake_naming(spk: [u8; SPK_ID_LEN], opk_id: Option<u64>) -> InitiatorHandshakeV1 {
-    InitiatorHandshakeV1 {
+fn handshake_naming(prekey_id: [u8; PREKEY_ID_V2_LEN], opk_id: u64) -> InitiatorHandshakeV2 {
+    InitiatorHandshakeV2 {
         identity_pk: PublicKey::from([9u8; 32]),
         ephemeral_pk: PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),
-        spk_id: spk,
+        prekey_id,
         opk_id,
+        kem_ciphertext: [0; PQ_CIPHERTEXT_LEN],
     }
 }
 
 fn assert_no_previous_in_raw(core: &ArciumCore, after: &str) {
     let raw = read_record(core);
-    assert_eq!(raw.len(), PREKEY_RECORD_V3_LEN, "{after}");
-    assert_eq!(raw[97] & FLAG_PREV, 0, "{after}: no previous signed prekey is flagged");
+    assert_eq!(raw.len(), PREKEY_RECORD_V4_LEN, "{after}");
+    assert_eq!(raw[97] & FLAG_PREV, 0, "{after}: no previous pair is flagged");
     assert!(
-        raw[154..186].iter().all(|b| *b == 0),
-        "{after}: the previous signed prekey's bytes are gone from the record"
+        raw[154..186].iter().chain(&raw[250..314]).all(|b| *b == 0),
+        "{after}: the previous pair's bytes are gone from the record"
     );
 }
 
 // ── The record ───────────────────────────────────────────────────────────
 
 #[test]
-fn prekey_record_v3_layout_is_frozen() {
-    assert_eq!(PREKEY_RECORD_V3_LEN, 186);
-    assert_eq!(RECORD_VERSION_V3, 0x02);
-    assert_eq!(PREKEY_RECORD_V2_LEN, 138, "V2 is still read");
-    assert_eq!(RECORD_VERSION, 0x01);
+fn prekey_record_v4_layout_is_frozen() {
+    assert_eq!(PREKEY_RECORD_V4_LEN, 314, "V3 (186 bytes) and two 64-byte seeds");
+    assert_eq!(RECORD_VERSION_V4, 0x03);
     assert_eq!(PREKEYS_KEY, "prekeys/v2", "the record did not move");
     assert_eq!((FLAG_OTP, FLAG_PREV, FLAG_BORN), (0b001, 0b010, 0b100));
     assert_eq!((PUBLISHED_NOT_YET, PUBLISHED_LONG_AGO), (0, 1));
@@ -79,11 +104,11 @@ fn prekey_record_v3_layout_is_frozen() {
     record.opk = Some((0x0102_0304_0506_0708, StaticSecret::from([0x11; 32])));
     record.born_opk = Some(0x0102_0304_0506_0708);
     record.published_at = 0x1112_1314_1516_1718;
-    record.prev = Some(StaticSecret::from([0x22; 32]));
+    record.prev = Some(pair_of([0x22; 32], 0x44));
     let bytes = pack_prekeys(&record);
-    assert_eq!(bytes.len(), 186);
-    assert_eq!(bytes[0], 0x02);
-    assert_eq!(&bytes[1..33], record.signed_prekey_sk.as_bytes());
+    assert_eq!(bytes.len(), 314);
+    assert_eq!(bytes[0], 0x03);
+    assert_eq!(&bytes[1..33], record.current.signed_prekey_sk().as_bytes());
     assert_eq!(bytes[33..97], record.signature.to_bytes());
     assert_eq!(bytes[97], FLAG_OTP | FLAG_PREV | FLAG_BORN);
     assert_eq!(bytes[98..106], 0x0102_0304_0506_0708u64.to_be_bytes());
@@ -91,57 +116,43 @@ fn prekey_record_v3_layout_is_frozen() {
     assert_eq!(bytes[138..146], 0x1112_1314_1516_1718u64.to_be_bytes());
     assert_eq!(bytes[146..154], 0x0102_0304_0506_0708u64.to_be_bytes());
     assert_eq!(bytes[154..186], [0x22; 32]);
+    assert_eq!(bytes[186..250], record.current.pq_seed()[..]);
+    assert_eq!(bytes[250..314], [0x44; 64]);
 
     let back = unpack_prekeys(&bytes).unwrap();
     assert_eq!(pack_prekeys(&back), bytes, "it reads back to the same record");
+    // The signature covers the pair as SIGNED_PREKEY_OBJECT_V2.
+    let object = signed_prekey_object_v2(
+        &PublicKey::from(&identity.dh_key),
+        &identity.signing_key.verifying_key(),
+        &back.signed_prekey_pk(),
+        &back.current.pq_public_key(),
+    );
+    identity.signing_key.verifying_key().verify_strict(&object, &back.signature).unwrap();
 }
 
-/// A record a build before R-6 wrote. It reads as published long ago,
-/// born with its one-time prekey, with no previous signed prekey; the
-/// bundle exported from it is unchanged; it is written back as V3; and the
-/// first maintenance rotates it, keeping the never-rotated key as the
-/// previous one.
+/// A record a version-1 build wrote (V2, 138 bytes, or V3, 186 bytes) is
+/// never read: the switch deletes it (`switch.rs`), and one found anyway is
+/// refused as corrupt, so its signature over a version-1 object is never
+/// published.
 #[test]
-fn a_v2_record_reads_as_published_long_ago_and_is_written_back_as_v3() {
-    let (bob, bundle) = peer_with_prekeys(1);
-    let v3 = read_record(&bob);
-    let mut v2 = v3[..PREKEY_RECORD_V2_LEN].to_vec();
-    v2[0] = RECORD_VERSION;
-    v2[97] &= FLAG_OTP;
-    bob.store.lock().unwrap().put(PREKEYS_KEY, &v2).unwrap();
-
-    let original = unpack_prekeys(&v3).unwrap();
-    let read = unpack_prekeys(&v2).unwrap();
-    assert_eq!(read.published_at, PUBLISHED_LONG_AGO);
-    assert_eq!(read.born_opk, original.opk_id());
-    assert!(read.born_opk.is_some());
-    assert!(read.prev.is_none());
-    assert_eq!(read.signed_prekey_sk.to_bytes(), original.signed_prekey_sk.to_bytes());
-    assert_eq!(read.opk.as_ref().unwrap().1.to_bytes(), original.opk.as_ref().unwrap().1.to_bytes());
-    assert_eq!(bob.export_prekey_bundle().unwrap(), bundle, "the bundle is unchanged");
-
-    let written = pack_prekeys(&read);
-    assert_eq!((written.len(), written[0]), (PREKEY_RECORD_V3_LEN, RECORD_VERSION_V3));
-    assert_eq!(unpack_prekeys(&written).unwrap().published_at, PUBLISHED_LONG_AGO);
-
-    bob.maintain_prekeys(T0).unwrap();
-    let after = record_of(&bob);
-    assert_eq!(read_record(&bob).len(), PREKEY_RECORD_V3_LEN);
-    assert_ne!(id_of(&after.signed_prekey_sk), id_of(&original.signed_prekey_sk), "rotated");
-    assert_eq!(
-        after.prev.as_ref().map(id_of),
-        Some(id_of(&original.signed_prekey_sk)),
-        "the never-rotated key answers for one more period"
-    );
-    assert_eq!(after.published_at, PUBLISHED_NOT_YET);
-    assert_eq!(after.born_opk, after.opk_id());
+fn a_version_1_prekey_record_is_refused() {
+    let full = pack_prekeys(&PrekeyRecord::new(&Identity::generate())).to_vec();
+    for (version, len) in [(0x01u8, 138usize), (0x02, 186)] {
+        let mut b = full[..len].to_vec();
+        b[0] = version;
+        assert!(
+            matches!(unpack_prekeys(&b), Err(CoreError::Storage { msg }) if msg.contains("unsupported")),
+            "version {version:#04x}"
+        );
+    }
 }
 
 #[test]
 fn a_malformed_prekey_record_is_refused() {
     let identity = Identity::generate();
     let mut full = PrekeyRecord::new(&identity);
-    full.prev = Some(StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
+    full.prev = Some(pair_of([0x22; 32], 0x44));
     full.published_at = T0;
     let full = pack_prekeys(&full).to_vec();
     let mut bare = PrekeyRecord::new(&identity);
@@ -154,9 +165,15 @@ fn a_malformed_prekey_record_is_refused() {
     for bit in 3..8 {
         let mut b = full.clone();
         b[97] |= 1 << bit;
-        cases.push((format!("V3 flag bit {bit}"), b));
+        cases.push((format!("flag bit {bit}"), b));
     }
-    for (at, what) in [(100, "one-time prekey"), (150, "birth id"), (170, "previous key")] {
+    for (at, what) in [
+        (100, "one-time prekey"),
+        (150, "birth id"),
+        (170, "previous signed prekey"),
+        (260, "previous PQ prekey"),
+        (313, "previous PQ prekey, last byte"),
+    ] {
         let mut b = bare.clone();
         b[at] = 1;
         cases.push((format!("{what} absent but not zero"), b));
@@ -172,22 +189,12 @@ fn a_malformed_prekey_record_is_refused() {
     let mut b = full.clone();
     b[153] ^= 1;
     cases.push(("previous with another birth id".into(), b));
-    let mut b = full.clone();
-    b[0] = RECORD_VERSION;
-    cases.push(("version 0x01 with 186 bytes".into(), b));
-    let mut b = full[..PREKEY_RECORD_V2_LEN].to_vec();
-    b[97] = FLAG_OTP;
-    cases.push(("version 0x02 with 138 bytes".into(), b));
-    let mut b = full[..PREKEY_RECORD_V2_LEN].to_vec();
-    b[0] = RECORD_VERSION;
-    b[97] = FLAG_OTP | FLAG_PREV;
-    cases.push(("V2 with a V3 flag".into(), b));
-    for version in [0x00, 0x03, 0xff] {
+    for version in [0x00, 0x01, 0x02, 0x04, 0xff] {
         let mut b = full.clone();
         b[0] = version;
         cases.push((format!("version {version:#04x}"), b));
     }
-    for len in [0, 1, 137, 139, 185, 187] {
+    for len in [0, 1, 137, 138, 185, 186, 313, 315] {
         let mut b = full.clone();
         b.resize(len, 0);
         cases.push((format!("{len} bytes"), b));
@@ -204,15 +211,18 @@ fn a_malformed_prekey_record_is_refused() {
 /// always gives `StaticSecret` a `Drop`, which zeroizes the key only with its
 /// `zeroize` feature, and implements the `ZeroizeOnDrop` marker only then; so
 /// the marker on every secret is what pins the wipe (the drop-glue check
-/// alone would hold without it), and the packed record is a wiping buffer. That the drop really wipes is read from the
-/// dependency's source, not observed.
+/// alone would hold without it), and the packed record is a wiping buffer.
+/// The PQ prekey seeds are `Zeroizing` arrays. That the drop really wipes is
+/// read from the dependencies' source, not observed.
 #[test]
 fn the_record_secrets_are_wiping_types() {
     fn is_wiping<T: ZeroizeOnDrop>(_: &T) {}
     let mut record = PrekeyRecord::new(&Identity::generate());
-    record.prev = Some(StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()));
-    is_wiping(&record.signed_prekey_sk);
-    is_wiping(record.prev.as_ref().unwrap());
+    record.prev = Some(pair_of([0x22; 32], 0x44));
+    is_wiping(record.current.signed_prekey_sk());
+    is_wiping(record.current.pq_seed());
+    is_wiping(record.prev.as_ref().unwrap().signed_prekey_sk());
+    is_wiping(record.prev.as_ref().unwrap().pq_seed());
     is_wiping(&record.opk.as_ref().unwrap().1);
     assert!(std::mem::needs_drop::<StaticSecret>(), "a Drop runs for every secret");
     is_wiping(&pack_prekeys(&record));
@@ -253,7 +263,7 @@ fn plan_rotation_table() {
     // Without a one-time prekey nothing could be answered under it.
     assert_eq!(plan_rotation(&at(T0, None, None), T0 + P), drop);
     assert_eq!(plan_rotation(&at(T0, None, None), T0), None);
-    // Published long ago (a V2 record).
+    // Published at a clock reading of 0 (recorded as 1).
     assert_eq!(plan_rotation(&at(1, Some(1), Some(1)), 0), None);
     assert_eq!(plan_rotation(&at(1, Some(1), Some(1)), P + 1), keep);
     // No overflow at the ends.
@@ -272,8 +282,8 @@ fn a_time_rotation_keeps_the_previous_and_the_one_time_prekey() {
 
     rotate_by_time(&bob, T0);
     let after = record_of(&bob);
-    assert_ne!(id_of(&after.signed_prekey_sk), id_of(&before.signed_prekey_sk));
-    assert_eq!(after.prev.as_ref().map(id_of), Some(id_of(&before.signed_prekey_sk)));
+    assert_ne!(id_of(&after.current), id_of(&before.current));
+    assert_eq!(after.prev.as_ref().map(id_of), Some(id_of(&before.current)));
     assert_eq!(after.opk_id(), before.opk_id(), "the one-time prekey is kept");
     assert_eq!(after.born_opk, after.opk_id());
     assert_eq!(after.published_at, PUBLISHED_NOT_YET);
@@ -285,7 +295,7 @@ fn a_time_rotation_keeps_the_previous_and_the_one_time_prekey() {
     pin_both(&carol, &bob);
     carol
         .establish_session_initiator(1, new_bundle)
-        .expect("the new signed prekey's signature verifies");
+        .expect("the new pair's signature verifies");
     bob.establish_session_responder(1, old_hs)
         .expect("a handshake from the old bundle is answered under the previous key");
 }
@@ -371,7 +381,7 @@ fn a_clock_step_rotates_only_a_period_from_the_publication_in_either_direction()
 fn note_published_only_for_the_current_key_and_only_once() {
     let (bob, _) = peer_with_prekeys(7);
     let unpublished = read_record(&bob);
-    bob.note_prekeys_published(&[0xAB; SPK_ID_LEN], T0).unwrap();
+    bob.note_prekeys_published(&[0xAB; PREKEY_ID_V2_LEN], T0).unwrap();
     assert_eq!(read_record(&bob), unpublished, "another key's publication is not recorded");
     bob.note_prekeys_published(&current_spk(&bob), T0).unwrap();
     assert_eq!(record_of(&bob).published_at, T0);
@@ -395,14 +405,14 @@ fn note_published_only_for_the_current_key_and_only_once() {
 /// longer holds.
 #[test]
 fn a_one_time_prekey_change_rotates_at_the_next_maintenance_without_a_previous() {
-    let check = |core: &ArciumCore, before: [u8; SPK_ID_LEN], what: &str| {
+    let check = |core: &ArciumCore, before: [u8; PREKEY_ID_V2_LEN], what: &str| {
         let mid = record_of(core);
-        assert_eq!(id_of(&mid.signed_prekey_sk), before, "{what}: not rotated by the writer");
+        assert_eq!(id_of(&mid.current), before, "{what}: not rotated by the writer");
         assert_ne!(mid.opk_id(), mid.born_opk, "{what}: the one-time prekey changed");
         core.note_prekeys_published(&before, T0).unwrap();
         core.maintain_prekeys(T0).unwrap();
         let after = record_of(core);
-        assert_ne!(id_of(&after.signed_prekey_sk), before, "{what}: rotated (E)");
+        assert_ne!(id_of(&after.current), before, "{what}: rotated (E)");
         assert!(after.prev.is_none(), "{what}: no previous key kept");
         assert_eq!(after.born_opk, after.opk_id(), "{what}");
         assert_eq!(after.published_at, PUBLISHED_NOT_YET, "{what}");
@@ -489,41 +499,49 @@ fn check_answerable_selects_current_or_previous() {
     let identity = Identity::generate();
     let mut record = PrekeyRecord::new(&identity);
     let held = record.opk_id().unwrap();
-    let old = id_of(&record.signed_prekey_sk);
+    let old = id_of(&record.current);
     rotate_signed_prekey(&mut record, &identity, Rotation { keep_previous: true });
-    let current = id_of(&record.signed_prekey_sk);
-    let other = [0xEE; SPK_ID_LEN];
+    let current = id_of(&record.current);
+    let other = [0xEE; PREKEY_ID_V2_LEN];
 
-    let ask = |r: &PrekeyRecord, spk, opk| check_answerable(r, &handshake_naming(spk, opk));
-    assert!(matches!(ask(&record, current, Some(held)), Ok(Spk::Current)));
-    assert!(matches!(ask(&record, old, Some(held)), Ok(Spk::Previous)));
-    assert!(matches!(ask(&record, other, Some(held)), Err(CoreError::StaleSignedPrekey)));
-    // X-6 under the previous key, as under the current one.
-    assert!(matches!(ask(&record, old, None), Err(CoreError::OneTimePrekeyRequired)));
+    let ask = |r: &PrekeyRecord, pair, opk| check_answerable(r, &handshake_naming(pair, opk));
+    assert!(matches!(ask(&record, current, held), Ok(Spk::Current)));
+    assert!(matches!(ask(&record, old, held), Ok(Spk::Previous)));
+    assert!(matches!(ask(&record, other, held), Err(CoreError::StaleSignedPrekey)));
+    // A pair id made of the signed prekey alone (version 1's `spk_id`
+    // role) names no pair.
+    let spk_only = core_crypto::spk_id::spk_id(record.signed_prekey_pk().as_bytes());
+    assert!(matches!(ask(&record, spk_only, held), Err(CoreError::StaleSignedPrekey)));
+    // X-6 under the previous pair, as under the current one.
     assert!(matches!(
-        ask(&record, old, Some(held ^ 1)),
+        ask(&record, old, held ^ 1),
         Err(CoreError::OneTimePrekeyUnavailable { opk_id }) if opk_id == held ^ 1
     ));
     // Only with the one-time prekey it was published with (not a state any
     // writer leaves; the check does not rely on that).
     let mut changed = PrekeyRecord::new(&identity);
-    changed.prev = Some(record.prev.as_ref().unwrap().clone());
+    changed.prev = Some(copy_pair(record.prev.as_ref().unwrap()));
     let new_opk = changed.opk_id().unwrap();
     changed.born_opk = Some(new_opk ^ 1);
-    assert!(matches!(ask(&changed, old, Some(new_opk)), Err(CoreError::StaleSignedPrekey)));
+    assert!(matches!(ask(&changed, old, new_opk), Err(CoreError::StaleSignedPrekey)));
     let mut none = PrekeyRecord::new(&identity);
-    none.prev = Some(record.prev.as_ref().unwrap().clone());
+    none.prev = Some(copy_pair(record.prev.as_ref().unwrap()));
     none.opk = None;
     none.born_opk = None;
-    assert!(matches!(ask(&none, old, None), Err(CoreError::StaleSignedPrekey)));
-    // An id collision resolves to the current key.
-    let mut same = PrekeyRecord::new(&identity);
-    same.prev = Some(same.signed_prekey_sk.clone());
-    let both = id_of(&same.signed_prekey_sk);
-    assert!(matches!(ask(&same, both, same.opk_id()), Ok(Spk::Current)));
-    assert!(same.signed_prekey(Spk::Previous).is_ok());
+    assert!(matches!(ask(&none, old, held), Err(CoreError::StaleSignedPrekey)));
+    let current_of_none = id_of(&none.current);
     assert!(matches!(
-        PrekeyRecord::new(&identity).signed_prekey(Spk::Previous),
+        ask(&none, current_of_none, held),
+        Err(CoreError::OneTimePrekeyUnavailable { .. })
+    ));
+    // An id collision resolves to the current pair.
+    let mut same = PrekeyRecord::new(&identity);
+    same.prev = Some(copy_pair(&same.current));
+    let both = id_of(&same.current);
+    assert!(matches!(ask(&same, both, same.opk_id().unwrap()), Ok(Spk::Current)));
+    assert!(same.pair(Spk::Previous).is_ok());
+    assert!(matches!(
+        PrekeyRecord::new(&identity).pair(Spk::Previous),
         Err(CoreError::StaleSignedPrekey)
     ));
 }
@@ -548,7 +566,7 @@ fn a_handshake_under_the_previous_is_recorded_and_promoted() {
     let after = record_of(&bob);
     assert_ne!(after.opk_id(), rotated.opk_id(), "the one-time prekey is consumed");
     assert!(after.prev.is_none(), "and the previous key with it");
-    assert_eq!(id_of(&after.signed_prekey_sk), id_of(&rotated.signed_prekey_sk));
+    assert_eq!(id_of(&after.current), id_of(&rotated.current));
     assert_eq!(after.born_opk, rotated.born_opk, "due for (E) at the next round");
     let reply = bob.encrypt_message(1, b"reply".to_vec()).unwrap();
     assert_eq!(alice.decrypt_message(1, reply).unwrap(), b"reply");
@@ -569,7 +587,8 @@ fn a_signed_prekey_past_its_grace_is_refused_and_absent_from_the_store() {
     bob.save_identity(Identity::generate()).unwrap();
     bob.establish_prekeys().unwrap();
     let old_bundle = bob.export_prekey_bundle().unwrap();
-    let old_secret = record_of(&bob).signed_prekey_sk.to_bytes();
+    let old_secret = record_of(&bob).current.signed_prekey_sk().to_bytes();
+    let old_seed = **record_of(&bob).current.pq_seed();
     let alice = initiator(22);
     let carol = initiator(23);
     pin_both(&alice, &bob);
@@ -597,9 +616,11 @@ fn a_signed_prekey_past_its_grace_is_refused_and_absent_from_the_store() {
 
     let record = read_record(&bob);
     assert!(!record.windows(32).any(|w| w == old_secret), "not in the record");
+    assert!(!record.windows(64).any(|w| w == old_seed), "nor its PQ prekey seed");
     drop(bob);
     let raw = std::fs::read(&path).unwrap();
     assert!(!raw.windows(32).any(|w| w == old_secret), "not in the clear on disk");
+    assert!(!raw.windows(64).any(|w| w == old_seed), "nor its PQ prekey seed");
 }
 
 /// A first message under the previous key authenticates beside an own
@@ -696,7 +717,7 @@ fn two_instances_create_prekeys_once_and_rotate_once() {
     assert_eq!(race(T0 + P), (true, false), "rotated once");
     let after = record_of(&a);
     assert_ne!(read_record(&a), created);
-    assert_ne!(id_of(&after.signed_prekey_sk), first);
+    assert_ne!(id_of(&after.current), first);
     assert_eq!(after.prev.as_ref().map(id_of), Some(first));
     assert!(!b.maintain_prekeys(T0 + P).unwrap(), "nothing due any more");
 }

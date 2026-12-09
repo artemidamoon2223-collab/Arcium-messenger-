@@ -3,9 +3,11 @@
 use core_storage::{EncryptedStore, StorageError, StoreTransaction};
 use zeroize::Zeroizing;
 
+use core_crypto::ratchet::{Header, HEADER_SIZE};
+
 use super::records::*;
-use super::{MessageId, MessagingError, Received, SendOutcome};
-use crate::durable::StageError;
+use super::{message_id, MessageId, MessagingError, OutgoingMessage, Received, SendOutcome};
+use crate::durable::{SideWrite, StageError, StagedTransition};
 
 pub(super) fn stage_error(e: StageError) -> MessagingError {
     match e {
@@ -16,6 +18,40 @@ pub(super) fn stage_error(e: StageError) -> MessagingError {
             MessagingError::InconsistentStore("unexpected stage state")
         }
     }
+}
+
+/// What a send commits beside the session's new checkpoint, for `staged` (a
+/// staged encryption) of the logical message `client_id` to `peer`: the
+/// message (`wire` = header ‖ ciphertext, its id and the generation the
+/// transition commits) and the two records written with it, the outbox
+/// record and the send-id record. Shared by `Messenger::send` and
+/// `Messenger::create_session_with_first`, so both commit the same bytes.
+pub(super) fn sent_records(
+    peer: &[u8; 32],
+    client_id: &[u8],
+    staged: &StagedTransition<(Header, Vec<u8>)>,
+) -> Result<(OutgoingMessage, [SideWrite; 2]), MessagingError> {
+    let generation = staged.generation();
+    let (header, ciphertext) = staged.output();
+    let mut wire = Vec::with_capacity(HEADER_SIZE + ciphertext.len());
+    wire.extend_from_slice(&header.to_bytes());
+    wire.extend_from_slice(ciphertext);
+    let id = message_id(&wire);
+    let side = [
+        SideWrite::insert(outbox_key(peer, &id), encode_outbox(generation, &id, client_id, &wire))
+            .map_err(MessagingError::SideWrite)?,
+        SideWrite::insert(sendid_key(peer, client_id), encode_id_record(SENDID_MAGIC, &id))
+            .map_err(MessagingError::SideWrite)?,
+    ];
+    Ok((
+        OutgoingMessage {
+            message_id: id,
+            client_message_id: client_id.to_vec(),
+            generation,
+            wire,
+        },
+        side,
+    ))
 }
 
 /// After a refused creation: the handle belongs to another peer, or this

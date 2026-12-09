@@ -537,13 +537,18 @@ impl ArciumCore {
     /// and advances nothing. A forged message fails and writes nothing (F-1).
     ///
     /// With no session under `session_id` but a handshake recorded by
-    /// `establish_session_responder`, this is the initiator's first message:
-    /// the session is created from that handshake if, and only if, `message`
-    /// authenticates under it — in the same transaction that commits the
-    /// message and consumes the one-time prekey. A message that does not
-    /// authenticate (`Crypto`) creates nothing and leaves the handshake
-    /// recorded. Nor does a handshake whose initiator is not a pinned
-    /// contact (any more): `UnknownContact`, with nothing written.
+    /// `establish_session_responder`: first, if the handshake's initiator is
+    /// not a pinned contact (any more), nothing is tried and nothing is
+    /// written, whatever the message: `UnknownContact`. Otherwise a message
+    /// that can be the initiator's first one (its ratchet header reads `pn`
+    /// = 0 and `n` = 0) is tried as it: the session is created from that
+    /// handshake if, and only if, `message` authenticates under it — in the
+    /// same transaction that commits the message and consumes the one-time
+    /// prekey. A message that does not authenticate (`Crypto`) creates
+    /// nothing and leaves the handshake recorded. Any other message is not
+    /// tried: `NoSession`, as with no handshake, and nothing is written
+    /// (receive it again once the first message has made the session); one
+    /// too short to hold a ratchet header is `Crypto`.
     pub fn receive_message(
         &self,
         session_id: u64,

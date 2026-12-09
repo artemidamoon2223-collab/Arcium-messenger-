@@ -56,6 +56,8 @@ mod helpers;
 mod legacy;
 mod records;
 mod removal;
+mod switch;
+pub use switch::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
 use helpers::*;
 use records::*;
 pub use records::{MAX_CLIENT_MESSAGE_ID_LEN, MAX_PROVISIONAL_HANDSHAKE_LEN};
@@ -179,6 +181,107 @@ impl Messenger {
                 );
                 Err(MessagingError::OutcomeUnknown {
                     attempted_generation: 0,
+                    error,
+                })
+            }
+            Err(OpenError::SideWrite(e)) => Err(MessagingError::SideWrite(e)),
+            Err(OpenError::StaleTransition) => Err(MessagingError::InconsistentStore(
+                "unexpected creation state",
+            )),
+        }
+    }
+
+    /// [`create_session`](Self::create_session) of the initiator's session
+    /// `new` and the first [`send`](Self::send) on it, of `plaintext` under
+    /// `client_id`, in one transaction: the store then holds exactly what
+    /// those two calls in a row would leave (the session at generation 1,
+    /// its handle, its handshake, `new.extra`, and the message's outbox and
+    /// send-id records), or nothing. So no state exists in which the session
+    /// is stored and its first message is not, and the message is the
+    /// session's first (`pn` = 0, `n` = 0), whatever fails or which thread
+    /// commits on the session next. Returns the message, as `send` would.
+    ///
+    /// Refused as `create_session` refuses, with nothing written; so is a
+    /// send-id record already stored under `client_id` for this peer (send-id
+    /// records outlive sessions, so a caller that reuses a client id with a
+    /// new session meets it) or an outbox record for the message, reported
+    /// as an inconsistent store. The network layer's client id for an OPEN
+    /// names the handshake, so it is not reused. An unknown outcome
+    /// leaves the handle unresolved as `create_session`'s does: the handle
+    /// record says whether the one transaction committed (`recover`).
+    pub fn create_session_with_first(
+        &mut self,
+        store: &mut EncryptedStore,
+        our_identity_pk: [u8; 32],
+        new: NewSession,
+        client_id: &[u8],
+        plaintext: &[u8],
+    ) -> Result<OutgoingMessage, MessagingError> {
+        if client_id.is_empty() || client_id.len() > MAX_CLIENT_MESSAGE_ID_LEN {
+            return Err(MessagingError::InvalidClientMessageId);
+        }
+        let NewSession {
+            handle,
+            session,
+            role,
+            initial_outbound,
+            extra,
+        } = new;
+        let peer = session.peer_identity_pk;
+        let unsaved = DurableSession::unsaved(session, role, our_identity_pk).map_err(|e| match e {
+            OpenError::Invalid(e) => MessagingError::InvalidSession(e),
+            _ => MessagingError::InconsistentStore("unexpected creation state"),
+        })?;
+        let staged = unsaved.stage_encrypt(plaintext).map_err(stage_error)?;
+        let (message, first) = sent_records(&peer, client_id, &staged)?;
+        let mut side = Vec::with_capacity(4 + extra.len());
+        side.push(
+            SideWrite::insert(handle_key(handle), encode_handle(&peer))
+                .map_err(MessagingError::SideWrite)?,
+        );
+        if let Some(bytes) = initial_outbound {
+            side.push(
+                SideWrite::insert(handshake_key(&peer), Zeroizing::new(bytes))
+                    .map_err(MessagingError::SideWrite)?,
+            );
+        }
+        let offset = side.len();
+        let records = offset + extra.len();
+        side.extend(extra);
+        side.extend(first);
+        match DurableSession::create_staged(&mut S1CheckpointStore::new(store), unsaved, staged, &side) {
+            Ok(_) => {
+                self.unresolved.remove(&handle);
+                Ok(message)
+            }
+            Err(OpenError::AlreadyExists | OpenError::SideConflict { index: 0, .. }) => {
+                Err(classify_taken(store, handle, &peer)?)
+            }
+            Err(OpenError::SideConflict { index, .. }) if index < offset => Err(
+                MessagingError::InconsistentStore("initial outbound record exists without a session"),
+            ),
+            Err(OpenError::SideConflict { index, .. }) if index >= records => Err(
+                MessagingError::InconsistentStore("a record of the first message exists without a session"),
+            ),
+            Err(OpenError::SideConflict { index, conflict }) => Err(MessagingError::ExtraConflict {
+                index: index - offset,
+                conflict,
+            }),
+            Err(OpenError::Invalid(e)) => Err(MessagingError::InvalidSession(e)),
+            Err(OpenError::Store(e)) => Err(MessagingError::Store(e)),
+            Err(OpenError::NotCommitted(e)) => Err(MessagingError::NotCommitted(e)),
+            Err(OpenError::OutcomeUnknown(error)) => {
+                self.unresolved.insert(
+                    handle,
+                    Unresolved {
+                        attempted_generation: message.generation,
+                        artifact_keys: vec![handle_key(handle)],
+                        creates_session: true,
+                        staged_on_legacy: None,
+                    },
+                );
+                Err(MessagingError::OutcomeUnknown {
+                    attempted_generation: message.generation,
                     error,
                 })
             }
@@ -521,31 +624,12 @@ impl Messenger {
         }
         let (mut session, _) = self.load(store, our_identity_pk, handle)?;
         let staged = session.stage_encrypt(plaintext).map_err(stage_error)?;
-        let generation = staged.generation();
-        let (header, ciphertext) = staged.output();
-        let mut wire = Vec::with_capacity(HEADER_SIZE + ciphertext.len());
-        wire.extend_from_slice(&header.to_bytes());
-        wire.extend_from_slice(ciphertext);
-        let id = message_id(&wire);
+        let (message, side) = sent_records(&peer, client_id, &staged)?;
         #[cfg(test)]
         race_hook::run();
-        let side = [
-            SideWrite::insert(
-                outbox_key(&peer, &id),
-                encode_outbox(generation, &id, client_id, &wire),
-            )
-            .map_err(MessagingError::SideWrite)?,
-            SideWrite::insert(index_key.clone(), encode_id_record(SENDID_MAGIC, &id))
-                .map_err(MessagingError::SideWrite)?,
-        ];
         match session.commit_with(&mut S1CheckpointStore::new(store), staged, &side) {
-            Ok(_) => Ok(SendOutcome::Sent(OutgoingMessage {
-                message_id: id,
-                client_message_id: client_id.to_vec(),
-                generation,
-                wire,
-            })),
-            Err(e) => Err(self.commit_error(handle, generation, vec![index_key], None, e)),
+            Ok(_) => Ok(SendOutcome::Sent(message)),
+            Err(e) => Err(self.commit_error(handle, message.generation, vec![index_key], None, e)),
         }
     }
 

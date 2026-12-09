@@ -20,16 +20,17 @@ fn record(d: &Device) -> PrekeyRecord {
     unpack_prekeys(&read_record(&d.core)).unwrap()
 }
 
-fn id_of(sk: &StaticSecret) -> [u8; SPK_ID_LEN] {
-    spk_id(PublicKey::from(sk).as_bytes())
+/// The `prekey_id` of a pair (signed prekey and PQ prekey).
+fn id_of(pair: &PrekeyPair) -> [u8; PREKEY_ID_V2_LEN] {
+    pair.id()
 }
 
-fn current(d: &Device) -> [u8; SPK_ID_LEN] {
-    id_of(&record(d).signed_prekey_sk)
+fn current(d: &Device) -> [u8; PREKEY_ID_V2_LEN] {
+    id_of(&record(d).current)
 }
 
 /// The bundle the relay serves for `d`, parsed.
-fn served(addr: &str, d: &Device) -> PrekeyBundle {
+fn served(addr: &str, d: &Device) -> PrekeyBundleV2 {
     let bundle = relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
         .unwrap()
         .get_bundle(key(d))
@@ -38,8 +39,10 @@ fn served(addr: &str, d: &Device) -> PrekeyBundle {
     unpack_prekey_bundle(&bundle).unwrap()
 }
 
-fn served_spk(addr: &str, d: &Device) -> [u8; SPK_ID_LEN] {
-    spk_id(served(addr, d).signed_prekey_pk.as_bytes())
+/// The pair the relay's bundle for `d` names.
+fn served_spk(addr: &str, d: &Device) -> [u8; PREKEY_ID_V2_LEN] {
+    let bundle = served(addr, d);
+    prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
 }
 
 /// Removes everything waiting in `to`'s mailbox and returns it, as a relay
@@ -69,41 +72,46 @@ fn talking_at(addr: &str, at: u64) -> (Device, Device) {
     (alice, bob)
 }
 
-/// What someone holding `spk`, a signed-prekey secret from a copy of
-/// `victim`'s prekey record, and the victim's identity secret (in the same
-/// store) can make while posing as `posing_as`: a handshake naming that
-/// signed prekey and the
-/// one-time prekey the relay serves now, and a first message under it.
-/// Making it needs that one-time prekey's public key only (the initiator's
-/// DH4 is DH(ephemeral, one-time prekey)); this computes the same value
-/// from the responder's side, taking the secret from the live record as a
-/// stand-in when it is the one served, and a random one otherwise (the
-/// handshake is then refused before DH4 matters).
-fn forge_restart(addr: &str, victim: &Device, spk: &StaticSecret, posing_as: &Device, text: &str) -> [Vec<u8>; 2] {
+/// What someone holding `pair`, a prekey pair's secrets (signed prekey and
+/// PQ prekey seed) from a copy of `victim`'s prekey record, and the
+/// victim's identity secret (in the same store) can make while posing as
+/// `posing_as`: a handshake naming that pair and the one-time prekey the
+/// relay serves now, and a first message under it. Making it needs that
+/// one-time prekey's public key only (the initiator's DH4 is DH(ephemeral,
+/// one-time prekey)), and the PQ prekey's seed decapsulates any ciphertext;
+/// this computes the same values from the responder's side, taking the
+/// one-time prekey secret from the live record as a stand-in when it is the
+/// one served, and a random one otherwise (the handshake is then refused
+/// before DH4 matters). Both pinned cards are public.
+fn forge_restart(addr: &str, victim: &Device, pair: &PrekeyPair, posing_as: &Device, text: &str) -> [Vec<u8>; 2] {
     let identity = victim.core.load_identity().unwrap().unwrap();
     let opk_id = served(addr, victim).one_time_prekey_id;
     let opk_sk = match record(victim).opk {
-        Some((id, sk)) if Some(id) == opk_id => sk,
+        Some((id, sk)) if id == opk_id => sk,
         _ => StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng()),
     };
     let ephemeral = StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng());
     let posing = PublicKey::from(key(posing_as));
-    let spk_pk = PublicKey::from(spk);
-    let derived = x3dh_respond(
+    let posing_card = crate::contacts::Card::decode(&posing_as.core.contact_card().unwrap()).unwrap();
+    let spk_pk = pair.signed_prekey_pk();
+    let mut ct = [0u8; PQ_CIPHERTEXT_LEN];
+    OsRng.fill_bytes(&mut ct);
+    let pq = pair.pq_secret();
+    let derived = x3dh_respond_v2(
         &identity.dh_key,
-        PublicKey::from(&identity.dh_key),
-        spk,
-        Some(&opk_sk),
-        posing,
+        &own_card(&identity),
+        &ResponderPrekeysV2 {
+            signed_prekey_sk: pair.signed_prekey_sk(),
+            pq_prekey_sk: &pq,
+            one_time_prekey_id: opk_id,
+            one_time_prekey_sk: &opk_sk,
+        },
+        &posing_card.pinned_identity().unwrap(),
         PublicKey::from(&ephemeral),
+        &ct,
     )
     .unwrap();
-    let handshake = pack_initiator_handshake(
-        &posing,
-        &PublicKey::from(&ephemeral),
-        &spk_id(spk_pk.as_bytes()),
-        opk_id,
-    );
+    let handshake = pack_initiator_handshake(&posing, &PublicKey::from(&ephemeral), &pair.id(), opk_id, &ct);
     let session = Session {
         ratchet: DoubleRatchet::init_alice(&derived.root_key, spk_pk),
         ad: derived.ad.clone(),
@@ -340,7 +348,7 @@ fn a_late_copy_of_the_accepted_handshake_is_not_refused_after_rotation() {
         round(&[&bob]);
     }
     let held = record(&bob);
-    assert_ne!(id_of(&held.signed_prekey_sk), first);
+    assert_ne!(id_of(&held.current), first);
     assert_ne!(held.prev.as_ref().map(id_of), Some(first), "the key it names is gone");
 
     inject(&addr, &bob, copy);
@@ -429,7 +437,7 @@ fn a_copied_store_cannot_replace_a_session_once_its_signed_prekey_is_gone() {
         }
         let history = chat(&bob, &alice);
         let generation = bob.generation_with(&alice);
-        inject_from(&addr, &bob, &alice, forge_restart(&addr, &bob, &copy.signed_prekey_sk, &alice, "forged"));
+        inject_from(&addr, &bob, &alice, forge_restart(&addr, &bob, &copy.current, &alice, "forged"));
         round(&[&bob]);
         let inside = matches!(after, After::Nothing | After::OneRotation);
         assert_eq!(peer_reset(&bob, &alice), inside, "{after:?}");
@@ -499,7 +507,7 @@ fn a_copied_store_replaces_at_most_one_session() {
 
     round(&[&bob]); // (E)
     let other = if replaced[0] { &carol } else { &alice };
-    for spk in [previous, &copy.signed_prekey_sk] {
+    for spk in [previous, &copy.current] {
         inject_from(&addr, &bob, other, forge_restart(&addr, &bob, spk, other, "again"));
         round(&[&bob]);
         assert!(!peer_reset(&bob, other), "the copy is spent");

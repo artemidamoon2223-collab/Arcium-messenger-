@@ -1,11 +1,13 @@
 # Post-quantum handshake, version 2: design
 
-**Status: a design; the application does not use it yet.** Section 10 says
-which steps have landed. `docs/NET-MESSAGING.md` describes what the code
-does today (version 1) and stays the reference for it until the switch
-(step 3 of section 10) lands and updates it. This document was written
-against `main` `5b5218b`; every `path:line` below was read at that commit
-unless it says otherwise, and `main` has moved since.
+**Status: the application speaks version 2 since the switch (step 3 of
+section 10, PR #309); version 1 is gone from it.** Section 10 says which
+steps have landed. `docs/NET-MESSAGING.md` still describes version 1 where
+the first contact is concerned: it is brought up to date in step 5, and
+until then, where it differs from the code, the code is the reference.
+This document was written against `main` `5b5218b`; every `path:line`
+below was read at that commit unless it says otherwise, and `main` has
+moved since.
 
 Reviews so far, none of them a proof: two fresh-context readings and an
 Arcium 2 review of the first text (PR #304); a paper analysis and symbolic
@@ -310,12 +312,15 @@ replaced:
   sessions that no longer exist;
 - the per-contact session flags are cleared (conflict, identity mismatch,
   accept-only, handshake refused, peer reset, restart, and the unused
-  pre-option-A conflict bit: `network/chat.rs:51-74`). A flag left behind
+  pre-option-A conflict bit: the flag constants at the top of
+  `network/chat.rs`). A flag left behind
   would describe a session or a bundle that is gone; "accept-only" in
   particular would keep this device from ever starting the new session.
   "Identity mismatch" is set again when this device next tries to start a
   session (a text is waiting or a restart was asked for) and the bundle it
-  fetches differs from the pinned card;
+  fetches differs from the pinned card. The switch PR then sets the flags
+  that decide the first session after it (start, or wait with a wait that
+  expires; owner's decisions Р58 а, Р63 б and Р64 б; see below);
 - queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
@@ -332,10 +337,15 @@ list complete with a test on a store written by a version-1 build that
 holds every kind of record, and shows that a send and a receive attempted
 before the marker are refused.
 
-After the migration each contact is in the state "no session, no flags",
-as after adding the contact, except that its history is there. A session is
-made the usual way, by whoever sends next, under version 2. This is the
-automatic re-creation of K2.
+After the migration each contact is in the state "no session", as after
+adding the contact, except that its history is there, and a session is made
+under version 2. This is the automatic re-creation of K2. Who makes the
+first one follows the owner's decisions taken for the switch PR: the device
+with the greater identity key starts it at its first round (Р58 а); the
+other waits for it, and stops waiting a day after the first round in which
+it, with a text queued, sees the contact's bundle of version 2 with both
+keys of the pinned card (Р63 б, Р64 б); from then on whoever sends next
+starts one, as usual.
 
 Why not "keep the old session until a version-2 one can be made": the relay
 hands out bundles, and it could keep serving a contact's last version-1
@@ -549,7 +559,12 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    closes it, and the tracker records it). The pinned-card lookup in the store
    only narrows an API and is done under version 1 in a PR of its own
    before this one, to keep the switch smaller (owner's decision of
-   2026-12-08).
+   2026-12-08). **Done** by the switch, PR #309, with the owner's
+   decisions on the texts not delivered at the switch (given up, Р57 а)
+   and on who starts the first session after it (the greater identity
+   key, Р58 а; the wait this leaves the other device expires a day after
+   it sees the other device updated, Р63 б and Р64 б); the PR states its
+   choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

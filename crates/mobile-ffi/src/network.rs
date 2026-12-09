@@ -1006,10 +1006,11 @@ impl NetworkMessenger {
     }
 
     /// Seconds since the Unix epoch, 0 before it: the age of the signed
-    /// prekey (`ArciumCore::maintain_prekeys`). Not monotonic: a rotation
-    /// is due when this clock reads a period or more from the key's
-    /// publication, in either direction (docs/NET-MESSAGING.md section 8,
-    /// "Clocks").
+    /// prekey (`ArciumCore::maintain_prekeys`), and of the switch's wait
+    /// for a contact (`chat::switch_seen_key`). Not monotonic: a rotation
+    /// is due, and a wait over, when this clock reads a period (a day) or
+    /// more from the recorded time, in either direction
+    /// (docs/NET-MESSAGING.md section 8, "Clocks").
     fn this_second(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = *self.now.lock().expect("now") {

@@ -23,7 +23,8 @@ use super::*;
 use crate::network::chat::{ChatEntryState as S, ChatSessionState};
 use crate::network::wire::{client_id, Payload};
 use crate::network::NetworkMessenger;
-use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY, SWITCH_TIME_KEY};
+use crate::network::chat::switch_seen_key;
+use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY};
 use core_protocol::messaging::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
 
 const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v1-6fd7e5c");
@@ -48,8 +49,7 @@ const FLAG_RESTART: u8 = 64;
 const FLAG_SWITCH_WAIT: u8 = 128;
 const SESSION_FLAGS: u8 = 0xff;
 
-/// The time the switches of a test record (`switch_hooks::set_clock`).
-const T0: u64 = 1_800_000_000;
+/// How long the switch's wait lasts after the contact is seen updated.
 const DAY: u64 = crate::network::chat::SWITCH_WAIT_SECS;
 
 fn hex(b: &[u8]) -> String {
@@ -181,7 +181,7 @@ fn the_namespace_table_is_the_designs() {
         ("prekeys/v2", Deleted),
         ("prekeys/renewed-b0", Kept),
         ("switch/v2", New),
-        ("switch-time/v2", New),
+        ("switchseen:", New),
         ("hsfail:", New),
         ("prekeys/early-rotation", New),
     ]
@@ -207,7 +207,7 @@ fn the_namespace_table_is_the_designs() {
         (PREKEY_RENEWED_KEY.to_string(), "prekeys/renewed-b0"),
         (IDENTITY_KEY.to_string(), "identity/v1"),
         (SWITCH_MARKER_KEY.to_string(), "switch/v2"),
-        (SWITCH_TIME_KEY.to_string(), "switch-time/v2"),
+        (switch_seen_key(&peer), "switchseen:"),
         (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
     ] {
         assert!(key.starts_with(ns), "{key}");
@@ -259,11 +259,10 @@ fn the_every_record_fixture_holds_every_kind_of_record() {
 /// other record byte for byte, rewrites only the chat records (every
 /// session flag and the note cleared, the flag of who starts the first
 /// session set) and the send-id records of texts given up (as abandoned),
-/// and adds nothing but its marker and its time (and a chat record for a contact that
+/// and adds nothing but its marker (and a chat record for a contact that
 /// had none).
 #[test]
 fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
-    switch_hooks::set_clock(Some(T0));
     for (dir, name, byte) in STORES {
         let path = copy_of(dir, name);
         let before = all_records(&path, byte);
@@ -281,13 +280,9 @@ fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
             }
         }
         for key in after.keys().filter(|k| !before.contains_key(*k)) {
-            assert!(
-                key == SWITCH_MARKER_KEY || key == SWITCH_TIME_KEY || key.starts_with("chat-meta:"),
-                "{name}: {key} added"
-            );
+            assert!(key == SWITCH_MARKER_KEY || key.starts_with("chat-meta:"), "{name}: {key} added");
         }
         assert_eq!(after.get(SWITCH_MARKER_KEY).map(Vec::as_slice), Some(&[1u8][..]), "{name}");
-        assert_eq!(after.get(SWITCH_TIME_KEY), Some(&T0.to_be_bytes().to_vec()), "{name}: its time");
 
         for peer in contacts(&before) {
             let key = format!("chat-meta:v1/{}", hex(&peer));
@@ -297,8 +292,10 @@ fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
             } else {
                 FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT
             };
-            assert_eq!(flags & SESSION_FLAGS, first, "{name}: {key}");
-            assert_eq!(flags & !SESSION_FLAGS, 0, "{name}: {key}");
+            // Every bit of the flags byte is a session flag: all of them are
+            // cleared but the one of who starts the first session.
+            assert_eq!(SESSION_FLAGS, 0xff);
+            assert_eq!(flags, first, "{name}: {key}");
             assert!(note.is_empty(), "{name}: {key}: the note is cleared");
             if let Some(old) = before.get(&key) {
                 assert_eq!(old[..17], after[&key][..17], "{name}: {key}: counters kept");
@@ -412,7 +409,6 @@ fn send_and_receive_before_the_marker_are_refused() {
 /// again, and the store ends as one switched in one go.
 #[test]
 fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
-    switch_hooks::set_clock(Some(T0));
     let (once, twice) = (copy_of(V1, "every-alice.db"), copy_of(V1, "every-alice.db"));
     switched(&once, 1);
 
@@ -621,18 +617,120 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
     }
 }
 
-/// Р63 б (Arcium 2 finding R309-1): the device with the greater key deletes
-/// the contact and pins it again after its switch, so it has no flag that
-/// makes it start the first session, and no text. The device with the
-/// smaller key, with its text queued, waits for the switch's day: until a
-/// day after its switch nothing is started; from then (exactly a day, in
-/// either direction of the clock) the usual rule applies, its queued text
-/// starts the session, and it ends as one session, no conflict, the text
+/// A version-1 bundle of `of`'s identity on the relay, as its build before
+/// the update published it.
+fn publish_v1_bundle(addr: &str, of: &Device) {
+    let mut v1 = vec![0u8; 204];
+    v1[..2].copy_from_slice(&[1, 1]);
+    v1[4..36].copy_from_slice(&key(of));
+    relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .put_bundle(key(of), v1)
+        .unwrap();
+}
+
+/// A clock reading two days after now: past a day from any switch the
+/// devices of a test made (so the expiry rule of 516dfcb, counted from the
+/// switch, would have lifted the wait by then).
+fn two_days_on() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 2 * DAY
+}
+
+fn set_now(devices: &[&Device], now: u64) {
+    for d in devices {
+        d.net.set_now(Some(now));
+    }
+}
+
+/// `d`'s record of when it first saw `peer` updated, if any is stored.
+fn seen_record(d: &Device, peer: &Device) -> Option<Vec<u8>> {
+    let store = d.core.store.lock().unwrap();
+    store.get(&switch_seen_key(&key(peer))).ok()
+}
+
+/// Rounds of `devices`, in turn, `n` times; no round reports an error, and
+/// no conversation is in conflict at any point.
+fn rounds_without_conflict(devices: &[&Device], pair: (&Device, &Device), n: usize) {
+    for _ in 0..n {
+        for d in devices {
+            let r = d.net.sync_conversations();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            for (a, b) in [(pair.0, pair.1), (pair.1, pair.0)] {
+                assert!(!matches!(session(a, b), ChatSessionState::Conflict { .. }), "no conflict");
+            }
+        }
+    }
+}
+
+/// Р64 б (review of round 4, finding F1): the device with the smaller key
+/// updated first, more than a day before the device with the greater key,
+/// and has a text queued; until the greater one updates, the relay holds
+/// its version-1 bundle. Its wait counts from the first round in which it
+/// sees the contact updated, not from its own switch, so the greater one's
+/// first start reaches it first:
+/// - case A: a round of the smaller one runs between the greater one's
+///   publication of its version-2 bundle and its start;
+/// - case B: the greater one starts, and its next round (which sends the
+///   handshake and OPEN) comes only after rounds of the smaller one.
+///
+/// Both end as one session, no conflict, the smaller one's text delivered.
+/// (At 516dfcb, which counted the day from the switch, both conflicted.)
+#[test]
+fn a_contact_that_updates_more_than_a_day_later_starts_the_only_session() {
+    for case_b in [false, true] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        // The smaller one's rounds just after its switch, while the greater
+        // one still runs version 1; the greater one updates two days later.
+        let later = two_days_on();
+        set_now(&[&greater, &smaller], later - 2 * DAY);
+        publish_v1_bundle(&addr, &greater);
+        rounds(&[&smaller], 2);
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+        assert_eq!(seen_record(&smaller, &greater), None, "a version-1 bundle is not an update");
+        set_now(&[&greater, &smaller], later);
+
+        // The greater one's first round, in two parts.
+        greater.net.sync(); // publishes its version-2 bundle
+        if case_b {
+            greater.net.start_session(smaller.pk.clone()).unwrap(); // its round's start, not yet sent
+            rounds(&[&smaller], 3);
+        } else {
+            rounds(&[&smaller], 1);
+        }
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "case B {case_b}");
+        assert_eq!(seen_record(&smaller, &greater), Some(later.to_be_bytes().to_vec()), "seen now");
+
+        rounds_without_conflict(&[&greater, &smaller], (&greater, &smaller), 4);
+        for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+            assert_eq!(session(a, b), ChatSessionState::Established, "case B {case_b}");
+        }
+        assert_eq!(
+            chat(&smaller, &greater).iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(),
+            1,
+            "case B {case_b}: its text delivered"
+        );
+        assert_eq!(seen_record(&smaller, &greater), None, "a session the contact holds ends the wait");
+        relay.stop();
+    }
+}
+
+/// Р63 б, Р64 б (Arcium 2 finding R309-1): the device with the greater key
+/// deletes the contact and pins it again after its switch, so it has no
+/// flag that makes it start the first session, and no text. The device
+/// with the smaller key, with its text queued, first sees the contact
+/// updated (its version-2 bundle) at T1 and waits until a day from then;
+/// from exactly a day, in either direction of the clock, the usual rule
+/// applies: its text starts the session, one session, no conflict, the text
 /// delivered.
 #[test]
-fn the_wait_the_switch_leaves_expires_after_a_day() {
-    for later in [T0 + DAY, T0 - DAY] {
-        switch_hooks::set_clock(Some(T0));
+fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
+    for after in [DAY, 0u64.wrapping_sub(DAY)] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (greater, smaller) = queued(&addr);
@@ -641,6 +739,9 @@ fn the_wait_the_switch_leaves_expires_after_a_day() {
             .net
             .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
             .unwrap();
+        let t1 = two_days_on();
+        set_now(&[&greater, &smaller], t1);
+        rounds(&[&greater], 1); // its version-2 bundle on the relay, nothing started
         let started = |d: &Device, peer: &Device| {
             d.core
                 .initiator_handshake(local_session_handle(peer.pk.clone()).unwrap())
@@ -648,83 +749,157 @@ fn the_wait_the_switch_leaves_expires_after_a_day() {
                 .flatten()
                 .is_some()
         };
-        for now in [T0 + 1, T0 + DAY - 1, T0 - (DAY - 1)] {
-            for d in [&greater, &smaller] {
-                d.net.set_now(Some(now));
-            }
+        for now in [t1, t1 + DAY - 1, t1 - (DAY - 1)] {
+            set_now(&[&greater, &smaller], now);
             rounds(&[&smaller, &greater], 2);
             assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "{now}");
-            assert_eq!(session(&greater, &smaller), ChatSessionState::None, "{now}");
             assert!(!started(&smaller, &greater) && !started(&greater, &smaller), "{now}: nothing started");
         }
+        assert_eq!(seen_record(&smaller, &greater), Some(t1.to_be_bytes().to_vec()), "the first sighting stays");
 
-        for d in [&greater, &smaller] {
-            d.net.set_now(Some(later));
-        }
-        for _ in 0..4 {
-            for d in [&smaller, &greater] {
-                let r = d.net.sync_conversations();
-                assert!(r.errors.is_empty(), "{:?}", r.errors);
-                for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
-                    assert!(!matches!(session(a, b), ChatSessionState::Conflict { .. }), "no conflict");
-                }
-            }
-        }
-        assert!(started(&smaller, &greater), "{later}: the smaller key started it");
-        assert!(!started(&greater, &smaller));
+        set_now(&[&greater, &smaller], t1.wrapping_add(after));
+        rounds_without_conflict(&[&smaller, &greater], (&greater, &smaller), 4);
+        assert!(started(&smaller, &greater), "the smaller key started it");
         for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
-            assert_eq!(session(a, b), ChatSessionState::Established, "{later}");
+            assert_eq!(session(a, b), ChatSessionState::Established);
         }
         assert_eq!(
             chat(&smaller, &greater).iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(),
-            1,
-            "{later}: its text delivered"
+            1
         );
+        assert_eq!(seen_record(&smaller, &greater), None, "the expiry deletes the record");
         relay.stop();
     }
 }
 
-/// A switch time that is missing (a store a build before the time was
-/// recorded switched) or cannot be read does not keep a device waiting for
-/// good: the switch's wait counts as over at the next round.
+/// A sighting record that is short or cannot be decrypted (one ciphertext
+/// byte flipped, as `restart.rs` damages records) counts as not seen yet:
+/// the round goes on without an error, and the record is written anew when
+/// the contact is seen updated.
 #[test]
-fn a_missing_or_unreadable_switch_time_ends_the_switch_wait() {
-    for damage in [None, Some(&b"short"[..])] {
-        switch_hooks::set_clock(Some(T0));
+fn an_unreadable_or_short_sighting_record_counts_as_not_seen() {
+    for undecryptable in [false, true] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (greater, smaller) = queued(&addr);
-        {
-            let store = smaller.core.store.lock().unwrap();
-            match damage {
-                None => store.delete(SWITCH_TIME_KEY).unwrap(),
-                Some(bytes) => store.put(SWITCH_TIME_KEY, bytes).unwrap(),
-            }
+        greater.net.delete_contact(smaller.pk.clone()).unwrap();
+        greater
+            .net
+            .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+            .unwrap();
+        let t1 = two_days_on();
+        set_now(&[&greater, &smaller], t1);
+        rounds(&[&greater], 1);
+        let record = switch_seen_key(&key(&greater));
+        if undecryptable {
+            // The record's row is the only one that changes when it is
+            // written twice; one ciphertext byte of it is then flipped, so it
+            // no longer decrypts.
+            let rows = || -> Vec<(Vec<u8>, Vec<u8>)> {
+                let conn = rusqlite::Connection::open(&smaller.path).unwrap();
+                let mut stmt = conn.prepare("SELECT k, v FROM kv ORDER BY k").unwrap();
+                let all = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                all
+            };
+            smaller.core.store.lock().unwrap().put(&record, &[1; 8]).unwrap();
+            let before = rows();
+            smaller.core.store.lock().unwrap().put(&record, &[2; 8]).unwrap();
+            let changed: Vec<_> = before.iter().zip(&rows()).filter(|(b, a)| b != a).map(|(_, a)| a.clone()).collect();
+            assert_eq!(changed.len(), 1, "exactly the record's row");
+            let (k, mut v) = changed.into_iter().next().unwrap();
+            v[30] ^= 0x01; // past the 24-byte nonce
+            let conn = rusqlite::Connection::open(&smaller.path).unwrap();
+            assert_eq!(conn.execute("UPDATE kv SET v = ?1 WHERE k = ?2", (v, k)).unwrap(), 1);
+            assert!(matches!(
+                smaller.core.store.lock().unwrap().get(&record),
+                Err(core_storage::StorageError::Decryption)
+            ));
+        } else {
+            smaller.core.store.lock().unwrap().put(&record, b"short").unwrap();
         }
-        smaller.net.set_now(Some(T0 + 1));
-        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
         let r = smaller.net.sync_conversations();
-        assert!(r.errors.iter().all(|e| !e.contains("switch")), "{:?}", r.errors);
-        assert_eq!(flags_of(&smaller, &greater) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT), 0, "{damage:?}");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession, "not seen before: waits");
+        assert_eq!(seen_record(&smaller, &greater), Some(t1.to_be_bytes().to_vec()), "written anew");
+        relay.stop();
+    }
+}
+
+/// With no text queued for the contact, nothing is fetched and nothing is
+/// recorded: the wait asks the relay for the contact's bundle only when a
+/// text waits. (A proxy in front of the relay notes a GET_BUNDLE.)
+#[test]
+fn with_no_text_queued_the_switch_wait_fetches_nothing() {
+    const GET_BUNDLE: u8 = 2;
+    let relay = start_relay();
+    let proxy = Proxy::start(&relay.addr().to_string());
+    let (greater, smaller) = queued(&proxy.addr);
+    let s_app = smaller.net.chat_entries(greater.pk.clone()).unwrap()[0].app_id.clone();
+    smaller.net.cancel_text(greater.pk.clone(), s_app).unwrap();
+    greater.net.delete_contact(smaller.pk.clone()).unwrap();
+    greater
+        .net
+        .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+        .unwrap();
+    rounds(&[&greater], 1); // its version-2 bundle on the relay
+    proxy.arm(GET_BUNDLE, Cut::Refuse);
+    set_now(&[&smaller], two_days_on());
+    rounds(&[&smaller], 2);
+    assert!(!proxy.fired(), "no bundle fetched");
+    assert_eq!(seen_record(&smaller, &greater), None, "nothing recorded");
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+
+    // A text: the next round fetches the bundle (refused here, so nothing is
+    // recorded, and the failure is reported).
+    smaller.net.chat_send(greater.pk.clone(), b"now".to_vec(), "a text".into()).unwrap();
+    let r = smaller.net.sync_conversations();
+    assert!(proxy.fired(), "the bundle was asked for");
+    assert!(r.errors.iter().any(|e| e.contains("checking whether the contact updated")), "{:?}", r.errors);
+    assert_eq!(seen_record(&smaller, &greater), None);
+    relay.stop();
+}
+
+/// The sighting record goes with the contact and with a reset.
+#[test]
+fn the_sighting_record_goes_with_the_contact_and_with_a_reset() {
+    for reset in [false, true] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        rounds(&[&greater], 1); // its version-2 bundle; it starts too, never sent here
+        rounds(&[&smaller], 1);
+        assert!(seen_record(&smaller, &greater).is_some() || session(&smaller, &greater) == ChatSessionState::Established);
+        let record = switch_seen_key(&key(&greater));
+        smaller.core.store.lock().unwrap().put(&record, &[0; 8]).unwrap();
+        if reset {
+            smaller.net.reset_session(greater.pk.clone()).unwrap();
+        } else {
+            smaller.net.delete_contact(greater.pk.clone()).unwrap();
+        }
+        assert_eq!(seen_record(&smaller, &greater), None, "reset {reset}");
         relay.stop();
     }
 }
 
 /// A wait set by a conflict resolution is not the switch's, and does not
-/// expire, however long after the switch: the device that resolved, with a
-/// text queued and the contact's session not yet arrived, starts nothing.
-/// (Its chat record is given the switch's wait bit by hand first: the
-/// resolution clears it.)
+/// expire, however long after the contact is seen updated: the device that
+/// resolved, with a text queued and the contact's session not yet arrived,
+/// starts nothing. (Its chat record is given the switch's wait bit by hand
+/// first: the resolution clears it.)
 #[test]
 fn a_wait_a_conflict_resolution_set_does_not_expire() {
-    switch_hooks::set_clock(Some(T0));
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
     alice.knows(&bob);
     bob.knows(&alice);
+    let t0 = two_days_on();
     for d in [&alice, &bob] {
-        d.net.set_now(Some(T0));
+        d.net.set_now(Some(t0));
         d.net.publish_prekeys().unwrap();
     }
     alice.net.start_session(bob.pk.clone()).unwrap();
@@ -736,7 +911,7 @@ fn a_wait_a_conflict_resolution_set_does_not_expire() {
     g.net.resolve_session_conflict(s.pk.clone()).unwrap();
     assert_eq!(flags_of(g, s) & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT), FLAG_ACCEPT_ONLY);
     // The contact's session never reaches g here: its mailbox is emptied,
-    // and the contact makes no more rounds.
+    // and the contact makes no more rounds; its bundle stays on the relay.
     let g_key: [u8; 32] = g.pk.as_slice().try_into().unwrap();
     let seqs: Vec<u64> = relay.stored(&g_key).into_iter().map(|(seq, _)| seq).collect();
     if !seqs.is_empty() {
@@ -748,14 +923,17 @@ fn a_wait_a_conflict_resolution_set_does_not_expire() {
     g.net
         .chat_send(s.pk.clone(), b"later".to_vec(), "after the resolution".into())
         .unwrap();
-    g.net.set_now(Some(T0 + 2 * DAY));
-    for _ in 0..2 {
-        let r = g.net.sync_conversations();
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    for now in [t0, t0 + 2 * DAY] {
+        g.net.set_now(Some(now));
+        for _ in 0..2 {
+            let r = g.net.sync_conversations();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+        }
     }
     assert_eq!(session(g, s), ChatSessionState::AwaitingPeerSession, "still waiting");
     assert!(!g.core.has_session(local_session_handle(s.pk.clone()).unwrap()).unwrap(), "nothing started");
     assert_eq!(chat(g, s).last().unwrap().1, S::Queued);
+    assert_eq!(seen_record(g, s), None, "not the switch's wait: nothing fetched or recorded");
     relay.stop();
 }
 

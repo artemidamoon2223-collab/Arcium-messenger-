@@ -53,9 +53,9 @@ fn corrupt_only_row(path: &str) {
     );
 }
 
-/// How many rows the switch's marker takes: two (the marker and the time of
-/// the switch), on every store a core was made on.
-const MARKER_ROWS: usize = 2;
+/// How many rows the switch's marker takes: one, on every store a core
+/// was made on.
+const MARKER_ROWS: usize = 1;
 
 /// A store holding one identity, written as every build so far writes it.
 fn store_with_identity(byte: u8) -> (String, Arc<ArciumCore>, Vec<u8>) {
@@ -288,5 +288,5 @@ fn a_failed_creation_reports_an_error_and_stores_nothing() {
     writer.execute_batch("ROLLBACK").unwrap();
 
     assert!(matches!(core.load_identity(), Ok(None)), "no false success");
-    assert_eq!(raw_rows(&path).len(), MARKER_ROWS, "only the switch's marker and its time");
+    assert_eq!(raw_rows(&path).len(), MARKER_ROWS, "only the switch's marker");
 }

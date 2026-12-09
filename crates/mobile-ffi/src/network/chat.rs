@@ -62,7 +62,8 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// device resolved a conflict, and by the switch to version 2 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
 /// once a session the peer holds exists, and by `reset_session`; the wait
-/// the switch set (with [`FLAG_SWITCH_WAIT`]) also a day after the switch.
+/// the switch set (with [`FLAG_SWITCH_WAIT`]) also a day after this device
+/// first sees that the contact has updated.
 const FLAG_ACCEPT_ONLY: u8 = 4;
 /// A handshake from the peer was refused.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
@@ -85,16 +86,35 @@ const FLAG_PEER_RESET: u8 = 32;
 const FLAG_RESTART: u8 = 64;
 /// The wait of [`FLAG_ACCEPT_ONLY`] was set by the switch to version 2
 /// ([`switch_meta_writes`]), not by a conflict resolution: it expires
-/// [`SWITCH_WAIT_SECS`] after the switch (owner's decision Р63 б), so a
-/// contact the device with the greater key pinned only after its switch
-/// (and so never got [`FLAG_RESTART`] for) is not waited for forever. Set
-/// and cleared together with `FLAG_ACCEPT_ONLY`, and cleared when a
+/// (owner's decisions Р63 б, Р64 б), so a contact the device with the
+/// greater key pinned only after its switch (and so never got
+/// [`FLAG_RESTART`] for) is not waited for forever. It expires
+/// [`SWITCH_WAIT_SECS`] after the first round in which this device, with a
+/// text queued for the contact, saw that the contact has updated (its
+/// bundle on the relay is of version 2: [`switch_seen_key`]); not after
+/// this device's own switch, since the contact, which starts in its first
+/// round after its update, would then race this device's own start.
+/// Set and cleared together with `FLAG_ACCEPT_ONLY`, and cleared when a
 /// conflict resolution sets `FLAG_ACCEPT_ONLY`: that wait never expires.
 const FLAG_SWITCH_WAIT: u8 = 128;
-/// How long after the switch to version 2 (`ArciumCore::switched_at`) its
-/// wait ([`FLAG_SWITCH_WAIT`]) lasts: a day, read in either direction of
-/// the clock, as the early rotation's limit is (`failed_first`).
+/// How long the switch's wait ([`FLAG_SWITCH_WAIT`]) lasts after this
+/// device first saw the contact updated ([`switch_seen_key`]): a day, read
+/// in either direction of the clock, as the early rotation's limit is
+/// (`failed_first`).
 pub(crate) const SWITCH_WAIT_SECS: u64 = 24 * 60 * 60;
+/// The namespace of [`switch_seen_key`].
+pub(crate) const SWITCH_SEEN_NAMESPACE: &str = "switchseen:";
+
+/// The record of when this device first saw that `peer` has updated to
+/// version 2 while waiting for it ([`FLAG_SWITCH_WAIT`]): 8 bytes,
+/// big-endian Unix seconds of this device's clock (`this_second`). Local,
+/// never sent. A record that is missing, short or cannot be decrypted
+/// counts as not seen yet and is written anew. It goes with the contact
+/// (`delete_contact`) and when the wait ends (a session the contact holds,
+/// `reset_session`, the expiry).
+pub(crate) fn switch_seen_key(peer: &[u8; 32]) -> String {
+    format!("{SWITCH_SEEN_NAMESPACE}v1/{}", hex(peer))
+}
 /// Every flag above: each describes a session, or a bundle or handshake of
 /// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
 const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
@@ -209,8 +229,9 @@ pub enum ChatSessionState {
     /// its own: it resolved a conflict, or the switch to version 2 left the
     /// first session to the peer (the device with the greater identity
     /// key). `reset_session` ends the wait; the switch's wait also ends by
-    /// itself at the first round a day or more after the switch, and the
-    /// usual rule applies again (a queued text starts a session).
+    /// itself at the first round a day or more after this device, with a
+    /// text queued for the peer, first saw that the peer has updated, and
+    /// the usual rule applies again (that text starts a session).
     AwaitingPeerSession,
     /// A message from the peer authenticated under this session and was
     /// committed here — the only thing that establishes a session.
@@ -692,12 +713,16 @@ pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
 /// so that device waits for the contact's handshake (`AwaitingPeerSession`)
 /// and starts no session of its own, until a session exists, its user
 /// resets the session (`reset_session`), or [`SWITCH_WAIT_SECS`] have
-/// passed since the switch (owner's decision Р63 б: the device with the
-/// greater key starts only for the contacts it had pinned at its switch,
-/// and one it pins later would otherwise wait for good). Two devices with
-/// texts queued at the switch so start one session, not two that conflict.
-/// After it the usual rule applies again: the flags are cleared once a
-/// session the contact holds exists, or once the wait has expired.
+/// passed since it first saw the contact updated (owner's decisions Р63 б
+/// and Р64 б: the device with the greater key starts only for the contacts
+/// it had pinned at its switch, and one it pins later would otherwise wait
+/// for good). Two devices with texts queued at the switch so start one
+/// session: the device with the greater key starts in its first round after
+/// its update, and the other one could start a second, conflicting session
+/// only if that start does not reach it for a whole day after it saw the
+/// update. After it the usual rule applies again: the flags are cleared
+/// once a session the contact holds exists, or once the wait has
+/// expired.
 ///
 /// Returned as writes that commit only if the record is still what was
 /// read here (or still absent: a contact without a chat record gets one).
@@ -1140,7 +1165,8 @@ impl NetworkMessenger {
         }
         crash_point("reset_after_retire");
         // With no session there was nothing to remove: only the request.
-        self.update_known_meta(&key, restart_requested)
+        self.update_known_meta(&key, restart_requested)?;
+        self.forget_switch_seen(&key)
     }
 
     /// Deletes the contact `peer` and everything this device keeps for it,
@@ -1185,6 +1211,7 @@ impl NetworkMessenger {
                 accepted_handshake_key(&key),
                 crate::network::far_wait_key(handle),
                 crate::failed_first::failed_first_key(&key),
+                switch_seen_key(&key),
             ];
             also.extend(store.list_keys_with_prefix(&entry_namespace(&key))?);
             // Each index key with an empty last part is this contact's prefix
@@ -1287,21 +1314,35 @@ impl NetworkMessenger {
                 // unconfirmed one does not: `resolve_session_conflict` may be
                 // removing it, and the contact may still refuse it.
                 let peers_session = self.confirmed(handle)?;
+                let mut waited = false;
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
                     if peers_session {
+                        waited = m.flags & FLAG_SWITCH_WAIT != 0;
                         m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
                     m.note.clear();
                 })?;
+                if waited {
+                    self.forget_switch_seen(peer)?;
+                }
                 continue;
             }
             let mut flags = self.meta(peer)?.flags;
-            // The wait the switch to version 2 left expires a day after it
-            // (Р63 б); from then on the usual rule applies, in this round.
-            if flags & FLAG_SWITCH_WAIT != 0 && self.switch_wait_over()? {
-                self.update_meta(peer, |m| m.flags &= !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT))?;
-                flags &= !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+            // The wait the switch to version 2 left, with a text queued:
+            // it expires a day after this device first saw the contact
+            // updated (Р63 б, Р64 б); from then on the usual rule applies,
+            // in this round. With no text nothing is fetched or recorded.
+            if flags & FLAG_SWITCH_WAIT != 0 && refresh.waiting > 0 && self.switch_wait_over(peer, report)? {
+                // Read again inside the write: a reset or a conflict
+                // resolution may have changed the flags since.
+                self.update_meta(peer, |m| {
+                    if m.flags & FLAG_SWITCH_WAIT != 0 {
+                        m.flags &= !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+                    }
+                })?;
+                self.forget_switch_seen(peer)?;
+                flags = self.meta(peer)?.flags;
             }
             if (refresh.waiting == 0 && flags & FLAG_RESTART == 0) || flags & FLAG_ACCEPT_ONLY != 0 {
                 continue;
@@ -1841,17 +1882,68 @@ impl NetworkMessenger {
         Ok(result)
     }
 
-    /// Whether the wait the switch to version 2 left ([`FLAG_SWITCH_WAIT`])
-    /// is over: [`SWITCH_WAIT_SECS`] or more lie between this device's
-    /// switch and now, in either direction of the clock (the clock tests
-    /// set, `this_second`). A switch time that is missing or cannot be read
-    /// (`ArciumCore::switched_at`) counts as over: it must not keep a device
-    /// waiting for good.
-    fn switch_wait_over(&self) -> Result<bool, CoreError> {
-        Ok(self
-            .core
-            .switched_at()?
-            .is_none_or(|at| self.this_second().abs_diff(at) >= SWITCH_WAIT_SECS))
+    /// Whether the wait the switch to version 2 left for `peer`
+    /// ([`FLAG_SWITCH_WAIT`]) is over: [`SWITCH_WAIT_SECS`] or more lie
+    /// between the round in which this device first saw the contact
+    /// updated ([`switch_seen_key`]) and now, in either direction of the
+    /// clock (`this_second`, which tests set). Until a sighting is recorded,
+    /// the contact's bundle is fetched (GET_BUNDLE, as a start does): one
+    /// of version 2 for the pinned identity records the sighting now, and
+    /// the wait goes on; none, another version or a failed fetch records
+    /// nothing (a failed fetch is listed in `report`, as a failed start
+    /// is).
+    fn switch_wait_over(&self, peer: &[u8; 32], report: &mut SyncReport) -> Result<bool, CoreError> {
+        let now = self.this_second();
+        if let Some(seen) = self.switch_seen(peer)? {
+            return Ok(now.abs_diff(seen) >= SWITCH_WAIT_SECS);
+        }
+        let card = self.require_contact(peer)?;
+        let fetched = self
+            .connect()
+            .and_then(|mut conn| conn.get_bundle(*peer).map_err(super::network));
+        match fetched {
+            Ok(Some(bundle)) => {
+                let updated = crate::unpack_prekey_bundle(&bundle).is_ok_and(|b| b.identity_pk.to_bytes() == card.dh_pk);
+                if updated {
+                    self.note_switch_seen(peer, now)?;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => report.errors.push(format!("checking whether the contact updated: {e}")),
+        }
+        Ok(false)
+    }
+
+    /// When this device first saw `peer` updated ([`switch_seen_key`]), if
+    /// a readable record says so.
+    fn switch_seen(&self, peer: &[u8; 32]) -> Result<Option<u64>, CoreError> {
+        let store = self.core.store.lock().map_err(|_| poisoned())?;
+        match store.get(&switch_seen_key(peer)) {
+            Ok(bytes) => Ok(<[u8; 8]>::try_from(bytes.as_slice()).ok().map(u64::from_be_bytes)),
+            Err(StorageError::NotFound | StorageError::Decryption) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Records that this device saw `peer` updated at `now`, only while the
+    /// contact is pinned (as chat records are written).
+    fn note_switch_seen(&self, peer: &[u8; 32], now: u64) -> Result<(), CoreError> {
+        let mut store = self.core.store.lock().map_err(|_| poisoned())?;
+        let tx = store.transaction()?;
+        if pinned_in(&tx, peer)? {
+            tx.put(&switch_seen_key(peer), &now.to_be_bytes())?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the sighting record of `peer`: the switch's wait is over.
+    fn forget_switch_seen(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
+        let store = self.core.store.lock().map_err(|_| poisoned())?;
+        match store.delete(&switch_seen_key(peer)) {
+            Ok(()) | Err(StorageError::NotFound) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn session_state(&self, peer: &[u8; 32], meta: &Meta) -> Result<ChatSessionState, CoreError> {

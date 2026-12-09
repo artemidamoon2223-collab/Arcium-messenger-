@@ -33,10 +33,10 @@
 //!    gets the flag that decides which device starts the first session
 //!    after the switch (owner's decision Р58 а; `chat::switch_meta_writes`).
 //!    The wait it gives the device with the smaller key expires a day after
-//!    the switch (owner's decision Р63 б), so a contact the other device
+//!    that device first sees the contact updated (owner's decisions Р63 б
+//!    and Р64 б; `chat::switch_seen_key`), so a contact the other device
 //!    pins only after its own switch is not waited for forever.
-//! 3. Last, the marker is written, with the time of the switch
-//!    ([`SWITCH_TIME_KEY`]) in the same transaction.
+//! 3. Last, the marker is written.
 //!
 //! The prekey record is deleted in step 1 and the first round's maintenance
 //! makes a new one, with a fresh signed prekey, PQ prekey and one-time
@@ -64,14 +64,6 @@ use core_protocol::messaging::SWITCH_DELETED_NAMESPACES;
 /// The marker of a store switched to version 2. Written last, in its own
 /// transaction; never deleted.
 pub(crate) const SWITCH_MARKER_KEY: &str = "switch/v2";
-
-/// When this device switched to version 2: 8 bytes, big-endian Unix
-/// seconds of its own clock, written in the marker's transaction. Read by
-/// the expiry of the wait the switch leaves (`network::chat`,
-/// `FLAG_SWITCH_WAIT`, owner's decision Р63 б). Its own key, not a value of
-/// the marker's record (whose format stays as it is), and one that neither
-/// starts with another key of [`STORE_NAMESPACES`] nor is the start of one.
-pub(crate) const SWITCH_TIME_KEY: &str = "switch-time/v2";
 
 /// What the switch does with the records of a namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,11 +124,12 @@ pub(crate) const STORE_NAMESPACES: &[(&str, Fate)] = &[
     // record is gone it only marks that nothing is left to replace
     // (`ArciumCore::replace_prekey_once`).
     (PREKEY_RENEWED_KEY, Fate::Kept),
-    // Version 2 only: the switch's marker and its time, the counts of
+    // Version 2 only: the switch's marker, when this device first saw a
+    // contact it waits for updated (`chat::switch_seen_key`), the counts of
     // failed first messages, and the time of the last early rotation
     // (`failed_first`).
     (SWITCH_MARKER_KEY, Fate::New),
-    (SWITCH_TIME_KEY, Fate::New),
+    (network::chat::SWITCH_SEEN_NAMESPACE, Fate::New),
     (failed_first::FAILED_FIRST_NAMESPACE, Fate::New),
     (failed_first::EARLY_ROTATION_KEY, Fate::New),
 ];
@@ -228,24 +221,8 @@ impl ArciumCore {
             return Ok(());
         }
         tx.put(SWITCH_MARKER_KEY, &[1])?;
-        tx.put(SWITCH_TIME_KEY, &switch_clock().to_be_bytes())?;
         tx.commit()?;
         Ok(())
-    }
-
-    /// When this device switched to version 2 ([`SWITCH_TIME_KEY`]), or
-    /// `None` when no time is stored or it cannot be read (a store switched
-    /// by a build before the time was recorded, or a damaged record): its
-    /// readers then take the switch's wait as over.
-    pub(crate) fn switched_at(&self) -> Result<Option<u64>, CoreError> {
-        let store = self.store.lock().map_err(|_| CoreError::Storage {
-            msg: "mutex poisoned".into(),
-        })?;
-        match store.get(SWITCH_TIME_KEY) {
-            Ok(bytes) => Ok(<[u8; 8]>::try_from(bytes.as_slice()).ok().map(u64::from_be_bytes)),
-            Err(StorageError::NotFound | StorageError::Decryption) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
     }
 
     /// The identity, read through `store` (held by the caller).
@@ -254,19 +231,6 @@ impl ArciumCore {
             msg: "no identity saved — call save_identity first".into(),
         })
     }
-}
-
-/// Unix seconds of this device's clock (0 before 1970), or the time a test
-/// set (`switch_hooks::set_clock`).
-fn switch_clock() -> u64 {
-    #[cfg(test)]
-    if let Some(now) = switch_hooks::clock() {
-        return now;
-    }
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Whether a read of the marker found it. A marker that cannot be read
@@ -282,9 +246,8 @@ fn marker_present(read: Result<Vec<u8>, StorageError>) -> Result<bool, CoreError
 
 /// Test aids, per thread: a switch that fails before it changes anything,
 /// while set; one that stops, once, after its retirement and before its
-/// marker, as a process death there would; an action of another process
-/// between the read of the marker and the retirement; and the time a switch
-/// records.
+/// marker, as a process death there would; and an action of another
+/// process between the read of the marker and the retirement.
 #[cfg(test)]
 pub(crate) mod switch_hooks {
     use std::cell::{Cell, RefCell};
@@ -295,16 +258,6 @@ pub(crate) mod switch_hooks {
         static FAILING: Cell<bool> = const { Cell::new(false) };
         static STOP_BEFORE_MARKER: Cell<bool> = const { Cell::new(false) };
         static BEFORE_RETIREMENT: RefCell<Option<Hook>> = RefCell::new(None);
-        static CLOCK: Cell<Option<u64>> = const { Cell::new(None) };
-    }
-
-    /// The time the switches on this thread record (`None`: the clock).
-    pub(crate) fn set_clock(now: Option<u64>) {
-        CLOCK.with(|c| c.set(now));
-    }
-
-    pub(super) fn clock() -> Option<u64> {
-        CLOCK.with(Cell::get)
     }
 
     /// Runs `f` once, in the next switch, after it read the marker absent

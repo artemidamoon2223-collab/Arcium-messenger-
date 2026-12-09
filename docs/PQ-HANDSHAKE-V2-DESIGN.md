@@ -317,7 +317,9 @@ replaced:
   particular would keep this device from ever starting the new session.
   "Identity mismatch" is set again when this device next tries to start a
   session (a text is waiting or a restart was asked for) and the bundle it
-  fetches differs from the pinned card;
+  fetches differs from the pinned card. The switch PR then sets one flag
+  per contact for the first session after it (owner's decisions Р58 а,
+  Р63 б and Р64 б; see below);
 - queued refusals are dropped;
 - the prekey record is replaced by a new one with a fresh signed prekey, a
   fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
@@ -334,10 +336,14 @@ list complete with a test on a store written by a version-1 build that
 holds every kind of record, and shows that a send and a receive attempted
 before the marker are refused.
 
-After the migration each contact is in the state "no session, no flags",
-as after adding the contact, except that its history is there. A session is
-made the usual way, by whoever sends next, under version 2. This is the
-automatic re-creation of K2.
+After the migration each contact is in the state "no session", as after
+adding the contact, except that its history is there, and a session is made
+under version 2. This is the automatic re-creation of K2. Who makes the
+first one follows the owner's decisions taken for the switch PR: the device
+with the greater identity key starts it at its first round (Р58 а); the
+other waits for it, and stops waiting a day after the first round in which
+it, with a text queued, sees the contact's bundle of version 2 (Р63 б,
+Р64 б); from then on whoever sends next starts one, as usual.
 
 Why not "keep the old session until a version-2 one can be made": the relay
 hands out bundles, and it could keep serving a contact's last version-1
@@ -555,7 +561,8 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    decisions on the texts not delivered at the switch (given up, Р57 а)
    and on who starts the first session after it (the greater identity
    key, Р58 а; the wait this leaves the other device expires a day after
-   its switch, Р63 б); the PR states its choices for N2.
+   it sees the other device updated, Р63 б and Р64 б); the PR states its
+   choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
    below one's own version" rule (rule 3, N1), both needed before any
    version 3 (PROTOCOL, DURABLE_STATE).

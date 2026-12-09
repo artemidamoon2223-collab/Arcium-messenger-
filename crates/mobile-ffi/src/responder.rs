@@ -109,12 +109,13 @@ pub(crate) fn responder_session(
 /// `NetworkMessenger::start_session`, the OPEN, committed with the session
 /// in one transaction (on one made with `establish_session_initiator`
 /// alone, its first send). It stays in the initiator's outbox,
-/// retransmitted, until the session is confirmed or given up. Only such a message is tried as a
-/// first message (one ML-KEM decapsulation each): a later message of the
-/// same session waits until the first one has made the session, and a
-/// message of another session of the contact (an older one, which the
-/// relay may still hold) is not tried at all. A message forged with this
-/// header is tried, and counted when it fails (`failed_first`).
+/// retransmitted, until the session is confirmed or given up. Only such a
+/// message is tried as a first message (one ML-KEM decapsulation each): a
+/// later message of the same session waits until the first one has made
+/// the session, and of another session of the contact (an older one, which
+/// the relay may still hold) only that session's first message is tried,
+/// and counted when it fails, as a message forged with this header is
+/// (`failed_first`).
 pub(crate) fn can_be_first(wire: &[u8]) -> bool {
     Header::from_bytes(wire).is_ok_and(|h| h.pn == 0 && h.n == 0)
 }

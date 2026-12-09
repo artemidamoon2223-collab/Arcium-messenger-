@@ -29,8 +29,9 @@ both:
 2. **Texts leave on a session the contact never took (N1).** Today the
    texts queued for a contact are sent right behind the handshake, before
    the contact has answered anything
-   (`crates/mobile-ffi/src/network/outbox.rs:146-161`: the handshake while
-   the session is not confirmed, then every pending message). On a session
+   (`crates/mobile-ffi/src/network/outbox.rs:146-177`: the handshake while
+   the session is not confirmed, then, from line 162, every pending
+   message). On a session
    started at N with a contact that answers only N+1, the contact refuses
    it (reason 4) and no session is made, but those texts already lie on the
    relay encrypted under version N: unreadable to the contact, readable to
@@ -69,6 +70,16 @@ by a new handshake. In particular a version-3 build never sends or accepts a
 version-3 control block (PQ rekey) on a version-2 session, and never a
 version-2 message on a version-3 session.
 
+**Where a session's version is kept.** Today a stored session has no
+version field (`Session`, `crates/core-protocol/src/lib.rs:23-27`); every
+stored session is of version 2, because the switch retired all others. The
+code PR that brings a second version adds the version to the session record
+(a durable format change of that PR, for example within the version-3
+ratchet state the research chat's draft names `RATCHET_STATE_V3`); a record
+without it reads as version 2. The version is not read from a stored
+handshake record: such records need not live as long as their session
+(INFERRED; the version belongs with the session it describes).
+
 ## 3. The floor
 
 Each pinned contact has a floor: the lowest version this device will start
@@ -82,7 +93,9 @@ build that drops version 2).
 **Stored as** one record per contact, key `vfloor:v1/<contact hex>` (64
 lowercase hex digits of the contact's X25519 identity key, as
 `switchseen:v1/` and the `failed_first` records name a contact), value one
-byte: the version. No record means "nothing above `BUILD_MIN` seen".
+byte: the version. No record means "nothing above `BUILD_MIN` seen". A
+record is written only when a raise goes above the effective floor (3.1),
+so a version-2 build never writes one.
 
 ### 3.1 Raised only from authenticated data
 
@@ -90,10 +103,14 @@ The stored value is raised to N (never set below what it holds) by exactly
 these events:
 
 1. **This device starts a session from a bundle of version N.** The raise
-   is written in the transaction that commits the session and its OPEN
-   (`Messenger::create_session_with_first`,
-   `crates/core-protocol/src/messaging.rs:212`, reached from
-   `ArciumCore::initiate`, `crates/mobile-ffi/src/lib.rs:396-440`). By then
+   is a side write of the transaction that commits the session
+   (`NewSession.extra`), in `ArciumCore::initiate`
+   (`crates/mobile-ffi/src/lib.rs:396-475`), which commits through
+   `Messenger::create_session_with_first`
+   (`crates/core-protocol/src/messaging.rs:212`) for `start_session`, and
+   through `create_session` without a first message (`lib.rs:466-468`) for
+   the exported `establish_session_initiator` (`lib.rs:271-277`). The check
+   of section 4 is made there too, so both paths have it. By then
    the bundle's identity and signing keys equal the pinned card
    (`lib.rs:412-416`) and its signature has verified (`x3dh_initiate_v2`),
    and under rule 2 a device publishes only its own version: the contact
@@ -105,6 +122,23 @@ these events:
    `crates/mobile-ffi/src/responder.rs:142`). The first message
    authenticated under a root key bound to N (section 2); the contact
    started at N, so under rule 3 it runs N or N+1. N is the safe value.
+
+**How a raise is written.** Inside the session's transaction the stored
+record is read; if N is above the effective floor, the raise is a
+conditional write that expects exactly the bytes read (or no record) and
+puts N. If another process on the same store changed the record meanwhile
+(the instance lock does not exclude a second process: `lib.rs:407-410`),
+the precondition fails, the whole transaction fails, and the start or the
+accept is tried again at the next round; so a raise never overwrites a
+higher value. If the record cannot be read, no raise is written at all: a
+conditional write against an unreadable record never matches
+(`crates/core-protocol/src/durable.rs:460-466`), and the effective floor
+already reads as the build's own version (3.3), which no raise can exceed.
+
+A contact's handshake recorded beside this device's own unconfirmed
+session raises nothing while that session exists; once that session is
+given up (a refusal) or a conflict is resolved, it can become a session,
+through the accept path of event 2, which raises the floor then.
 
 Nothing else raises it. In particular:
 
@@ -147,9 +181,11 @@ as `Fate::New`, so the switch's own completeness test keeps passing.
   updates. Only local corruption or someone who can write the store reaches
   this (outside F-10's scope).
 - **Above the build's own version** (the user installed an older build
-  over a newer one): no session is started with that contact; the note is
-  today's "update this app" (`NOTE_PEER_NEWER`, `chat.rs:675-676`). The
-  record is kept.
+  over a newer one): no session is started with that contact, and a
+  handshake from that contact is refused with reason 4 instead of being
+  answered; the notes are today's "update this app" (`NOTE_PEER_NEWER`,
+  `NOTE_PEER_NEWER_RESPONDER`, `chat.rs:675-680`). The record is kept.
+  Sessions such a build cannot read are outside this design.
 - **Below `BUILD_MIN`**: read as `BUILD_MIN`.
 
 ## 4. Where the floor is checked
@@ -174,19 +210,26 @@ This check runs on the version byte before the signature is verified, which
 is safe because it can only refuse: it never selects a version that the
 verification would not also have to accept.
 
-**Answering a handshake.** No new check: under rule 2 a device answers only
-its own version, and the floor never exceeds a build's own version (3.1).
+**Answering a handshake.** Under rule 2 a device answers only its own
+version, and a floor raised by this build never exceeds it (3.1). The one
+new check is for a stored floor above the build's own version (3.3): such a
+handshake is refused with reason 4.
 
-**An existing session below the floor** should not arise. The floor rises
-only when a session is made (3.1), and that session is then the contact's
-session: a start needs no session to exist (`network.rs:531-533`), and a
+**An existing session below the stored floor** should not arise within
+one build. The stored floor rises only when a session is made (3.1), and
+that session is then the contact's session: a start needs no session to exist (`network.rs:531-533`), and a
 contact's session accepted while this device holds one replaces it (the
 contact's restart, option B; `FLAG_PEER_RESET`, `chat.rs:72-76`). A
 contact's handshake recorded beside this device's own unconfirmed session
 never becomes a session while that one exists
 (`crates/core-protocol/src/messaging/beside.rs:1-25`), so it raises
 nothing. INFERRED from these paths; the code PR checks it with a test per
-path. If a later version adds a way for two sessions with one contact to
+path. Two other cases put a session below the *effective* floor and are
+not covered by this argument: an update whose build drops version N
+(`BUILD_MIN` rises: that build cannot process sessions at N at all, rule
+S, and retires them as version 2 retired version 1), and an older build
+installed over a newer one (3.3). If a later version adds a way for two
+sessions with one contact to
 coexist, this device must send no new text on the one below the floor,
 and which device then starts the replacement is a question for that
 version's design (the switch answered the like question with Р58 а, Р63 б
@@ -207,7 +250,8 @@ it is confirmed:
   received and authenticated a message from the contact (`has_received`;
   `outbox.rs:146` sends the handshake while `confirmed` is false).
 - **While held**, the outbox sends the handshake and the session's OPEN
-  message (client id `b'o'`, `crates/mobile-ffi/src/network/wire.rs:365-368`)
+  message (client id `b'o'` followed by an 8-byte tag of the handshake,
+  `crates/mobile-ffi/src/network/wire.rs:365-371`)
   and nothing else: no text, no receipt, no GONE. They stay committed and
   are sent once the session is confirmed, in their order.
 - **If the contact refuses** (reason 4 or any other), the session is given
@@ -226,7 +270,7 @@ on N wait one round trip (the contact's answer) before they leave.
 
 ## 6. SPQR's downgrade protection, and what is taken from it
 
-What SPQR does (read from `src/lib.rs` on the `main` branch of
+What SPQR does, NOT_VERIFIED by the Builder (read from `src/lib.rs` on the `main` branch of
 `signalapp/SparsePostQuantumRatchet`, 2026-12-09, by a helper agent's web
 fetch; the tag `v1.7.0` of 2026-11-12, commit `3a69df8`, exists, but its
 source was not opened, so which release introduced this is NOT_VERIFIED;
@@ -268,7 +312,10 @@ Where it differs, and why:
   contact is still N (it has not yet made a session at N+1 with the
   contact): the device starts at N, the session is held (section 5), the
   contact refuses it, no text leaves. A denial of service, and no longer a
-  later disclosure.
+  later disclosure. It repeats for as long as the relay keeps it up: each
+  refusal gives the session up and shows its texts as not delivered
+  (`restart_after_refusal`), so the user sees texts fail again and again
+  until the relay serves the contact's current bundle.
 - Serve that bundle once the floor is N+1: refused at the start
   (section 4), with a note.
 - Forge a refusal: no effect on the floor (3.1).
@@ -281,16 +328,20 @@ Tests (each must fail on the code before the change, or on a mutation):
 
 - a start at a version below the stored floor is refused and the texts stay
   queued;
-- a start from a bundle of the build's own version raises the floor in the
-  same transaction as the session (a crash before the commit leaves
-  neither);
+- a start from a bundle above the effective floor raises it in the same
+  transaction as the session (a crash before the commit leaves neither),
+  through `start_session` and through `establish_session_initiator`;
+- a raise loses to a second process that raised the record meanwhile (the
+  transaction fails, nothing is lowered); an unreadable record makes no
+  raise and no failure;
 - an accepted session raises the floor in the same transaction;
 - a refusal of each reason leaves the floor as it was;
 - the switch-wait sighting does not raise the floor;
 - `delete_contact` removes the record; adding the contact again starts at
   `BUILD_MIN`; `reset_session` keeps it;
 - an unreadable record reads as the build's own version; a record above it
-  refuses every start with `NOTE_PEER_NEWER`; a record below `BUILD_MIN`
+  refuses every start with `NOTE_PEER_NEWER` and every handshake with
+  reason 4; a record below `BUILD_MIN`
   reads as `BUILD_MIN`;
 - a held session sends only the handshake and the OPEN; the texts follow
   once a message from the contact authenticates; after a refusal they are
@@ -305,7 +356,9 @@ held session) need a second version to exist. Section 9 says when.
 
 Mutations each must catch: the floor goes down; a refusal raises or lowers
 it; the sighting raises it; the raise is written outside the session's
-transaction; a held session sends a text before confirmation; a session at
+transaction; the raise is an unconditional put; the check is skipped on
+the `establish_session_initiator` path; a held session sends a text before
+confirmation; a session at
 the build's own version is held; the record survives `delete_contact`.
 
 ## 9. Order of work, and the decision it needs
@@ -336,6 +389,7 @@ the build's own version is held; the record survives `delete_contact`.
   version retires its predecessor's sessions: left to that version.
 - How version 3 signals itself: the research chat's version-3 draft leaves
   open whether the handshake's version byte and labels change (its open
-  question 5). Rule V requires that they do, or this design does not apply
-  to version 3.
+  question 5). Rule V requires that version 3 puts its own version byte in
+  the signed object, the transcript and the root-key `info`, or this design
+  does not apply to version 3.
 - Anything about SPQR beyond the parts read (section 6).

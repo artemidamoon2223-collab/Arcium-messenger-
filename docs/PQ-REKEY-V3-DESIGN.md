@@ -5,8 +5,8 @@
 "version 3" that `docs/PQ-HANDSHAKE-V2-DESIGN.md` (section 9) and
 `docs/PQ-VERSION-FLOOR-DESIGN.md` (sections 9 and 10) leave open.
 
-It records the owner's decisions of 2026-12-08 and turns them into a design
-that can be reviewed before any code is written:
+It records the owner's decisions and turns them into a design that can be
+reviewed before any code is written. Of 2026-12-08:
 
 - **Т1 б.** From time to time a fresh ML-KEM secret is mixed into the
   ratchet's root key ("rekey"), so that a conversation whose keys were
@@ -19,10 +19,10 @@ that can be reviewed before any code is written:
 - **Т6 а.** No sites are opened to check the figures of Signal's SPQR.
 - **Р66 б** (2026-12-09). The code of the floor design is the first code PR
   of this work.
-- **Open, for the owner:** Т5, asked as Р69: how devices move from version 2
-  to version 3 (section 10); and Р70: whether the rekey's transcript also
-  names the version, the suite and the two identity keys (section 5.1).
-  Sections 1 to 9 do not depend on Т5.
+- **Р69 а** (2026-12-10; this was the open Т5). Devices move to version 3
+  by a hard switch, as they moved to version 2 (section 10).
+- **Р70 а** (2026-12-10). The rekey's transcript names the version, the
+  suite and the two identity keys, besides the KEM values (section 5.1).
 
 Inputs: the research chat's draft, second edition (2026-12-08, against
 `main` `6fd7e5c`), with its ProVerif models and its executable sketch, copied
@@ -37,7 +37,8 @@ this text: a relay that drops or slows the rekey's messages (sections 1,
 8.5, 14), the cost of a malformed control block to its sender (4.2), the
 control type values (4.2), where sizes are checked (4.3), the clock (8.4),
 how long a seed can rest (6), and claims that said more than their evidence
-(6, 12, 14).
+(6, 12, 14). The owner's decisions Р69 а and Р70 а were written in after
+them (sections 5, 5.1 and 10).
 
 Evidence labels are those of `CLAUDE.md`. Where a statement about a standard
 or a paper is from memory or from someone else's summary, it says so.
@@ -278,7 +279,9 @@ any other message: 118 bytes besides its payload instead of 117
 ## 5. Key schedule
 
 ```text
-th = SHA-256("arcium/pq-rekey-transcript/v3"(29) ‖ offer_id(4) ‖ 0x03 ‖ ek(1568) ‖ ct(1568))
+th = SHA-256("arcium/pq-rekey-transcript/v3"(29) ‖ 0x03 ‖ 0x03        version, suite
+             ‖ 0x01 ‖ IK_A(32) ‖ 0x01 ‖ IK_B(32)                      initiator's, responder's identity key
+             ‖ offer_id(4) ‖ 0x03 ‖ ek(1568) ‖ ct(1568))              3238 bytes hashed
 
 ordinary root step (unchanged):
   (rk, ck) = HKDF-SHA256(salt = rk, ikm = dh_out,           info = "DoubleRatchet/RootKDF/v1")
@@ -362,40 +365,37 @@ ciphertext of that rekey, and the version and the suite?**
   offer id, the key type byte, the encapsulation key and the ciphertext, and
   `th` is in the `info` of the mixing step, with the count of mixing steps.
   This is what the pack's sources advise.
-- The version and the suite: not directly. They reach the new root key in
-  two ways. Through the old root key, the salt of the mixing step: it
-  descends from the first contact's root key, whose `info` holds the version
-  byte, the suite byte and the hash of a transcript with both pinned cards,
-  every public key of the first contact and its ciphertext
-  (`x3dh_v2.rs:576-596`; in version 3 with the bytes and labels of 4.1). And
-  through the labels of `th` and of the mixing step, which end in `v3`.
-  Apart from the root key, the two X25519 identity keys are the associated
-  data of every message; that binds each message to them, not the root key.
-- **Proposed, not part of the design until the owner says so (Р70):** name
-  them in `th` itself, as the first contact's transcript does:
-
-  ```text
-  th = SHA-256("arcium/pq-rekey-transcript/v3"(29) ‖ 0x03 ‖ 0x03
-               ‖ 0x01 ‖ IK_A(32) ‖ 0x01 ‖ IK_B(32)
-               ‖ offer_id(4) ‖ 0x03 ‖ ek(1568) ‖ ct(1568))
-  ```
-
-  The version byte, the suite byte, and the two X25519 identity keys in the
-  order of the session's associated data, each with its key type byte (rule
-  4 of the version-2 design). The cards' Ed25519 signing keys are not named
-  again; they stay bound through the first contact's transcript. Cost: 68
-  more bytes hashed per rekey; nothing changes on the wire or in the stored
-  state, since the ratchet is given the session's associated data with
-  every call where `th` is computed (a session's is exactly those two keys:
-  `core-protocol/src/checkpoint.rs:28-31`; the ratchet itself takes any
-  length, so the code must refuse another length before it splits it). It
-  thwarts no known attack. It
-  makes the binding to the version, the suite and the identities direct
-  where it is now inherited, which is what TOB-SMPLXCHAT-9 asks of a
-  derivation and what a reviewer will look for. The hash of the whole first
-  contact, which the same review calls the ideal, would need 32 more bytes
-  kept with every session; not proposed. The ProVerif models have none of
-  this: the added values are constants of a session.
+- The version and the suite: yes, directly, by the owner's decision Р70 а.
+  `th` begins, after its label, with the version byte and the suite byte,
+  then the two X25519 identity keys in the order of the session's
+  associated data (the initiator's, then the responder's), each with its
+  key type byte (rule 4 of the version-2 design), as the first contact's
+  transcript does.
+- Before that decision they reached the new root key only through the old
+  one, the salt of the mixing step: it descends from the first contact's
+  root key, whose `info` holds the version byte, the suite byte and the hash
+  of a transcript with both pinned cards, every public key of the first
+  contact and its ciphertext (`x3dh_v2.rs:576-596`; in version 3 with the
+  bytes and labels of 4.1); and through the labels, which end in `v3`. That
+  inherited binding stays. The cards' Ed25519 signing keys are bound that
+  way only: `th` does not name them again.
+- Apart from the root key, the two identity keys are the associated data of
+  every message; that binds each message to them, not the root key.
+- What Р70 а costs: 68 more bytes hashed per rekey. Nothing changes on the
+  wire or in the stored state: the ratchet is given the session's
+  associated data with every call in which `th` is computed, and a
+  session's is exactly those two keys
+  (`core-protocol/src/checkpoint.rs:28-31`). The ratchet itself takes
+  associated data of any length, so it must refuse another length than 64
+  bytes before it splits it.
+- What it is for: it thwarts no known attack. It makes the binding to the
+  version, the suite and the identities direct where it was inherited,
+  which is what TOB-SMPLXCHAT-9 asks of a derivation. The hash of the whole
+  first contact, which the same review calls the ideal, would need 32 more
+  bytes kept with every session; not taken.
+- The models have the earlier `th` (the offer id, the key and the
+  ciphertext): the added values are constants of a session, which a
+  symbolic model does not tell apart from the label.
 
 **Does each side build the transcript from what it holds, not from what it
 was sent?**
@@ -417,9 +417,10 @@ was sent?**
   the encapsulation key of its own seed and from the ciphertext it received;
   the responder from the encapsulation key it stored when it accepted the
   offer and from the ciphertext it made; each from its own record of the
-  offer id. What either side takes from the wire arrived inside an
-  authenticated ratchet message. A requirement on the code, with a test
-  (section 15).
+  offer id, from the associated data of its own session and from the
+  version and suite of its own build. What either side takes from the wire
+  arrived inside an authenticated ratchet message. A requirement on the
+  code, with a test (section 15).
 
 ## 6. Rules
 
@@ -568,7 +569,9 @@ no agreement with the peer.
   protocol version of the handshake that made it (the floor design, section
   2, "Where a session's version is kept"; Rule S). A version-3 build
   processes a session only by the rules of the version the record names. A
-  record without the byte is a version-2 session.
+  record without the byte is a version-2 session; after the hard switch
+  (section 10) none is left, and one that turned up would not be
+  processed.
 - All of this is inside the session record, so it is covered by the store's
   encryption and by nothing else, like the keys beside it.
 
@@ -789,58 +792,49 @@ SOURCE_VERIFIED for the lines cited; that no path accepts a replayed first
 message is INFERRED from them and from the named tests, which were not run
 again for this document.
 
-## 10. Introducing version 3 (owner's decision Т5, asked as Р69, open)
+## 10. Introducing version 3: a hard switch (owner's decision Р69 а)
 
-Sections 1 to 9 hold either way. The owner decides between:
-
-**а. A hard switch, as for version 2.** A version-3 build speaks only
-version 3. Both phones update; at its first start each device retires every
-session once and the sessions are made again under version 3.
+A version-3 build speaks only version 3. Both phones update; at its first
+start each device retires every session once, and the sessions are made
+again under version 3. This is how version 2 was introduced (version-2
+design, section 7).
 
 - It reuses the gate and the one-time migration of
   `crates/mobile-ffi/src/switch.rs` with a marker of its own, the namespace
   table extended, and the prekey record made again (its signature covers a
   version-2 object). Version-2 parsing and derivation are removed.
-- It needs the owner's answers the version-2 switch needed: texts not
+- The migration needs the answers the version-2 switch needed: texts not
   delivered at the update are given up and shown as not delivered (Р57 а);
   the device with the greater identity key starts the first session
   (Р58 а); the other device's wait ends a day after it sees the contact
-  updated (Р63 б, Р64 б). This design assumes the same answers unless the
-  owner says otherwise; they are not decisions for version 3 until then.
-- Cost: what the version-2 switch cost (version-2 design, section 7): texts
-  in flight at the update are lost, messages of the contact not yet fetched
-  cannot be read, both phones must update before they can talk, and each
-  contact's chat shows a notice once.
+  updated (Р63 б, Р64 б). This design assumes the same answers. They are
+  the owner's decisions for version 2, not yet for version 3: the owner is
+  asked before the switch PR (step 4 of section 15).
+- Cost: what the version-2 switch cost: texts in flight at the update are
+  lost, messages of the contact not yet fetched cannot be read, both phones
+  must update before they can talk, and each contact's chat shows a notice
+  once.
 - It is possible only while the owner is the only user (the stop condition
-  of the version-2 design, section 8).
-- Weak point: the floor and the hold (Р66 б) then guard nothing in this
-  build either, since it has one version; their two-version behaviour is
-  tested only with a made-up second version, now a made-up version 4.
+  of the version-2 design, section 8). Version 3 is the last version that
+  can come this way.
+- Weak point, known when it was chosen: the floor and the hold (Р66 б)
+  guard nothing in this build either, since it has one version; their
+  two-version behaviour is tested only with a made-up second version.
+- The session record's version byte (section 7) is always 3.
 
-**б. Two live versions.** A version-3 build publishes and answers version 3
-and may still start at version 2 with a contact whose signed bundle is of
-version 2, under the floor and the hold of `docs/PQ-VERSION-FLOOR-DESIGN.md`.
-
-- Nothing is lost at the update, the phones may update at different times,
-  and the floor and the hold are exercised for real.
-- Weak points: the build keeps the whole version-2 path (handshake, ratchet
-  without the control prefix) until a version 4; a version-2 phone cannot
-  start a session with a version-3 phone at all (it cannot read the bundle,
-  and its handshake is refused); and a session made under version 2 stays
-  at version 2 (Rule S), so a further mechanism is needed that replaces it
-  once the contact is known to run version 3, with its own answers for
-  texts in flight and for who starts. That mechanism is not designed here.
-
-The Builder's advice is **а**: it is the last time a hard switch is
-possible, it adds no downgrade surface, and б needs a second design before
-any code.
-
-Under а the session record's version byte (section 7) is always 3.
+Not taken (Р69 б): two live versions, a version-3 build still starting at
+version 2 with a contact whose signed bundle is of version 2, under the
+floor and the hold. It would have lost nothing at the update and exercised
+the floor for real, but it keeps the whole version-2 path in the build,
+leaves a version-2 phone unable to start a session with a version-3 phone,
+and needs a further mechanism, not designed, that replaces a version-2
+session once the contact is known to run version 3 (a session never changes
+version: Rule S).
 
 Not part of this design: payload types for "delete for everyone" and for
-disappearing messages. Each needs both phones updated, as version 3 does
-under а; whether they go into the same update is a separate question to the
-owner (the owner's order of 2026-12-08).
+disappearing messages. Each needs both phones updated, as version 3 does;
+whether they go into the same update is a separate question to the owner
+(the owner's order of 2026-12-08).
 
 ## 11. What the relay sees, and what it costs
 
@@ -963,7 +957,9 @@ of its type byte. This design adds or decides:
    the rekey; that would now show as an overdue rekey (8.5). The models hold
    without the tag. A choice for the reviewer; adding it costs 32 bytes in
    the answer and one comparison.
-7. The session's version byte (7), as the floor design asks.
+7. The session's version byte (7), as the floor design asks; `th` naming
+   the version, the suite and the two identity keys (5.1, Р70 а), where the
+   draft's `th` had the offer id, the key and the ciphertext.
 8. The size rule checked on the envelope (4.3).
 9. The overdue rekey and its note (8.5).
 
@@ -1015,7 +1011,8 @@ through delivery receipts when the peer is silent: the row above.
 - **The parts this design adds to the draft are in no model**: the carrier's
   acknowledgement and replacement, the clock, the handling of malformed
   blocks, the size rule on the envelope, the overdue rekey, the version
-  bytes. The schedule's two time rules did not break the sketch's
+  bytes, the wider `th`. The schedule's two time rules did not break the
+  sketch's
   assertions in a variant (section 12); that nothing here can stall a rekey
   for good between honest devices on an honest relay is INFERRED.
 - **A rekey against a relay that drops or delays its messages: none**
@@ -1042,8 +1039,8 @@ through delivery receipts when the peer is silent: the row above.
 - **The `ml-kem` crate** (0.3.4) has had no independent audit (version-2
   design, section 9). Speed and constant-time behaviour on a phone:
   NOT_VERIFIED.
-- **That no session can stay below version 3** under option б, and anything
-  else about two live versions: not designed here (section 10).
+- **Two live versions**: not designed (section 10). The first version that
+  has to live beside version 3 needs its own design for it.
 - **What the papers and reviews say** that sections 5.1, 9 and 13 quote:
   taken from the research assistant's packs, not read by the Builder.
 
@@ -1051,12 +1048,9 @@ through delivery receipts when the peer is silent: the row above.
 
 Each step is its own PR. Every code step changes cryptography or protocol:
 the full ladder of `CLAUDE.md`, an Arcium 2 review and the owner's word
-each. `main` works after each step and is never weaker than before it. The
-split assumes option а of section 10; a split for option б is not given
-here.
+each. `main` works after each step and is never weaker than before it.
 
-1. This design (docs only), its reviews, Arcium 2 on the owner's word; the
-   owner's Р69 and Р70.
+1. This design (docs only), its reviews, Arcium 2 on the owner's word.
 2. The floor and the hold (`docs/PQ-VERSION-FLOOR-DESIGN.md`, Р66 б), on the
    version-2 build (PROTOCOL, DURABLE_STATE).
 3. `core-crypto`: the version-3 bytes and labels of the first contact with
@@ -1071,7 +1065,8 @@ here.
    the bundle and handshake of version 3, the gate and the migration, the
    carrier in the network layer (payload type 9, the schedule, the single
    pending carrier, GONE, the overdue note), the size rule on the envelope;
-   version 2 is removed (PROTOCOL, DURABLE_STATE, NETWORK).
+   version 2 is removed (PROTOCOL, DURABLE_STATE, NETWORK). Before it, the
+   owner's answers for the migration (section 10).
 5. `docs/NET-MESSAGING.md` and the findings tracker (R-41), after the code,
    as their own PRs.
 
@@ -1095,6 +1090,10 @@ mutation):
 - each side computes `th` from its own values: an answer whose block names
   another encapsulation key than the one offered still gives the initiator
   the transcript of its own key, and so no switch the responder can follow;
+- `th`: a change of the version byte, the suite byte, either identity key,
+  the offer id, the key type byte, the encapsulation key or the ciphertext
+  gives another root key, one test per field; associated data of another
+  length than 64 bytes is refused;
 - a crash and an unknown commit outcome at each of offer, answer and switch;
 - records: every structural rule of section 7; a version-2 record is not
   processed as version 3;
@@ -1114,7 +1113,8 @@ mutation):
   make no version-3 session, and the reverse; one test per label.
 
 **Mutations each must catch:** drop `SS` from the mixing step; drop `th` or
-`pq_epoch` from `info`; mix on the wrong chain on either side; let the
+`pq_epoch` from `info`; drop any one field of `th`; swap the two identity
+keys in `th`; mix on the wrong chain on either side; let the
 responder skip the second attempt, or the first; let the initiator offer
 while it holds a secret; let the responder answer an older offer; accept an
 answer to an offer that is not outstanding; keep the seed after
@@ -1129,11 +1129,9 @@ size; process a version-2 session with the version-3 rules.
 
 ## 16. Open points
 
-For the owner:
-
-- **Р69** (Т5): how devices move to version 3 (section 10).
-- **Р70**: whether `th` also names the version, the suite and the two
-  identity keys (section 5.1). The Builder's advice: yes.
+For the owner: nothing is open in this document (Р69 а and Р70 а were given
+on 2026-12-10). Before the switch PR the owner is asked for the migration's
+answers (section 10).
 
 For the reviewer:
 

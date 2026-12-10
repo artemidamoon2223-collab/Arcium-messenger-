@@ -127,6 +127,9 @@ sides hold the same `pq_epoch`.
 - ProVerif: no chains, skipped keys, counters or far skips; the control keys
   are reusable there, which is why the runs with many responders stand in
   for replay.
+- The design's `th` also names the version, the suite and the two identity
+  keys (design section 5.1); the models and the sketch have the draft's
+  `th`: the offer id, the encapsulation key and the ciphertext.
 - The sketch and its variant: toy primitives, thresholds far below the
   design's, no crash, no store, no far skip, no eviction of skipped keys,
   one session; and none of the network layer's parts (carriers and their

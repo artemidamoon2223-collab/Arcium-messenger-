@@ -914,7 +914,7 @@ copied), RUNTIME_VERIFIED:
 ```text
 runs 300: {'sent': 67486, 'delivered': 65511, 'dup': 22924, 'lost': 1975, 'forged': 9946, 'offers': 3586, 'answers': 3216, 'epoch': 2581}; runs with no switch at all: 0
 runs 1500: {'sent': 338719, 'delivered': 328903, 'dup': 115505, 'lost': 9816, 'forged': 49741, 'offers': 17988, 'answers': 16096, 'epoch': 12848}; runs with no switch at all: 0
-MUT=reoffer, MUT=nofallback: AssertionError at seed 1;  MUT=stale: AssertionError at seed 8
+MUT=reoffer, MUT=nofallback: AssertionError at seed 1;  MUT=stale: AssertionError at seed 8   (30 seeds each)
 ```
 
 The sketch offers by message count only, and again after 40 ticks. A variant
@@ -934,10 +934,22 @@ RE=1  WEEK=5                                  'offers': 26305, 'answers': 10005,
 ```
 
 No assertion failed in any of them. Offers repeated much faster than
-answers can arrive make fewer rekeys complete, not wrong ones. By their
-reports, the first fresh-context reviewer ran the 300-seed line and the
-mutations with the same output, and the second the first and the last line
-of this table.
+answers can arrive make fewer rekeys complete, not wrong ones. Each of the
+three mutations breaks the variant too, so each rule is shown necessary
+under this design's schedule as well (300 seeds, `RE=40 WEEK=0` unless
+said; RUNTIME_VERIFIED):
+
+```text
+MUT=reoffer                AssertionError: seed 1
+MUT=reoffer  RE=1 WEEK=5   AssertionError: seed 1
+MUT=nofallback             AssertionError: seed 1
+MUT=stale                  AssertionError: seed 8
+```
+
+By their reports, the first fresh-context reviewer ran the 300-seed line
+and the mutations with the same output, the second the first and the last
+line of the table above, and the Arcium 2 review the sketch's lines and its
+mutations at 300 seeds (the same first failing seeds).
 
 What neither shows is in section 14.
 
@@ -1122,7 +1134,10 @@ mutation):
   silent, set after three with the peer heard, cleared by an accepted
   answer;
 - an envelope that is not one of the eight sizes is dropped before
-  decryption; an inbox record a version-2 build stored is still read;
+  decryption; an inbox record a version-2 build stored is still read; a
+  record that enters the inbox through the exported `receive_message`,
+  without an envelope, is handled as section 4.3 says (both ways in are
+  tested: through an envelope and through `receive_message`);
 - the version bytes: a bundle, a handshake and a first message of version 2
   make no version-3 session, and the reverse; one test per label.
 

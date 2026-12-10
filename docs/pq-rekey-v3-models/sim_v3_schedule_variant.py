@@ -52,7 +52,7 @@ class Party:
         if s.role == "I":
             by_count = s.since >= OFFER_AFTER
             by_time = WEEK and s.since >= 1 and abs(now - (s.offered_at or 0)) >= WEEK
-            if s.pending is None and ((s.seed is None and (by_count or by_time)) or (s.seed is not None and abs(now - s.offered_at) >= REOFFER_AFTER)):
+            if (s.pending is None or MUT == "reoffer") and ((s.seed is None and (by_count or by_time)) or (s.seed is not None and abs(now - s.offered_at) >= REOFFER_AFTER)):
                 return "offer"
         elif s.owed is not None: return "answer"
         return None

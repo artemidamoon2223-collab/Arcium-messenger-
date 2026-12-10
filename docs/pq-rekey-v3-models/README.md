@@ -28,10 +28,11 @@ variant below.
   0, off) an offer is also due once that many ticks lie between now and the
   last offer, or the start, and one message was exchanged. The comparison is
   written for both directions of the clock, but the sketch's clock never
-  steps, so that is not exercised. `MUT=reoffer` changes nothing in the
-  variant (the place it switched is rewritten, and its other use cannot be
-  reached), so no mutation checks the design's rule A there: the three
-  mutations are run on `sim_v3.py` only.
+  steps, so that is not exercised. The rewritten line keeps the switch of
+  `MUT=reoffer` (rule A), so all three mutations work in the variant too.
+  In the first version of this file (before the Arcium 2 review of
+  2026-12-10, note R317-1) it did not, and `MUT=reoffer` changed nothing
+  there.
 
 ## What was run, and by whom
 
@@ -42,7 +43,8 @@ NOT_VERIFIED until someone runs `proverif <file>.pv` again.
 
 **The sketch: run again by the Builder** on 2026-12-10, with the file as
 copied (`python3 sim_v3.py 300`, `python3 sim_v3.py 1500`, and each mutation
-as `MUT=<name> python3 sim_v3.py 30`):
+as `MUT=<name> python3 sim_v3.py 30`, 30 seeds; the Arcium 2 review ran them
+with 300 seeds and found the same first failing seeds):
 
 ```text
 runs 300: {'sent': 67486, 'delivered': 65511, 'dup': 22924, 'lost': 1975, 'forged': 9946, 'offers': 3586, 'answers': 3216, 'epoch': 2581}; runs with no switch at all: 0
@@ -67,6 +69,17 @@ RE=1  WEEK=5   runs 300: {'sent': 67829, 'delivered': 65873, 'dup': 22932, 'lost
 ```
 
 With its defaults the variant gives the sketch's own line (the first one).
+
+The three mutations on the variant (`MUT=<name> [RE=<n> WEEK=<n>] python3
+sim_v3_schedule_variant.py 300`), run by the Builder on 2026-12-10 after
+the change for R317-1:
+
+```text
+MUT=reoffer                AssertionError: seed 1: a genuine message that was never delivered did not decrypt
+MUT=reoffer  RE=1 WEEK=5   AssertionError: seed 1: a genuine message that was never delivered did not decrypt
+MUT=nofallback             AssertionError: seed 1: a genuine message that was never delivered did not decrypt
+MUT=stale                  AssertionError: seed 8: a genuine message that was never delivered did not decrypt
+```
 
 Both are seeded, so the same file gives the same lines. Neither is part of
 any build or test run of this repository.

@@ -2,19 +2,14 @@
 """Keep model-calling QC tests out of CI (CLAUDE.md: no LLM calls in CI).
 
 CI runs `python3 -B -m unittest discover -s .claude/qc/tests`, which loads
-every file matching unittest's default pattern `test*.py`. Two files in that
-directory must never be loaded there:
-
-  cli_hooks.py    starts nested `claude -p` sessions, which call a model;
-  integration.py  runs real cargo builds; local and opt-in.
+every file matching unittest's default pattern `test*.py`, and with them any
+other module of that directory they import.
 
 This script exits 0 only when:
 
   1. the directory exists and at least one file matches `test*.py`;
-  2. neither cli_hooks.py nor integration.py matches `test*.py` (a rename
-     would pull it into CI);
-  3. no file that matches imports or runs either of them, starts a `claude`
-     process, or names a model API key or endpoint.
+  2. no `.py` file there starts a `claude -p` process, passes the model-call
+     opt-in, or names a model API key or endpoint.
 
 It is a guard against mistakes in the test layout, not a sandbox: a test can
 still reach the network through code this scan does not recognise. The
@@ -31,9 +26,7 @@ import sys
 import tempfile
 
 PATTERN = "test*.py"  # unittest discover's default
-LOCAL_ONLY = ("cli_hooks.py", "integration.py")
 FORBIDDEN = [
-    (re.compile(r"\b(import|from)\s+(cli_hooks|integration)\b"), "imports a local-only test module"),
     (re.compile(r"""["']claude["']\s*,\s*["']-p["']|["']claude\s+-p\b"""), "starts `claude -p` (a model call)"),
     (re.compile(r"--yes-call-the-model"), "passes the model-call opt-in"),
     (re.compile(r"ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|api\.anthropic\.com"), "names a model API key or endpoint"),
@@ -45,19 +38,16 @@ def problems(test_dir):
         return ["%s does not exist" % test_dir]
     found, out = [], []
     for name in sorted(os.listdir(test_dir)):
-        if not fnmatch.fnmatch(name, PATTERN):
+        if fnmatch.fnmatch(name, PATTERN):
+            found.append(name)
+        elif not name.endswith(".py"):
             continue
-        found.append(name)
-        if name in LOCAL_ONLY:
-            out.append("%s matches %s and would run in CI" % (name, PATTERN))
+        # A file that is not discovered still runs in CI when a discovered one imports it.
         with open(os.path.join(test_dir, name), encoding="utf-8") as f:
             text = f.read()
         for rx, why in FORBIDDEN:
             if rx.search(text):
                 out.append("%s %s" % (name, why))
-    for name in LOCAL_ONLY:
-        if fnmatch.fnmatch(name, PATTERN):
-            out.append("%s matches %s" % (name, PATTERN))
     if not found:
         out.append("no %s files in %s: CI would run no QC tests" % (PATTERN, test_dir))
     return out
@@ -65,10 +55,11 @@ def problems(test_dir):
 
 def self_test():
     cases = {
-        "clean": ({"test_ok.py": "import unittest\n", "cli_hooks.py": "subprocess.run(['claude', '-p', 'x'])\n"}, 0),
-        "empty": ({"cli_hooks.py": "x = 1\n"}, 1),
-        "renamed": ({"test_cli_hooks.py": "x = 1\n", "test_cli.py": "import cli_hooks\n"}, 1),
+        "clean": ({"test_ok.py": "import helper\n", "helper.py": "x = 1\n", "notes.txt": "['claude', '-p']\n"}, 0),
+        "empty": ({"helper.py": "x = 1\n"}, 1),
         "model call": ({"test_x.py": "subprocess.run(['claude', '-p', 'hi'])\n"}, 1),
+        "model call in a helper": ({"test_x.py": "import helper\n",
+                                    "helper.py": "subprocess.run(['claude', '-p', 'hi'])\n"}, 1),
         "opt-in": ({"test_x.py": "argv = ['--yes-call-the-model']\n"}, 1),
         "api key": ({"test_x.py": "os.environ['ANTHROPIC_API_KEY']\n"}, 1),
     }

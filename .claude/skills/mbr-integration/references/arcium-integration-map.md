@@ -126,7 +126,8 @@ cached (S2-B2 §3).
    chain keys in a byte buffer. Without `Zeroizing` that is a regression against
    the wiping key types of `DoubleRatchet` (`core-crypto/src/ratchet.rs`, the
    `Zeroizing` aliases and `ZeroizeOnDrop`). This class of defect has been
-   found in this code before.
+   found in this code before (tracker F-8 and A-3,
+   `docs/SECURITY-FINDINGS.md`).
 3. **Silent no-op anchor.** A `NullAnchor` must be documented as providing no
    rollback resistance, and the store must record which anchor mode produced a
    committed generation, so modes cannot be mixed.

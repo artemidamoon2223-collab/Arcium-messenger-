@@ -18,8 +18,8 @@ Where: `crates/core-crypto/src/` — `x3dh.rs`, `ratchet.rs`,
 entry points, among them `establish_session_*`, `maintain_prekeys`,
 `make_handshake_refusal`, `identity_dh`), `handshake.rs` (the version-2
 wire structures `PREKEY_BUNDLE_V2` and `INITIATOR_HANDSHAKE_V2`, the
-version, suite and flag checks both go through, the low-order check,
-`HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey record with its
+version and suite check both go through and each one's flag check, the
+low-order check, `HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey record with its
 flags, rotation, and the accepted-handshake record of option B) and
 `responder.rs` (answering a first contact).
 

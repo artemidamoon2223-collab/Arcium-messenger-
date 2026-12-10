@@ -71,12 +71,16 @@ class GapTest(unittest.TestCase):
         out = json.loads(p.stdout)
         self.assertEqual(out["base"], self.r.base)
         self.assertEqual(out["paths"], {CRYPTO: ["CRYPTO"]})
-        # Nor does any other caller's GIT_* value reach git (GIT_INDEX_FILE could hide an index gitlink).
+        # Nor do the caller's other GIT_* variables (GIT_INDEX_FILE could hide an index gitlink): the only
+        # GIT_* variables git gets are the five git_env sets itself, with its own values.
         caller = {"GIT_INDEX_FILE": "/nonexistent/index", "GIT_OBJECT_DIRECTORY": "/nonexistent/objects",
-                  "GIT_CONFIG_COUNT": "1", "GIT_TERMINAL_PROMPT": "1"}
+                  "GIT_CONFIG_PARAMETERS": "'core.bare'='true'", "GIT_CONFIG_COUNT": "1", "GIT_QC_PROBE": "1",
+                  "GIT_TERMINAL_PROMPT": "1"}
         with mock.patch.dict(os.environ, caller):
             env = load_qc().git_env()
-        self.assertEqual([k for k in caller if env.get(k) == caller[k]], [])
+        self.assertEqual({k: v for k, v in env.items() if k.startswith("GIT_")},
+                         {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1",
+                          "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
 
     # Break: only a `.git` directory marks a nested repository, not a `.git` file.
     def test_a_nested_git_file_is_blocked(self):

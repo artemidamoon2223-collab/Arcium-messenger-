@@ -141,6 +141,9 @@ impl StoredFloor {
 /// - Above `own`, or below what the build can start at:
 ///   `UnsupportedProtocolVersion`, as before (the contact, or this app, has
 ///   to update).
+/// - Below an unreadable record, which reads as `own`:
+///   `UnsupportedProtocolVersion` too: until the contact updates, no session
+///   with it (design section 3.3).
 /// - Below the effective floor: `BelowVersionFloor`. With the floor above
 ///   `own` (an older build installed over a newer one), every start.
 pub(crate) fn check_start(
@@ -155,6 +158,9 @@ pub(crate) fn check_start(
         return Err(unsupported);
     }
     let effective = floor.effective(v);
+    if version < effective && matches!(floor, StoredFloor::Unreadable) {
+        return Err(unsupported);
+    }
     if version < effective {
         return Err(CoreError::BelowVersionFloor {
             version,
@@ -283,7 +289,8 @@ mod unit {
         // Below the stored floor, below an unreadable one, below one above
         // the build's own version.
         assert!(below(V3, &value(3), 2));
-        assert!(below(V3, &StoredFloor::Unreadable, 2));
+        assert!(unsupported(V3, &StoredFloor::Unreadable, 2, true));
+        assert!(ok(V3, &StoredFloor::Unreadable, 3, true));
         assert!(below(V3, &value(4), 3));
         assert!(below(V3, &value(4), 2));
         // Two below its own: never, whatever the floor.

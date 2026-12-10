@@ -310,7 +310,11 @@ fn no_path_leaves_a_session_below_the_stored_floor() {
     alice.net.start_session(bob.pk.clone()).unwrap();
     settle(&[&alice, &bob]);
     both_at_2("start and accept");
-    // Bob restarts; Alice accepts his session in place of hers.
+    // Bob restarts; Alice accepts his session in place of hers. The records
+    // are removed first, so that the restart's own start and accept raise.
+    for (d, of) in [(&alice, &bob), (&bob, &alice)] {
+        d.core.store.lock().unwrap().delete(&version_floor_key(&key(of))).unwrap();
+    }
     bob.net.reset_session(alice.pk.clone()).unwrap();
     for _ in 0..3 {
         bob.net.sync_conversations();
@@ -431,14 +435,22 @@ fn damaged_and_impossible_records() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
 
-    // Unreadable, in a version-3 build: no start at 2.
+    // Unreadable, in a version-3 build: no start at 2, and the contact
+    // has to update.
     let (alice, bob) = met(&addr);
     alice.core.set_versions_for_test(V3);
     put_floor(&alice, &bob, &[9, 9]);
     assert!(matches!(
         alice.net.start_session(bob.pk.clone()),
-        Err(CoreError::BelowVersionFloor { version: 2, floor: 3 })
+        Err(CoreError::UnsupportedProtocolVersion { version: 2, .. })
     ));
+    alice
+        .net
+        .chat_send(bob.pk.clone(), b"t1".to_vec(), "damaged record".into())
+        .unwrap();
+    alice.net.sync_conversations();
+    assert!(note(&alice, &bob).contains("they have to update"), "{}", note(&alice, &bob));
+    assert_eq!(floor(&alice, &bob), Some(vec![9, 9]), "kept as it was");
     // Below the lowest: read as the lowest, so a start at 2 goes.
     put_floor(&alice, &bob, &[1]);
     alice.net.start_session(bob.pk.clone()).unwrap();
@@ -496,12 +508,26 @@ fn a_held_session_sends_only_its_handshake_and_open_until_confirmed() {
         .chat_send(bob.pk.clone(), b"t1".to_vec(), "held".into())
         .unwrap();
     alice.net.sync_conversations();
+    // A caller's own message whose id starts like an OPEN's is held too:
+    // only this session's OPEN goes.
+    alice.core.send_message(handle(&bob), b"ox".to_vec(), b"not an open".to_vec()).unwrap();
     alice.sync();
+    let ox = alice
+        .core
+        .pending_outgoing(handle(&bob))
+        .unwrap()
+        .into_iter()
+        .find(|m| m.client_message_id == b"ox")
+        .unwrap();
+    assert!(!any_sent(&alice, &[ox.message_id.as_slice().try_into().unwrap()]), "held");
     assert!(alice.core.has_session(handle(&bob)).unwrap());
     let texts = pending_texts(&alice, &bob);
     assert_eq!(texts.len(), 1, "the text is committed");
     assert!(!any_sent(&alice, &texts), "and not sent");
     assert_eq!(handshakes_for(&relay, &bob), 1);
+    assert_eq!(stored_messages(&relay, &bob).len(), 1, "only the OPEN, once");
+    // Not a payload Bob reads: given up before the session is confirmed.
+    alice.core.abandon_outgoing(handle(&bob), ox.message_id).unwrap();
     assert_eq!(entry_state(&alice, &bob), S::Pending);
 
     settle(&[&bob, &alice, &bob]);
@@ -528,6 +554,7 @@ fn a_refused_held_session_never_sent_its_texts() {
     alice.net.sync_conversations();
     let texts = pending_texts(&alice, &bob);
     assert_eq!(texts.len(), 1);
+    assert_eq!(stored_messages(&relay, &bob).len(), 1, "only the OPEN left");
     bob.sync();
     assert_eq!(refusals_for(&relay, &alice), 1);
     alice.sync();
@@ -567,5 +594,45 @@ fn a_session_at_the_own_version_is_not_held() {
     carol.net.sync_conversations();
     let texts = pending_texts(&carol, &bob);
     assert!(any_sent(&carol, &texts), "sent before any answer");
+    relay.stop();
+}
+
+/// A handshake recorded beside a session, the contact's own simultaneous
+/// start or its restart (option B), is refused with reason 4 too when the
+/// stored floor is above this build's own version (design section 3.3,
+/// "every handshake"); the contact takes the refusal and starts again.
+#[test]
+fn a_floor_above_own_refuses_handshakes_beside_a_session_too() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    // Beside Carol's own unconfirmed session: Dave starts too.
+    let (carol, dave) = met(&addr);
+    carol.net.publish_prekeys().unwrap();
+    carol.net.start_session(dave.pk.clone()).unwrap();
+    put_floor(&carol, &dave, &[3]);
+    dave.net.start_session(carol.pk.clone()).unwrap();
+    dave.sync();
+    let first = dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap();
+    carol.sync();
+    assert_eq!(refusals_for(&relay, &dave), 1, "refused beside Carol's session");
+    assert!(note(&carol, &dave).contains("update this app to talk"), "{}", note(&carol, &dave));
+    dave.sync();
+    assert_ne!(dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap(), first);
+    relay.stop();
+
+    // Beside an established session: Dave restarts it.
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (carol, dave) = connected(&addr);
+    carol.net.publish_prekeys().unwrap();
+    put_floor(&carol, &dave, &[3]);
+    dave.net.reset_session(carol.pk.clone()).unwrap();
+    dave.net.sync_conversations();
+    let first = dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap();
+    carol.sync();
+    assert_eq!(refusals_for(&relay, &dave), 1, "the restart is refused");
+    dave.sync();
+    assert_ne!(dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap(), first);
+    assert_eq!(floor(&carol, &dave), Some(vec![3]));
     relay.stop();
 }

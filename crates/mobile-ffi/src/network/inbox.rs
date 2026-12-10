@@ -99,7 +99,7 @@ impl NetworkMessenger {
             // writes nothing. A stranger's (above) gets no answer.
             Envelope::UnsupportedHandshake { body, .. } => {
                 if self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)? {
-                    chat::set_note(self, &sender, chat::version_note(body[0], true))?;
+                    chat::set_note(self, &sender, chat::version_note(self.core.versions().own, body[0], true))?;
                 }
                 report.dropped += 1;
                 Ok(Fate::Delete)

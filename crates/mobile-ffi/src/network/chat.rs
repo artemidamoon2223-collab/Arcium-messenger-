@@ -662,7 +662,7 @@ pub(super) fn restart_after_refusal(
         Err(e) => {
             match e {
                 CoreError::UnsupportedProtocolVersion { version, .. } => {
-                    set_note(messenger, peer, version_note(version, false))?
+                    set_note(messenger, peer, version_note(messenger.core.versions().own, version, false))?
                 }
                 CoreError::BelowVersionFloor { floor, .. } => {
                     set_note(messenger, peer, floor_note(messenger.core.versions(), floor))?
@@ -715,14 +715,14 @@ pub(super) fn floor_note(versions: crate::version_floor::Versions, floor: u8) ->
 }
 
 /// Which note a bundle (`responder` false) or a handshake (`responder`
-/// true) of `version`, which this build does not support, calls for: the
-/// contact has to update for an earlier version, this app for a later one
-/// (or for an unknown suite of this version). The version byte is read
+/// true) of `version`, which this build (of its own version `own`) does not
+/// support, calls for: the contact has to update for an earlier version,
+/// this app for a later one (or for an unknown suite of this version). The version byte is read
 /// before anything authenticates it; it only chooses the wording, so a
 /// relay that forges it gets a wrong note and nothing else (design
 /// section 8).
-pub(super) fn version_note(version: u8, responder: bool) -> &'static str {
-    match (version < crate::PROTOCOL_VERSION_V2, responder) {
+pub(super) fn version_note(own: u8, version: u8, responder: bool) -> &'static str {
+    match (version < own, responder) {
         (true, false) => NOTE_PEER_OLDER,
         (true, true) => NOTE_PEER_OLDER_RESPONDER,
         (false, false) => NOTE_PEER_NEWER,
@@ -1398,7 +1398,7 @@ impl NetworkMessenger {
                         .into();
                 })?,
                 Err(CoreError::UnsupportedProtocolVersion { version, .. }) => {
-                    set_note(self, peer, version_note(version, false))?
+                    set_note(self, peer, version_note(self.core.versions().own, version, false))?
                 }
                 Err(CoreError::BelowVersionFloor { floor, .. }) => {
                     set_note(self, peer, floor_note(self.core.versions(), floor))?

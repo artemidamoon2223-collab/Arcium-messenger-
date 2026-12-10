@@ -123,10 +123,11 @@ these events:
    authenticated under a root key bound to N (section 2); the contact
    started at N, so under rule 3 it runs N or N+1. N is the safe value.
 
-**How a raise is written.** Inside the session's transaction the stored
-record is read; if N is above the effective floor, the raise is a
-conditional write that expects exactly the bytes read (or no record) and
-puts N. If another process on the same store changed the record meanwhile
+**How a raise is written.** Before the session's transaction, while the
+instance lock is held (`lib.rs:407-411`), the stored record is read; if N
+is above the effective floor, the raise is a side write of that
+transaction whose precondition, checked inside it, is exactly the bytes
+read (or no record), and which puts N. If another process on the same store changed the record meanwhile
 (the instance lock does not exclude a second process: `lib.rs:407-410`),
 the precondition fails, the whole transaction fails, and the start or the
 accept is tried again at the next round; so a raise never overwrites a

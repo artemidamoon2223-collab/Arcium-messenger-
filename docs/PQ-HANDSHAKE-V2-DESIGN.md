@@ -566,9 +566,11 @@ through the full review ladder of `CLAUDE.md`, one owner decision each.
    it sees the other device updated, Р63 б and Р64 б); the PR states its
    choices for N2.
 4. The stored per-contact floor (rule 5) and the "handshake and OPEN only
-   below one's own version" rule (rule 3, N1), both needed before any
-   version 3 (PROTOCOL, DURABLE_STATE). Designed in
-   `docs/PQ-VERSION-FLOOR-DESIGN.md`; not implemented.
+   below one's own version" rule (rule 3, N1), both needed before a
+   version 3 build is installed by anyone (PROTOCOL, DURABLE_STATE).
+   Designed in `docs/PQ-VERSION-FLOOR-DESIGN.md`; not implemented; by the
+   owner's decision Р66 б its code is the first code PR of the version-3
+   work.
 5. `docs/NET-MESSAGING.md` and the findings tracker.
 
 Each of steps 2 to 4 names in its PR the command and output that mean

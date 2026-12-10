@@ -49,8 +49,7 @@ branches. A worktree adds to the shared repository only its entry under
 allowed there, and the detached HEAD with an explicit push target keeps a
 branch from being created in it. Read-only inspection of it is fine
 after `git fetch`, against `origin/main` rather than its local branch; give an
-audit or a subagent a fresh clone or `origin/main` the same way (2026-11: a
-classification pass read a checkout 30 commits behind `main`).
+audit or a subagent a fresh clone or `origin/main` the same way.
 
 The reason, recorded so it does not get optimised away: a checkout's branch
 and remote-tracking refs may be stale, and nothing in the checkout says so. A
@@ -176,9 +175,9 @@ newest "Update" section before writing one:
 
 Before opening a tracker PR, have a fresh-context agent check, read-only,
 every claim and every `path:line` of the new text against the code and the
-docs at the SHA the section cites, and fix what it finds first. (2026-11: the
-check found an overstatement in #221, and two factual errors and a missing
-qualifier in #224.)
+docs at the SHA the section cites, and fix what it finds first. The reason: a
+tracker row is later read as fact, and this check has found overstatements
+and factual errors that the author's own reading missed.
 
 ## 10. Housekeeping
 

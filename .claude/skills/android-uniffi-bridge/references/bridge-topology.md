@@ -122,7 +122,4 @@ the owner.
 
 No script or workflow in this repository uses `cargo-ndk`; CI builds only
 through the composite action (plain `cargo build --target` with the NDK clang
-variables exported). `docs/HOME-DEPLOY.md` (step 7) still shows a `cargo ndk`
-command that nothing runs, and names its output `libmobile_ffi.so`; the
-library is `libarcium_core.so` (above). Do not treat either as a verified
-recipe.
+variables exported). The library is `libarcium_core.so` (above).

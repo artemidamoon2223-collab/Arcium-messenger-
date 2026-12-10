@@ -53,7 +53,7 @@ A single incident with no sign of repetition is a one-off.
 | Destination | Use for |
 |---|---|
 | `CLAUDE.md` | A rule nearly every session needs. Never an inventory: see the F-17 rule at the top of `CLAUDE.md` |
-| Review rules: `.claude/skills/engineering-code-review/references/karpathy-review.md` (engineering) or `.claude/skills/arcium-security-review/SKILL.md` (security) | A check reviewers must apply. Add it under a section `## Rules Learned Over Time` in that file; create the section on first use. Do not create a new policy file |
+| Review rules: `.claude/skills/engineering-code-review/references/karpathy-review.md` (engineering) or `.claude/skills/arcium-security-review/SKILL.md` (security) | A check reviewers must apply. Add it under a section `## Rules Learned Over Time` in that file; create the section on first use. Write the rule and its reason; the PR numbers and SHAs of the incident stay in the retro report. Do not create a new policy file |
 | A specific skill or command | A procedure step belongs to one workflow: edit that `.claude/skills/<skill>/` or `.claude/commands/<cmd>.md` |
 | No permanent change | One-off incidents; record them only in the report |
 

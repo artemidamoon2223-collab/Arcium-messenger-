@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-09 UTC (after D-318), by the Builder chat "Arcium 1.4" (013Fd9vyuXbH81fiRPsDPfKr), successor of "Arcium 1.3" (D-308); read D-308 and D-310 after D-165..168
+Updated: 2026-12-09 UTC (after D-319), by the Builder chat "Arcium 1.4" (013Fd9vyuXbH81fiRPsDPfKr), successor of "Arcium 1.3" (D-308); read D-308 and D-310 after D-165..168
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force), re-read both (`repo-change-protocol` §10). Next entry: D-319.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-320.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `dc1c43d8d8b498b47ac28d4d48813361baeb6a58` (merge of PR #313, rules-audit edits, 2026-12-10, D-316; #312 version-floor design `ee2571e` (D-314); #311 tracker `f85553c` (D-309); earlier merges: D-201 to D-307)
+- `main` = `77a5d14a667216567a0d475ed74d2f29783f9f57` (merge of PR #314, rules-audit batch 2, 2026-12-10, D-319; #313 `dc1c43d` (D-316); #312 version-floor design `ee2571e` (D-314); earlier merges: D-201 to D-309)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- #314 (ready, rung 3 AGENT_CONTROL): rules-audit batch 2 (findings 3, 4, 5, 8, 9, 11; D-317), head `04ce881`, CI 6/6, fresh weakening check clean after fixes (D-318). Merge only on «Мерж 314». Audit https://claude.ai/artifact/J8PFgpzMxa4M9VPyDDCqBm: 10, 12–14 and the CLAUDE.md half of 7 not taken.
+- No open PR. #313 and #314 merged (D-316, D-319): rules-audit edits 1, 2, 3, 4, 5, 6, 7-first, 8, 9, 11. Audit https://claude.ai/artifact/J8PFgpzMxa4M9VPyDDCqBm: 10, 12–14 and the CLAUDE.md half of 7 not taken.
 - «Р67» (what a report carries) asked, open (D-315). #312 merged (D-314); its code = first code PR of version 3 («Р66 б»).
 - For the Owner, any time: archive the #309 and #312 Arcium 2 chats; delete merged branches on github.com.
 - NEXT (D-308, OWNER ORDER D-287): «Законы и выпуск» (one question on report contents, who receives a report); version 3 (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а; not now); fuzz targets PR if useful, not in CI.
@@ -41,7 +41,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 - Tor 4.1 done in code (decisions D-189 to D-195; #274 to #279). Stage 2 (app on the phone) when the Owner is home (D-188; APK artifact 15253250598, from `main` `7b45cdac`, with Tor and #277, expires 2026-12-05 07:05 UTC, rebuild with `workflow_dispatch` of `android-ci.yml` if later (D-222); stage 2 has no relay, D-187). One Android phone. Open: push test; server and computer.
 
 ## Standing rule
-Only the Owner switches to Fable 5.2 (D-034); since D-241 hard tasks may go to Fable, the rest on Opus. Subagents and created chats inherit the caller's model, so always name a non-Fable one (D-165 §6, D-167).
+Models: `CLAUDE.md` «Режим работы» on `main` is the rule (since D-319): only the Owner switches a session or child session to Fable; subagents on a model no dearer than Opus, named explicitly; Fable for a subagent only on a hard task.
 
 ## Waiting for the Owner
 - Production relay hosting: the Owner is renting a server (D-026); the code is merged (D-035); deploy with `docs/RELAY-DEPLOY.md`.

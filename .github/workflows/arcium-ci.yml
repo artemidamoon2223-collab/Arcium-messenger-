@@ -161,11 +161,10 @@ jobs:
           npx tsc --noEmit
           npx mocha --require ts-node/register 'src/crypto.test.ts'
 
-  # ── Job 2b: QC V1 unit tests — deterministic, stdlib Python, no model ──
-  # Runs only the test*.py files in .claude/qc/tests. cli_hooks.py (it starts
-  # `claude -p`, a model call) and integration.py (real cargo builds) are local
-  # and opt-in; the scope check fails the job if either could be discovered
-  # here, or if a discovered file starts a model call. Every step is blocking.
+  # ── Job 2b: risk-classifier unit tests — deterministic, stdlib Python, no model ──
+  # Runs the test*.py files in .claude/qc/tests (the classifier
+  # .claude/qc/qc.py and its RULES). The scope check fails the job if a
+  # discovered file starts a model call. Every step is blocking.
   qc-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -1,0 +1,52 @@
+== a1_active_secrecy_quantum.out
+RESULT not attacker_p1(sI1[]) is true.
+RESULT not attacker_p1(sR1[]) is true.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== a2_active_agreement.out
+RESULT event(RSwitch(e,ss,k)) ==> event(ISwitch(e,ss,k)) is true.
+RESULT event(ISwitch(one,ss,k)) ==> event(RAnswered(id1,ek,ss)) is true.
+RESULT event(ISwitch(two,ss,k)) ==> event(RAnswered(id2,ek,ss)) is true.
+RESULT not event(RPlain(k)) is true.
+RESULT not event(RSwitch(two,ss,k)) is false.
+== a3_active_agreement_many_responders.out
+RESULT event(RSwitch(e,ss,k)) ==> event(ISwitch(e,ss,k)) is true.
+RESULT event(ISwitch(one,ss,k)) ==> event(RAnswered(id1,ek,ss)) is true.
+RESULT event(ISwitch(two,ss,k)) ==> event(RAnswered(id2,ek,ss)) is true.
+RESULT not event(RPlain(k)) is true.
+RESULT not event(RSwitch(two,ss,k)) is false.
+== a4_active_secrecy_many_responders.out
+RESULT not attacker_p1(sI1[]) is true.
+RESULT not attacker_p1(sR1[]) is true.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== t1_stolen_before_offer.out
+RESULT not attacker_p1(sI1[]) is true.
+RESULT not attacker_p1(sR1[]) is true.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== t1c_control_no_kem.out
+RESULT not attacker_p1(sI1[]) cannot be proved.
+RESULT not attacker_p1(sR1[]) cannot be proved.
+RESULT not attacker_p1(sI2[]) cannot be proved.
+RESULT not attacker_p1(sR2[]) cannot be proved.
+== t2_stolen_with_initiator_seed.out
+RESULT not attacker_p1(sI1[]) cannot be proved.
+RESULT not attacker_p1(sR1[]) cannot be proved.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== t3_stolen_with_pending_secret.out
+RESULT not attacker_p1(sI1[]) cannot be proved.
+RESULT not attacker_p1(sR1[]) cannot be proved.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== t4_stolen_after_first_switch.out
+RESULT not attacker_p1(sI1[]) is false.
+RESULT not attacker_p1(sR1[]) is false.
+RESULT not attacker_p1(sI2[]) is true.
+RESULT not attacker_p1(sR2[]) is true.
+== t5_stolen_active.out
+RESULT not attacker_p1(sI1[]) is false.
+RESULT not attacker_p1(sR1[]) is false.
+RESULT not attacker_p1(sI2[]) is false.
+RESULT not attacker_p1(sR2[]) is false.

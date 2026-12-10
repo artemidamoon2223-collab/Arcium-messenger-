@@ -124,16 +124,19 @@ these events:
    started at N, so under rule 3 it runs N or N+1. N is the safe value.
 
 **How a raise is written.** Before the session's transaction, while the
-instance lock is held (`lib.rs:407-411`), the stored record is read; if N
-is above the effective floor, the raise is a side write of that
+instance lock is held (start: `lib.rs:407-411`; accept:
+`crates/mobile-ffi/src/messaging_api.rs:331`), the stored record is read;
+if N is above the effective floor, the raise is a side write of that
 transaction whose precondition, checked inside it, is exactly the bytes
-read (or no record), and which puts N. If another process on the same store changed the record meanwhile
-(the instance lock does not exclude a second process: `lib.rs:407-410`),
+read (or no record), and which puts N. If another `ArciumCore` open on the
+same store (another process, for example) changed the record meanwhile
+(the instance lock does not exclude it: `lib.rs:407-410`),
 the precondition fails, the whole transaction fails, and the start or the
 accept is tried again at the next round; so a raise never overwrites a
 higher value. If the record cannot be read, no raise is written at all: a
 conditional write against an unreadable record never matches
-(`crates/core-protocol/src/durable.rs:460-466`), and the effective floor
+(`crates/core-protocol/src/durable.rs:193-210` and `:263-268`, the path a
+session's side writes take), and the effective floor
 already reads as the build's own version (3.3), which no raise can exceed.
 
 A contact's handshake recorded beside this device's own unconfirmed
@@ -390,8 +393,11 @@ PR of the version-3 work, not before it.
 2. Version 3's design, which applies Rule V and says how version 3 signals
    itself (section 10).
 3. The code of this design, as the first code PR of version 3, so that its
-   tests run against a real second version instead of one invented inside
-   the tests. Option not taken: the code now, before version 3; in a
+   tests use version 3's bundle and handshake as version 3's design defines
+   them, not a version invented for the tests. If version 3's parsing is
+   not yet in the code at that point, this PR's tests carry minimal
+   version-3 objects built to that design, and the claim is only that they
+   follow it. Option not taken: the code now, before version 3; in a
    version-2 build it would change nothing a user can see (section 1).
    Weak point of the choice: the version-3 work is one PR longer, and the
    stop condition of the version-2 design ("by the first installation by
@@ -399,7 +405,8 @@ PR of the version-3 work, not before it.
    that work being finished before such an installation, as the owner's
    decision Т2 а already requires of version 3 itself.
 4. `docs/NET-MESSAGING.md` and the findings tracker (step 5 of the
-   version-2 design).
+   version-2 design). Their version-2 parts need not wait for the
+   version-3 work.
 
 ## 10. What this design does not establish
 

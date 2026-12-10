@@ -440,7 +440,9 @@ Three consequences that are part of the rules:
   unreadable to the contact but readable to whoever later breaks version N.
   Hence the addition to rule 3: below its own version a build sends only the
   handshake and OPEN until the peer confirms. This is a change of code
-  before any version 3; it does not touch version 2, which has no version-1
+  that lands with the version-3 work, before any build of version 3 is
+  installed by anyone (owner's decision Р66 б; design in
+  `docs/PQ-VERSION-FLOOR-DESIGN.md`); it does not touch version 2, which has no version-1
   path at all. A session at N is made only with a contact that really still
   answers N.
 

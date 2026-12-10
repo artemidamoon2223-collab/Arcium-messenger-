@@ -1,0 +1,87 @@
+(* t1_stolen_before_offer *)
+
+free c: channel.
+free p: channel [private].
+type exponent. type G. type kemsk. type kempk. type key.
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun kpk(kemsk): kempk.
+fun kenc(kempk, bitstring): bitstring.
+reduc forall s: kemsk, m: bitstring; kdec(kenc(kpk(s), m), s) = m.
+fun kroot(key, G, bitstring, bitstring): key.   (* mixing root step: rk, dh_out, ss, transcript *)
+fun krootp(key, G): key.                        (* ordinary root step *)
+fun th(bitstring, kempk, bitstring): bitstring.
+fun kctl(key): key.  fun kmsgI(key): key.  fun kmsgR(key): key.
+fun hdr(G): bitstring [data].
+fun aead(key, bitstring, bitstring): bitstring.
+reduc forall k: key, ad: bitstring, m: bitstring; adec(aead(k, ad, m), k, ad) = m.
+const offer: bitstring. const answer: bitstring. const id1: bitstring. const id2: bitstring.
+const one: bitstring. const two: bitstring.
+free rk0: key [private].
+free sI1, sR1, sI2, sR2: bitstring [private].
+event IOffered(bitstring, kempk).
+event RAnswered(bitstring, kempk, bitstring).
+event ISwitch(bitstring, bitstring, key).
+event RSwitch(bitstring, bitstring, key).
+event RPlain(key).
+query attacker(sI1); attacker(sR1); attacker(sI2); attacker(sR2).
+
+let I =
+  new s1: kemsk; event IOffered(id1, kpk(s1));
+  
+  out(c, aead(kctl(rk0), offer, (id1, kpk(s1)))); out(p, aead(kctl(rk0), offer, (id1, kpk(s1))));
+  in(p, (gb1: G, m: bitstring));
+  let (=id1, ct1: bitstring) = adec(m, kctl(rk0), (answer, hdr(gb1))) in
+  let ss1 = kdec(ct1, s1) in
+  new a1: exponent;
+  let rk1 = kroot(rk0, exp(gb1, a1), ss1, th(id1, kpk(s1), ct1)) in
+  event ISwitch(one, ss1, rk1);
+  
+  out(c, (exp(g, a1), aead(kmsgI(rk1), hdr(exp(g, a1)), sI1))); out(p, (exp(g, a1), aead(kmsgI(rk1), hdr(exp(g, a1)), sI1)));
+  new s2: kemsk; event IOffered(id2, kpk(s2));
+  out(c, aead(kctl(rk1), offer, (id2, kpk(s2)))); out(p, aead(kctl(rk1), offer, (id2, kpk(s2))));
+  in(p, (gb2: G, m2: bitstring));
+  let (=id2, ct2: bitstring) = adec(m2, kctl(rk1), (answer, hdr(gb2))) in
+  let ss2 = kdec(ct2, s2) in
+  new a2: exponent;
+  let rk2 = kroot(rk1, exp(gb2, a2), ss2, th(id2, kpk(s2), ct2)) in
+  event ISwitch(two, ss2, rk2);
+  out(c, (exp(g, a2), aead(kmsgI(rk2), hdr(exp(g, a2)), sI2))); out(p, (exp(g, a2), aead(kmsgI(rk2), hdr(exp(g, a2)), sI2)));
+  phase 1; out(c, (a1, a2)).
+
+let R =
+  in(p, m: bitstring);
+  let (=id1, ek1: kempk) = adec(m, kctl(rk0), offer) in
+  new ss1: bitstring; new b1: exponent;
+  let ct1 = kenc(ek1, ss1) in
+  event RAnswered(id1, ek1, ss1);
+  
+  out(c, (exp(g, b1), aead(kctl(rk0), (answer, hdr(exp(g, b1))), (id1, ct1)))); out(p, (exp(g, b1), aead(kctl(rk0), (answer, hdr(exp(g, b1))), (id1, ct1))));
+  in(p, (ga1: G, x: bitstring));
+  let rk1 = kroot(rk0, exp(ga1, b1), ss1, th(id1, ek1, ct1)) in
+  let (pt: bitstring) = adec(x, kmsgI(rk1), hdr(ga1)) in (
+    event RSwitch(one, ss1, rk1);
+    out(c, aead(kmsgR(rk1), hdr(ga1), sR1)); out(p, aead(kmsgR(rk1), hdr(ga1), sR1));
+    in(p, m2: bitstring);
+    let (=id2, ek2: kempk) = adec(m2, kctl(rk1), offer) in
+    new ss2: bitstring; new b2: exponent;
+    let ct2 = kenc(ek2, ss2) in
+    event RAnswered(id2, ek2, ss2);
+    out(c, (exp(g, b2), aead(kctl(rk1), (answer, hdr(exp(g, b2))), (id2, ct2)))); out(p, (exp(g, b2), aead(kctl(rk1), (answer, hdr(exp(g, b2))), (id2, ct2))));
+    in(p, (ga2: G, x2: bitstring));
+    let rk2 = kroot(rk1, exp(ga2, b2), ss2, th(id2, ek2, ct2)) in
+    let (pt2: bitstring) = adec(x2, kmsgI(rk2), hdr(ga2)) in
+    event RSwitch(two, ss2, rk2);
+    out(c, aead(kmsgR(rk2), hdr(ga2), sR2)); out(p, aead(kmsgR(rk2), hdr(ga2), sR2));
+    phase 1; out(c, (b1, b2))
+  ) else (
+    (* the mixing attempt failed: the ordinary step, as for a chain that carries no switch *)
+    let rkp = krootp(rk0, exp(ga1, b1)) in
+    let (pt3: bitstring) = adec(x, kmsgI(rkp), hdr(ga1)) in
+    event RPlain(rkp)
+  ).
+
+process
+  out(c, rk0);
+  ( I | R )

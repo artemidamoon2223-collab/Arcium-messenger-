@@ -391,7 +391,8 @@ PR of the version-3 work, not before it.
 
 1. This design (docs only), its reviews, Arcium 2 on the owner's word.
 2. Version 3's design, which applies Rule V and says how version 3 signals
-   itself (section 10).
+   itself (section 10). Written since: `docs/PQ-REKEY-V3-DESIGN.md`
+   (section 4.1 there).
 3. The code of this design, as the first code PR of version 3, so that its
    tests use version 3's bundle and handshake as version 3's design defines
    them, not a version invented for the tests. If version 3's parsing is

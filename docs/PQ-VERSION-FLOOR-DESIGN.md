@@ -1,6 +1,15 @@
 # Per-contact version floor and the hold before confirmation: design
 
-**Status: design only. Nothing here is implemented.** It is step 4 of
+**Status: implemented** in `crates/mobile-ffi/src/version_floor.rs` and
+its callers, as the first code step of version 3 (owner's decision Р66 б,
+section 9). In a build that knows version 2 only it changes nothing a user
+sees (section 1); its two-version behaviour is tested only on a made-up
+configuration, a core set to act as a build of other versions while it
+parses and derives version 2 (`crates/mobile-ffi/src/tests/version_floor.rs`).
+The text below is the design as written; where it cites code it cites
+`f85553c`.
+
+It is step 4 of
 `docs/PQ-HANDSHAKE-V2-DESIGN.md` section 10: the stored per-contact floor
 (rule 5 of that document's section 8) and the rule that a session started
 below this build's own version sends only its handshake and OPEN until the

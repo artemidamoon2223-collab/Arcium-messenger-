@@ -184,6 +184,7 @@ fn the_namespace_table_is_the_designs() {
         ("switchseen:", New),
         ("hsfail:", New),
         ("prekeys/early-rotation", New),
+        ("vfloor:", New),
     ]
     .into_iter()
     .collect();
@@ -209,6 +210,7 @@ fn the_namespace_table_is_the_designs() {
         (SWITCH_MARKER_KEY.to_string(), "switch/v2"),
         (switch_seen_key(&peer), "switchseen:"),
         (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
+        (crate::version_floor::version_floor_key(&peer), "vfloor:"),
     ] {
         assert!(key.starts_with(ns), "{key}");
         assert_eq!(fate_of(&key), table[ns], "{key}");

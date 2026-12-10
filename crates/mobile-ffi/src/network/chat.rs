@@ -660,8 +660,14 @@ pub(super) fn restart_after_refusal(
         Ok(()) | Err(CoreError::SessionAlreadyExists { .. }) => Ok(()),
         Err(e) if matches!(e, CoreError::Storage { .. }) => Err(e),
         Err(e) => {
-            if let CoreError::UnsupportedProtocolVersion { version, .. } = e {
-                set_note(messenger, peer, version_note(version, false))?;
+            match e {
+                CoreError::UnsupportedProtocolVersion { version, .. } => {
+                    set_note(messenger, peer, version_note(version, false))?
+                }
+                CoreError::BelowVersionFloor { floor, .. } => {
+                    set_note(messenger, peer, floor_note(messenger.core.versions(), floor))?
+                }
+                _ => {}
             }
             report.errors.push(format!("restarting the session: {e}"));
             Ok(())
@@ -687,6 +693,26 @@ pub(super) const NOTE_PEER_OLDER: &str =
 /// this build's: it is refused with reason 4.
 pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
     "this contact uses an older version of the app: they have to update it before you can talk to them";
+
+/// The note when the contact's bundle is of a version below the one this
+/// device already made a session with it at (its version floor,
+/// docs/PQ-VERSION-FLOOR-DESIGN.md, section 4): what a relay serving an old
+/// bundle produces. No session is started and texts stay queued. It does
+/// not tell the user to update their own app.
+pub(crate) const NOTE_PEER_BELOW_FLOOR: &str =
+    "this contact's keys look older than ones already seen: your texts wait until the relay serves their current keys";
+
+/// Which note a start refused below the contact's version floor `floor`
+/// calls for: a floor above this build's own version (an older build
+/// installed over a newer one, design section 3.3) is today's "update this
+/// app"; any other, [`NOTE_PEER_BELOW_FLOOR`].
+pub(super) fn floor_note(versions: crate::version_floor::Versions, floor: u8) -> &'static str {
+    if floor > versions.own {
+        NOTE_PEER_NEWER
+    } else {
+        NOTE_PEER_BELOW_FLOOR
+    }
+}
 
 /// Which note a bundle (`responder` false) or a handshake (`responder`
 /// true) of `version`, which this build does not support, calls for: the
@@ -1218,6 +1244,7 @@ impl NetworkMessenger {
                 crate::network::far_wait_key(handle),
                 crate::failed_first::failed_first_key(&key),
                 switch_seen_key(&key),
+                crate::version_floor::version_floor_key(&key),
             ];
             also.extend(store.list_keys_with_prefix(&entry_namespace(&key))?);
             // Each index key with an empty last part is this contact's prefix
@@ -1372,6 +1399,9 @@ impl NetworkMessenger {
                 })?,
                 Err(CoreError::UnsupportedProtocolVersion { version, .. }) => {
                     set_note(self, peer, version_note(version, false))?
+                }
+                Err(CoreError::BelowVersionFloor { floor, .. }) => {
+                    set_note(self, peer, floor_note(self.core.versions(), floor))?
                 }
                 Err(CoreError::PeerIdentityMismatch) => {
                     self.update_meta(peer, |m| m.flags |= FLAG_IDENTITY_MISMATCH)?

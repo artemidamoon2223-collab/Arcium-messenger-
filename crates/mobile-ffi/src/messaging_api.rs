@@ -349,6 +349,7 @@ impl ArciumCore {
         Ok(match provisional {
             Some(p) => accept_first_message(
                 &identity,
+                self.versions(),
                 &mut store,
                 &mut messenger,
                 session_id,

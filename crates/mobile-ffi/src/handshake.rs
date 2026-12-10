@@ -283,11 +283,15 @@ impl RefusalReason {
     /// (`UnsupportedProtocolVersion` is not one: a handshake of another
     /// version or suite never gets here, `Envelope::decode` sets it apart as
     /// `UnsupportedHandshake`, refused with [`Self::UnsupportedVersion`].)
+    /// A handshake from a contact whose stored version floor is above this
+    /// build's own version is refused with [`Self::UnsupportedVersion`] too
+    /// (docs/PQ-VERSION-FLOOR-DESIGN.md, section 3.3).
     pub(crate) fn of(e: &CoreError) -> Option<Self> {
         match e {
             CoreError::OneTimePrekeyUnavailable { .. } => Some(Self::OneTimePrekeyUnavailable),
             CoreError::OneTimePrekeyRequired => Some(Self::OneTimePrekeyRequired),
             CoreError::StaleSignedPrekey => Some(Self::StaleSignedPrekey),
+            CoreError::BelowVersionFloor { .. } => Some(Self::UnsupportedVersion),
             _ => None,
         }
     }

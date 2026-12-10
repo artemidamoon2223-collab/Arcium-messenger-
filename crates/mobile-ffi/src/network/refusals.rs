@@ -68,6 +68,34 @@ impl NetworkMessenger {
         Ok(true)
     }
 
+    /// Queues the refusal that `e`, an error of recording `handshake` from
+    /// the pinned contact `peer`, calls for (`RefusalReason::of`), if any.
+    /// A refusal of reason 4 names the hash of the handshake's envelope
+    /// body, fill included, as for a handshake this build cannot parse
+    /// (`Envelope::UnsupportedHandshake`): that is what the initiator
+    /// compares for that reason (`take_refusal`). Reason 4 is given here
+    /// only for a contact whose stored version floor is above this build's
+    /// own version (docs/PQ-VERSION-FLOOR-DESIGN.md, section 3.3), and then
+    /// the user is told to update this app, only when a refusal is queued.
+    pub(super) fn refuse_handshake(
+        &self,
+        peer: [u8; 32],
+        handshake: &[u8],
+        e: &CoreError,
+    ) -> Result<(), CoreError> {
+        let Some(reason) = RefusalReason::of(e) else {
+            return Ok(());
+        };
+        if reason != RefusalReason::UnsupportedVersion {
+            self.queue_refusal(peer, handshake, reason)?;
+            return Ok(());
+        }
+        if self.queue_refusal(peer, &wire::padded_handshake_body(handshake), reason)? {
+            chat::set_note(self, &peer, chat::NOTE_PEER_NEWER_RESPONDER)?;
+        }
+        Ok(())
+    }
+
     /// Sends the queued refusals. A refusal stays queued, for the next round,
     /// when the relay refuses to store it (the initiator's mailbox is full),
     /// while the initiator waits after such a refusal (`held`), and when the

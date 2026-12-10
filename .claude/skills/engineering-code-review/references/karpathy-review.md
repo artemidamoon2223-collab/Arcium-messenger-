@@ -55,11 +55,10 @@ what is there. A verdict without a concrete reference is not a finding.
 
 ## Run what the verdicts depend on
 
-A local reviewer can run things; the old CI agent could not. Run the checks the
-change's `goal_driven` verdict depends on (`CLAUDE.md` «Команды проверки»,
-`delivery-checklist.md`) and cite the command and its result. Label claims as
-`CLAUDE.md` («Границы доказательств») defines. What you did not run stays a
-claim, not a result.
+Run the checks the change's `goal_driven` verdict depends on (`CLAUDE.md`
+«Команды проверки», `delivery-checklist.md`) and cite the command and its
+result. Label claims as `CLAUDE.md` («Границы доказательств») defines. What
+you did not run stays a claim, not a result.
 
 ## Findings, completion and unverified claims — keep them apart
 
@@ -106,24 +105,17 @@ only when asked.
 - **A rename is finished only when nothing still uses the old name.** When a
   change renames a heading, function, file, status word or command, grep the
   old name across `.claude/`, `docs/`, `README*` and `CLAUDE.md`. A live
-  reference left behind is a `surgical_changes` finding. (2026-11: #186
-  renamed a CLAUDE.md heading and missed a skill reference, fixed in #188;
-  #185 fixed five lines left stale by the relay PRs.)
+  reference left behind is a `surgical_changes` finding.
 - **"All", "every" or "none" in a PR or a report needs the command that
   checked it.** Quote the command and its output line, or narrow the claim
   to what was checked. An unbacked universal claim is a `goal_driven`
-  finding. (2026-11: #186 claimed every cited section still existed; the
-  first version of #193 claimed wider coverage than its tests, corrected in
-  27265c1.)
+  finding.
 - **A number is copied from the command that produced it.** A count, size
   or total in a PR, report or tracker row comes from that command's output
   (`grep -c '#\[test\]' <file>`, the `test result:` line), and the command is
-  named. A number from memory is a `goal_driven` finding. (2026-11: #222 and
-  the first draft of #224 said 17 and 10 new tests where there were 16 and 9.)
+  named. A number from memory is a `goal_driven` finding.
 - **Documentation states a rule as the code computes it.** Write the
   condition the code checks. A case derived from it ("setting the clock
   right rotates again") goes in only with a test that pins it or a trace
   worked through in the review; one with neither is a `goal_driven`
-  finding. (2026-11: the clock statements of #222 were wrong in three review
-  rounds in a row, `9d33e84`, `a38f1ce`, `b6c96cb`, until the text stated the
-  rule itself.)
+  finding.

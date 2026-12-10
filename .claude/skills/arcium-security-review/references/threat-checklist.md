@@ -16,12 +16,12 @@ Where: `crates/core-crypto/src/` — `x3dh.rs`, `ratchet.rs`,
 `ratchet/checkpoint.rs`, `hybrid.rs`, `spk_id.rs`, `session_handle.rs`,
 `refusal_mac.rs`; in `crates/mobile-ffi/src/`, `lib.rs` (the `ArciumCore`
 entry points, among them `establish_session_*`, `maintain_prekeys`,
-`make_handshake_refusal`, `identity_dh`), `handshake.rs` (the
-`ARCIUM_X3DH_FORMAT_V1` header and structures, the low-order check,
-`HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey record and
-rotation, the accepted-handshake record of option B, and the version, suite
-and flag checks both wire structures use) and `responder.rs` (answering a
-first contact).
+`make_handshake_refusal`, `identity_dh`), `handshake.rs` (the version-2
+wire structures `PREKEY_BUNDLE_V2` and `INITIATOR_HANDSHAKE_V2`, the
+version and suite check both go through and each one's flag check, the
+low-order check, `HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey
+record with its flags, rotation, and the accepted-handshake record of
+option B) and `responder.rs` (answering a first contact).
 
 - **Layer separation.** Messages use XChaCha20-Poly1305 and the Double Ratchet;
   PSI uses only RescueCipher (`CLAUDE.md`). Any use of `rescue` on the message

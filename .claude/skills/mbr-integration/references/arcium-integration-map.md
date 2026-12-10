@@ -11,15 +11,9 @@ bears on durable state.
 
 ## Part 1 — where Arcium's current state is read (category 1)
 
-This file keeps no per-mechanism copy of that state. The table it kept was
-checked at `de328a1`; at `d578295`, `git log --oneline de328a1..d578295 --
-crates/core-storage crates/core-protocol crates/core-crypto/src/ratchet.rs
-crates/mobile-ffi docs/S2-B2-DURABLE-MESSAGING.md docs/NET-MESSAGING.md`
-listed 85 commits (77 without merges) that had changed what it described, and
-its rows had drifted (the ACK row named two of the ways a
-text leaves the outbox; reset, cancel, delete and GONE notices came later).
-Read the state from the code and
-the specifications at your target SHA. `docs/S2-B2-DURABLE-MESSAGING.md`
+This file keeps no per-mechanism copy of that state: a copy drifts as the
+code changes, and nothing in the copy says so. Read the state from the code
+and the specifications at your target SHA. `docs/S2-B2-DURABLE-MESSAGING.md`
 ("S2-B2 §n") governs the durable layer, `docs/NET-MESSAGING.md` ("NET §n")
 the network layer and history; where they and the code disagree, the code
 wins.
@@ -131,8 +125,9 @@ cached (S2-B2 §3).
 2. **Un-zeroized secrets.** Serializing ratchet state puts the root key and
    chain keys in a byte buffer. Without `Zeroizing` that is a regression against
    the wiping key types of `DoubleRatchet` (`core-crypto/src/ratchet.rs`, the
-   `Zeroizing` aliases and `ZeroizeOnDrop`). This exact class of defect (M1) was
-   found in PR #81 by adversarial review.
+   `Zeroizing` aliases and `ZeroizeOnDrop`). This class of defect has been
+   found in this code before (tracker F-8 and A-3,
+   `docs/SECURITY-FINDINGS.md`).
 3. **Silent no-op anchor.** A `NullAnchor` must be documented as providing no
    rollback resistance, and the store must record which anchor mode produced a
    committed generation, so modes cannot be mixed.

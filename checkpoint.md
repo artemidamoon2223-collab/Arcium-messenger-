@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-10 UTC (after D-333), by the Builder chat "Arcium 1.5" (013Fd9vymwRXtwYvBPeJhpLY), successor of "Arcium 1.4" (D-325; read D-325 and D-326 after D-165..168)
+Updated: 2026-12-10 UTC (after D-334), by the Builder chat "Arcium 1.5" (013Fd9vymwRXtwYvBPeJhpLY), successor of "Arcium 1.4" (D-325; read D-325 and D-326 after D-165..168)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,18 +19,18 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-334.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-335.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `409d89b0a7b2ac18f252b595aa81666cf893f009` (merge of PR #316, classifier test gaps, by Builder 1.3, 2026-12-10, D-324; #315 QC loop removed `3d6dc86` (D-321); #314 `77a5d14` (D-319); earlier merges: D-201 to D-316)
+- `main` = `92d4c93fbcfb31110a9fd3ff44f35a98ed7476bd` (merge of PR #317, the version-3 design, 2026-12-10, D-334; #316 `409d89b` (D-324); #315 `3d6dc86` (D-321); earlier merges: D-201 to D-319)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open PR: **#317** (docs only, rung 1, ready), the version-3 design, head `9296733` (D-327..D-333): three fresh checks no blocker; Arcium 2 NEEDS_DISCUSSION (reviewer APPROVE, controller could not re-run four runs; the Builder re-ran them, same lines; R317-1..3 fixed). Builder advises merge after green CI, no second Arcium 2. Merge only on «Мерж 317». To ask before the switch PR: the migration answers for version 3.
+- No open PR. #317 merged (D-334): the version-3 design on `main` (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а, Р66 б, Р69 а, Р70 а). NEXT (design section 15, step 2): the floor and the hold as the first code PR (rung 4, Arcium 2, «Мерж N»). Before the switch PR: the Owner's migration answers for version 3.
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320). #312 merged (D-314); its code = first code PR of version 3 («Р66 б»).
-- For the Owner, any time: archive the #309 and #312 Arcium 2 chats; delete merged branches.
-- NOW for 1.5 (Owner, D-322, D-325): version 3 (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а): design PR first, Arcium 2, then code, the floor's code first («Р66 б»). Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.
+- For the Owner, any time: archive the #309, #312 and #317 Arcium 2 chats; delete merged branches.
+- NOW for 1.5 (Owner, D-322, D-325): version 3: design merged (#317); code next, the floor's code first («Р66 б»), then core-crypto, then the switch. Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.
 - PQ handshake order «Р54 а» (D-260, #304 §10): steps 1–3 done (#304, #305, #306); (4) the switch: done, #309; (5) stored contact floor: design merged #312, code with version 3; (6) docs and tracker: tracker done (#311).
 - PQ decisions «К1 а»–«К4 а» (D-259). Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
 - After that, «Р52 а» (D-258): "laws and release" section (Duet research received, D-285: Play CSS, reports under E2EE; report contents = Owner decision), facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.

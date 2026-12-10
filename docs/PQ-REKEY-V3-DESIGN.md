@@ -16,17 +16,27 @@ that can be reviewed before any code is written:
   the first installation by anyone other than the owner.
 - **Т3 а.** ML-KEM-1024, as in the first contact.
 - **Т4 а.** Every 50 messages or every 7 days, whichever comes first.
-- **Т6 а.** No sites are opened to check figures about other protocols.
+- **Т6 а.** No sites are opened to check the figures of Signal's SPQR.
 - **Р66 б** (2026-12-09). The code of the floor design is the first code PR
   of this work.
-- **Т5 is open**: how devices move from version 2 to version 3 (section
-  10). Sections 1 to 9 do not depend on it.
+- **Open, for the owner:** Т5, asked as Р69: how devices move from version 2
+  to version 3 (section 10); and Р70: whether the rekey's transcript also
+  names the version, the suite and the two identity keys (section 5.1).
+  Sections 1 to 9 do not depend on Т5.
 
 Inputs: the research chat's draft, second edition (2026-12-08, against
 `main` `6fd7e5c`), with its ProVerif models and its executable sketch, copied
-unchanged into `pq-rekey-v3-models/`; the reference pack of the owner's
-research assistant on Apple's PQ3 (2026-12-09; section 13). Reviews so far:
-none of this text.
+unchanged into `pq-rekey-v3-models/`; two reference packs of the owner's
+research assistant (2026-12-09 and 2026-12-10) on Apple's PQ3 and on binding
+a KEM's public values into a key derivation (sections 5.1 and 13).
+
+Reviews so far, none of them a proof: one fresh-context reading of the first
+text (2026-12-10). It found no way for the two sides to end with different
+secrets, and six points that are taken into this text: a relay that drops
+the rekey's messages (sections 1, 8.5, 14), the cost of a malformed control
+block to its sender (4.2), the control type values (4.2), where sizes are
+checked (4.3), the clock (8.4), and claims that said more than their
+evidence (6, 12, 14).
 
 Evidence labels are those of `CLAUDE.md`. Where a statement about a standard
 or a paper is from memory or from someone else's summary, it says so.
@@ -53,6 +63,14 @@ Version 3 does not provide, and section 14 repeats this:
 
 - healing against an adversary who holds stolen state and keeps interfering
   with the traffic (true of the X25519 ratchet too);
+- **healing when the rekey's own messages do not arrive.** The offer and the
+  answer are separate messages that can be recognised by their size and
+  rhythm (section 11). Whoever can drop or hold back envelopes, the relay
+  first of all, can keep a rekey from completing while the conversation goes
+  on. The X25519 ratchet has no such weakness: its new keys ride in every
+  message, so it cannot be stopped without stopping the conversation.
+  Version 3 makes this visible on the initiator's device (section 8.5); it
+  does not prevent it;
 - healing by a rekey whose own unused secret was stolen with the state: the
   next one heals;
 - post-quantum authentication;
@@ -62,8 +80,8 @@ Version 3 does not provide, and section 14 repeats this:
 
 | Fact | Where | Label |
 |---|---|---|
-| Root step: `HKDF-SHA256(salt = rk, ikm = dh_out, info = "DoubleRatchet/RootKDF/v1")`, 64 bytes of output split into the new root key and a chain key. A DH ratchet step makes two: the receiving chain, then, with a new key pair, the sending chain. Both are made before the message that caused the step is decrypted. | `crates/core-crypto/src/ratchet.rs:639-650`, `:541-561`, `:374-384` | SOURCE_VERIFIED |
-| The header is `dh(32) ‖ pn(4) ‖ n(4)`, clear, and is the AEAD's associated data after the 64-byte session AD. | `ratchet.rs:137-162`, `:68`, `:364`, `:707-712` | SOURCE_VERIFIED |
+| Root step: `HKDF-SHA256(salt = rk, ikm = dh_out, info = "DoubleRatchet/RootKDF/v1")`, 64 bytes of output split into the new root key and a chain key. A DH ratchet step makes two: the receiving chain, then, with a new key pair, the sending chain. Both are made before the message that caused the step is decrypted. | `crates/core-crypto/src/ratchet.rs:639-650`, `:541-562`, `:374-384` | SOURCE_VERIFIED |
+| The header is `dh(32) ‖ pn(4) ‖ n(4)`, clear, and is the AEAD's associated data after the 64-byte session AD. | `ratchet.rs:136-162`, `:68`, `:364`, `:707-712` | SOURCE_VERIFIED |
 | Decrypt keeps a state change only if the message authenticates: every field is copied first and put back on any error. | `ratchet.rs:337-355`, `:462-490`, `:617-628` | SOURCE_VERIFIED |
 | A stored skipped key is tried before anything else; skipped keys are held by (peer ratchet key, position). | `ratchet.rs:366-372` | SOURCE_VERIFIED |
 | A far skip derives up to 100,000 chain keys per chain before the message authenticates. | `ratchet.rs:52`, `:307-314`, `:499-532` | SOURCE_VERIFIED |
@@ -73,12 +91,13 @@ Version 3 does not provide, and section 14 repeats this:
 | A commit writes that record, under the condition that the store still holds its predecessor, together with the side writes in one conditional write; only then is the copy installed and the output released. | `durable.rs:928-998` | SOURCE_VERIFIED |
 | Send: stage the encryption, then the outbox record and the send-id record as side writes, then commit. Receive: a duplicate is recognised by message id before any decryption; then stage, an inbox record from the staged output, commit. | `crates/core-protocol/src/messaging.rs:608-634`, `:675-760`; `messaging/helpers.rs:29-45` | SOURCE_VERIFIED |
 | The first message of a responder session goes through the same decrypt. | `durable.rs:1041-1047` | SOURCE_VERIFIED |
-| `PAYLOAD_V2` inside the AEAD: `type(1) ‖ len(2) ‖ content ‖ zero fill`, types 5 TEXT, 6 RECEIPT, 7 OPEN, 8 GONE; the fill makes the envelope one of eight sizes from 256 to 32,768 bytes; a message costs 117 bytes besides its payload, and the payload's own header 3. | `crates/mobile-ffi/src/network/wire.rs:68-71`, `:85`, `:95-100`, `:267-295`, `:301-322` | SOURCE_VERIFIED |
-| A text or an OPEN is answered with a receipt when it is accepted, and again when it arrives again; it stays in its sender's outbox, retransmitted, until that receipt. A receipt or a GONE leaves the outbox once the relay accepted it. A GONE abandons only texts. | `network/inbox.rs:460-519`, `:574-583`; `network/outbox.rs:203-210` | SOURCE_VERIFIED |
+| `PAYLOAD_V2` inside the AEAD: `type(1) ‖ len(2) ‖ content ‖ zero fill`, types 5 TEXT, 6 RECEIPT, 7 OPEN, 8 GONE; the fill makes the envelope one of eight sizes from 256 to 32,768 bytes; a message costs 117 bytes besides its payload, and the payload's own header 3. A payload whose first byte is 1 to 4 is read as the older `PAYLOAD_V1`, with no check of its size. | `crates/mobile-ffi/src/network/wire.rs:68-76`, `:85`, `:95-100`, `:267-295`, `:301-335` | SOURCE_VERIFIED |
+| A received payload is checked for its size where it is decoded, and it is decoded the same way when its message is accepted and later from the stored inbox record. | `wire.rs:305-307`; `network/inbox.rs:451`, `:468` | SOURCE_VERIFIED |
+| A text or an OPEN is answered with a receipt when it is accepted, and again when it arrives again; it stays in its sender's outbox, retransmitted, until that receipt. A receipt or a GONE leaves the outbox once the relay accepted it. A GONE abandons only texts. A payload of an unknown type is acknowledged locally and never answered. | `network/inbox.rs:460-519`, `:574-583`; `network/outbox.rs:203-210` | SOURCE_VERIFIED |
 | ML-KEM-1024 through the `ml-kem` crate (0.3.4): a received encapsulation key is checked as FIPS 203 section 7.2 requires before it is used; a secret is kept as its 64-byte seed. | `crates/core-crypto/src/x3dh_v2.rs:27-28`, `:54`, `:112-125`, `:181-197`, `:206-209` | SOURCE_VERIFIED |
 | The version and suite bytes are in the signed prekey object, in the transcript and in the root key's `info`. | `x3dh_v2.rs:268`, `:361`, `:595`; labels `:64-70` | SOURCE_VERIFIED |
-| A build accepts exactly one (version, suite) pair, (2, 2). | `crates/mobile-ffi/src/handshake.rs:63-64` | SOURCE_VERIFIED |
-| Times that matter across restarts are read from this device's wall clock as the distance between two readings, in either direction. | `crates/mobile-ffi/src/prekeys.rs:125`, `:452-457`; `docs/NET-MESSAGING.md` section 8, "Clocks" | SOURCE_VERIFIED |
+| A build accepts exactly one (version, suite) pair, (2, 2); a handshake of another pair from a pinned contact is refused with reason 4. | `crates/mobile-ffi/src/handshake.rs:63-68`; `network/inbox.rs:92-106` | SOURCE_VERIFIED |
+| The signed prekey's rotation, the early rotation after failed first messages and the wait after the switch read this device's wall clock as the distance between two readings, in either direction. The far-skip wait reads the same clock one way only. | `crates/mobile-ffi/src/prekeys.rs:452-457`; `failed_first.rs:223`; `network/chat.rs:1910`; `network/far_skip.rs:204` | SOURCE_VERIFIED |
 
 ## 3. Version 3 in one paragraph
 
@@ -93,8 +112,9 @@ the first message of every new chain of the initiator with the mixing step
 first and with the ordinary step second. From the mixing step on, every root
 key descends from the KEM secret. Nothing on the wire says that a switch
 happened: the clear header does not change, and the offer and the answer
-travel inside the ciphertext. A lost or late offer or answer only delays the
-switch.
+travel inside the ciphertext. An offer or an answer that arrives late only
+delays the switch; one that never arrives is made again; while none arrives,
+there is no rekey (section 8.5).
 
 ## 4. Formats
 
@@ -107,8 +127,8 @@ All integers big-endian, all structures fixed width, as in version 2.
   rekey) · XChaCha20-Poly1305 · HKDF-SHA256.
 
 Version 3 needs its own version byte for three reasons. A device must know,
-from authenticated data, that its contact understands the control block of
-4.2: a version-2 build would discard every version-3 plaintext as an unknown
+from authenticated data, that its contact understands the control prefix of
+4.2: a version-2 build would take the prefix for the first byte of a
 payload. A session never changes version (Rule S of the floor design), so
 the rekey cannot be switched on inside a version-2 session. And a version
 names exactly one set of algorithms and their uses (rule 1 of the version-2
@@ -137,8 +157,9 @@ root                      info = "arcium/x3dh-root/v3"(19) ‖ 0x03 ‖ 0x03 ‖
   1773 bytes and no envelope is larger than before.
 - A version-2 build answers a version-3 handshake with a refusal of reason 4
   and treats a version-3 bundle as unsupported, as it does for any other
-  version (`crates/mobile-ffi/src/handshake.rs:63-64`;
-  `docs/NET-MESSAGING.md` section 6, "Reason 4, unsupported version").
+  version (`crates/mobile-ffi/src/handshake.rs:63-68`;
+  `network/inbox.rs:92-106`; `docs/NET-MESSAGING.md` section 6, "Reason 4,
+  unsupported version").
 
 ### 4.2 The ratchet plaintext
 
@@ -146,7 +167,7 @@ The clear header (40 bytes) and the associated data do not change.
 
 ```text
 RATCHET_PLAINTEXT_V3 (what the AEAD encrypts)
-   0   1  ctl_type     0x00 none · 0x01 PQ_OFFER · 0x02 PQ_ANSWER
+   0   1  ctl_type     0x00 none · 0x11 PQ_OFFER · 0x12 PQ_ANSWER
    1   …  ctl_body     0 bytes · 1573 bytes · 1572 bytes
    …   …  payload      PAYLOAD_V2, layout unchanged
 
@@ -163,21 +184,33 @@ inside the existing copy-and-put-back of decrypt (`ratchet.rs:337-355`) and
 inside one staged transition, and the layers above never see a control
 block.
 
+The three values of `ctl_type` are none of the payload type bytes of either
+layout (1 to 4 and 5 to 8), so a control prefix can never be read as the
+start of a payload, nor a payload as a control prefix. No such mix-up can be
+reached anyway (a version-2 session and a version-3 session never share a
+key: Rule V); the values keep it so if a later change opened a way.
+
 What `decrypt` does with a prefix it cannot use. The message authenticated,
 so it came from the peer; in every case below its key is used and the state
 advances, as for any accepted message:
 
-- **Malformed**: an empty plaintext, a `ctl_type` other than 0, 1 or 2, or a
-  plaintext shorter than the body of its type. Nothing of it is applied and
-  an empty payload is returned, which the network layer discards as an
-  unknown payload (`inbox.rs:511-517`). A plaintext of version 2 on a
-  version-3 session ends here (its first byte is a payload type, 5 to 8).
+- **Malformed**: an empty plaintext, a `ctl_type` other than `0x00`, `0x11`
+  or `0x12`, or a plaintext shorter than the body of its type. Nothing of it
+  is applied and an empty payload is returned, which the network layer
+  discards as an unknown payload (`network/inbox.rs:511-517`). A plaintext
+  of version 2 on a version-3 session ends here.
 - **Well-formed but not applicable**: a PQ_OFFER received by the initiator
   or a PQ_ANSWER received by the responder; a `key_type` other than `0x03`;
   an `ek` that fails the check of FIPS 203 section 7.2
   (`PqPublicKey::from_bytes`, `x3dh_v2.rs:181-197`); an `offer_id` the rules
   of section 6 do not accept. The control block is ignored and the payload
   is returned.
+
+What a malformed block costs, and whom: its sender. An unknown payload is
+never answered with a receipt, at its first arrival or later
+(`network/inbox.rs:511-517`, `:574-583`), so the sender keeps retransmitting
+that message until it replaces or gives up the carrier (section 8.3). Only a
+faulty or malicious peer sends one, and it harms its own rekey.
 
 Refusing such a message instead (an error, the state put back) was
 considered. It changes nothing for security: only the peer can send one. It
@@ -203,17 +236,24 @@ any other message: 118 bytes besides its payload instead of 117
 - A text of up to 135 bytes still makes a 256-byte envelope (136 today); the
   largest content of one message is 32,647 bytes (32,648 today); the limit
   of a conversation text (16 KiB) is not touched.
-- The network layer computes a payload's fill before encryption
-  (`wire.rs:267-295`), so it has to know the length of the prefix the
-  encryption will add: 1, 1574 or 1573 bytes, a constant per kind of
-  message. On receipt, a payload is well-formed only if the envelope it
-  implies is one of the eight sizes: 118 bytes plus its length, or for
-  REKEY the two carrier lengths above.
-- A payload a version-2 build stored stays readable by the version-2 rule
-  (117 bytes plus its length), if such records can remain after the move to
-  version 3 (section 10: under a hard switch the inbox is kept). The two
-  rules cannot both hold for one length, since no two of the sizes are one
-  byte apart.
+- **Sending.** The network layer computes a payload's fill before
+  encryption (`wire.rs:267-295`), so it has to know the length of the prefix
+  the encryption will add: 1, 1574 or 1573 bytes, a constant per kind of
+  message it sends.
+- **Receiving.** Today the size rule is checked on the decrypted payload
+  (117 bytes plus its length must be one of the eight sizes), at acceptance
+  and again whenever the stored inbox record is decoded (section 2). In
+  version 3 the layers above the ratchet do not see the prefix, so they
+  cannot tell its length from the payload. The rule therefore moves to
+  where the length is known: the network layer checks the envelope of a
+  message before it decrypts it, and drops one that is not one of the eight
+  sizes like any message that does not decrypt. A payload is then checked
+  only for a `len` inside it and a zero fill. Records a version-2 build
+  stored stay readable (their size was checked when they were accepted),
+  and the rule is the same for a session of either version. INFERRED: a
+  change of the code PR, stated here because 4.2 forces it.
+- A REKEY payload in a message without a control block changes nothing: it
+  is answered with a receipt, like OPEN.
 
 ## 5. Key schedule
 
@@ -263,9 +303,6 @@ count of the mixing steps this session has made, starting at 0.
   of that moment was made before the mixing step and stays as exposed as it
   was until the responder's next DH ratchet step, which is the one it makes
   on receiving the initiator's mixed chain.
-- `th` puts the encapsulation key and the ciphertext into the derivation, so
-  the new root key is bound to both whatever ML-KEM itself guarantees
-  (the same reason as the transcript of the version-2 design, section 5).
 - Skipped message keys need no change: they are held by ratchet key and
   position, and a chain's keys descend from whichever step made the chain.
 
@@ -281,10 +318,82 @@ this document shows.
 
 **The AEAD does not commit to its key** (XChaCha20-Poly1305): a ciphertext
 can be built that authenticates under two chosen keys. Only the peer could
-build one that passes both attempts of the responder, the order of the
-attempts is fixed, and the result would be a session the peer itself can no
-longer follow; a third party cannot, since it knows neither key. Named
-because trial decryption is where this class of problem lives.
+build one that passes both attempts of the responder, since a third party
+knows neither key; the order of the attempts is fixed, so the responder
+still does one defined thing; and the peer gains nothing by it, since it
+holds both keys anyway. Named because trial decryption is where this class
+of problem lives.
+
+### 5.1 What the new root key is bound to
+
+The owner asked two questions on 2026-12-10, after a reference pack on
+binding a KEM's public values into a key derivation (Trail of Bits' review
+of SimpleX, findings TOB-SMPLXCHAT-1 and -9; Bhargavan, Jacomme, Kiefer and
+Schmidt on PQXDH, USENIX Security 2024, sections 4.1.2 and 5.4; Fiedler and
+Günther, PKC 2025; all as that pack quotes them, NOT_VERIFIED by the
+Builder). The pack's own summary: no practical attack exists with ML-KEM;
+with the public key and the ciphertext in the derivation, the argument no
+longer rests on a binding property of the KEM.
+
+**Does the derivation of each new root key take the KEM public key and the
+ciphertext of that rekey, and the version and the suite?**
+
+- The encapsulation key and the ciphertext: yes, directly. `th` covers the
+  offer id, the key type byte, the encapsulation key and the ciphertext, and
+  `th` is in the `info` of the mixing step, with the count of mixing steps.
+  This is what the pack's sources advise.
+- The version and the suite: not directly. They reach the new root key in
+  two ways. Through the old root key, the salt of the mixing step: it
+  descends from the first contact's root key, whose `info` holds the version
+  byte, the suite byte and the hash of a transcript with both pinned cards,
+  every public key of the first contact and its ciphertext
+  (`x3dh_v2.rs:576-596`; in version 3 with the bytes and labels of 4.1). And
+  through the labels of `th` and of the mixing step, which end in `v3`. The
+  two identity keys are also the associated data of every message.
+- **Proposed, not part of the design until the owner says so (Р70):** name
+  them in `th` itself, as the first contact's transcript does:
+
+  ```text
+  th = SHA-256("arcium/pq-rekey-transcript/v3"(29) ‖ 0x03 ‖ 0x03
+               ‖ 0x01 ‖ IK_A(32) ‖ 0x01 ‖ IK_B(32)
+               ‖ offer_id(4) ‖ 0x03 ‖ ek(1568) ‖ ct(1568))
+  ```
+
+  The version byte, the suite byte, and the two identity keys in the order
+  of the session's associated data, each with its key type byte (rule 4 of
+  the version-2 design). Cost: 68 more bytes hashed per rekey; nothing
+  changes on the wire or in the stored state, since the ratchet is given the
+  session's associated data with every call. It thwarts no known attack. It
+  makes the binding to the version, the suite and the identities direct
+  where it is now inherited, which is what TOB-SMPLXCHAT-9 asks of a
+  derivation and what a reviewer will look for. The hash of the whole first
+  contact, which the same review calls the ideal, would need 32 more bytes
+  kept with every session; not proposed. The ProVerif models have none of
+  this: the added values are constants of a session.
+
+**Does each side build the transcript from what it holds, not from what it
+was sent?**
+
+- **Version 2, the first contact: yes.** The responder computes its signed
+  prekey, its ML-KEM prekey and its one-time prekey again from the secrets
+  it holds, takes its own card and the initiator's pinned card from its
+  store, and takes from the handshake only what it cannot hold: the
+  initiator's ephemeral key and the ciphertext (`x3dh_v2.rs:521-536`). The
+  id of the one-time prekey is read from the handshake, which is answered
+  only if that id is the one held
+  (`crates/mobile-ffi/src/responder.rs:32-37`, `:79`). The initiator uses
+  its own card, its own ephemeral key and the ciphertext it made, the
+  responder's pinned card, and from the bundle the three prekeys and the
+  id, after the bundle's identity and signing keys equalled the pinned card
+  and its signature verified (`x3dh_v2.rs:422-427`, `:438-452`).
+  SOURCE_VERIFIED.
+- **Version 3, the rekey: the same rule.** The initiator computes `th` from
+  the encapsulation key of its own seed and from the ciphertext it received;
+  the responder from the encapsulation key it stored when it accepted the
+  offer and from the ciphertext it made; each from its own record of the
+  offer id. What either side takes from the wire arrived inside an
+  authenticated ratchet message. A requirement on the code, with a test
+  (section 15).
 
 ## 6. Rules
 
@@ -295,7 +404,7 @@ ratchet state records which it is (section 7).
 **An offer is due** when all of these hold:
 
 1. the session has received from the peer (it has a receiving chain);
-2. no pending secret is held (**rule 1**);
+2. no pending secret is held (**rule A**);
 3. either no offer is outstanding and
    - 50 or more ratchet messages were sent or received since the last
      switch (since the session began, before the first), or
@@ -312,7 +421,7 @@ key pair; the seed and the time are stored, replacing an outstanding seed,
 which is wiped.
 
 **Responder on PQ_OFFER**: if `offer_id` is above the last one it answered
-(**rule 2**) and above the one it still owes an answer to, it stores
+(**rule B**) and above the one it still owes an answer to, it stores
 `(offer_id, ek)` as owed, in place of an earlier owed one. Nothing secret
 yet.
 
@@ -328,7 +437,9 @@ Decapsulation does not fail on a ciphertext of the right length (ML-KEM
 rejects implicitly); the control block is authenticated by the ratchet, so a
 ciphertext the responder did not send cannot arrive.
 
-**Rule 3** is the order of the responder's two attempts in section 5.
+**Rule C** is the order of the responder's two attempts in section 5.
+
+(The letters keep these apart from rules 1 to 5 of the version-2 design.)
 
 Each of the three rules is needed. The executable sketch
 (`pq-rekey-v3-models/sim_v3.py`) loses a genuine message within its first 8
@@ -345,9 +456,12 @@ initiator sends after its switch is under the mixed chain or a later one,
 which the responder cannot read without making the mixing step first. The
 responder replaces its secret only when it answers a newer offer, so it
 still holds the same secret when the mixed chain arrives. INFERRED from the
-rules; the sketch's assertions (no genuine message fails, both sides end
-with the same `pq_epoch`) held in every run, and the ProVerif models prove
-agreement for two rekeys in a symbolic model (section 12).
+rules. The sketch's assertions (no genuine message fails, both sides end
+with the same `pq_epoch`) held in every run, also in a variant with offers
+repeated as fast as every tick (section 12). The research chat reports that
+ProVerif proved, for two rekeys in a symbolic model, that the responder
+switches only to a secret and a root key the initiator switched to
+(section 12; not run here).
 
 **Why only the initiator offers.** A fresh secret from one side heals a past
 theft on either side, and with one offering side there are never two offers
@@ -362,12 +476,13 @@ to order.
 | a pending secret, on either side | that rekey does not heal; the next one does |
 
 The seed lives from the offer until its answer is accepted or the offer is
-replaced. The pending secret lives from the answer until the switch, or on
-the responder until it answers a newer offer. Neither has a time limit of
-its own: a side cannot drop a pending secret alone, because the other may
-switch with it at any time, and the two clocks are not the same clock. In a
-conversation with no texts, one offer and one answer are exchanged after 7
-days, and the secret then waits on both devices for the next message.
+replaced: at most 24 hours and the wait for the next round. The pending
+secret lives from the answer until the switch, or on the responder until it
+answers a newer offer. It has no time limit of its own: a side cannot drop
+it alone, because the other may switch with it at any time, and the two
+clocks are not the same clock. In a conversation with no texts, one offer
+and one answer are exchanged after 7 days, and the secret then waits on both
+devices for the next message.
 
 **Counters do not wrap.** At `offer_id` or `pq_epoch` = 2^32 - 1 no further
 offer is made.
@@ -375,10 +490,15 @@ offer is made.
 **The numbers of Т4 а.** The count is of ratchet messages in both
 directions, service messages included, because the ratchet cannot tell a
 text from a receipt. In a conversation of texts and their receipts, 50 such
-messages are about 25 texts: a rekey somewhat more often than "every 50
-messages", never less often. The three thresholds (50 messages, 7 days, 24
-hours) are constants of the initiator's own rule; changing them later
-changes no format and needs no agreement with the peer.
+messages are about 25 texts. So an offer comes somewhat earlier than "every
+50 messages", never later. The switch follows the offer only once the answer
+has arrived and the conversation has turned once more (section 5): until
+then messages keep going out under the old chains, however many they are.
+The 7 days count from the last offer, so after a rekey that took longer than
+7 days to complete, the next offer is due at the first message after the
+switch. The three thresholds (50 messages, 7 days, 24 hours) are constants
+of the initiator's own rule; changing them later changes no format and needs
+no agreement with the peer.
 
 ## 7. State
 
@@ -393,20 +513,25 @@ changes no format and needs no agreement with the peer.
 | time of the last offer, or of the session's start (seconds) | 8 | initiator |
 | last `offer_id` | 4 | initiator |
 | outstanding seed, optional | 64 | initiator |
+| offers made since an answer was last accepted | 4 | initiator |
+| whether the peer was heard since the last offer | 1 | initiator |
 | last answered `offer_id` | 4 | responder |
 | owed `(offer_id, ek)`, optional | 4 + 1568 | responder |
 
-- The largest record grows by about 1.7 KB (a responder that owes an
-  answer), to about 139 KB; `RATCHET_CHECKPOINT_MAX_LEN` and with it
+- The largest record grows by about 1.7 KB (a responder that owes an answer
+  and holds a pending secret from an earlier one, which it may), to about
+  139 KB; `RATCHET_CHECKPOINT_MAX_LEN` and with it
   `SESSION_CHECKPOINT_MAX_LEN` follow. The exact layout, with presence
   flags as today, is the code PR's.
 - Structural rules, checked on encode and decode like today's
   (`ratchet/checkpoint.rs`, "Accepted states"): an initiator's record has no
   owed entry, a responder's no seed; a seed and a pending secret are never
   both present; a seed's `offer_id` is the last one; an owed `offer_id` is
-  above the last answered one; a pending `offer_id` is not above the last
-  offered (initiator) or answered (responder) one; a state that has not
-  received holds none of the optional fields.
+  above the last answered one; a pending `offer_id` equals the last offered
+  (initiator) or the last answered (responder) one; a state that has not
+  received holds none of the optional fields. The role must equal the role
+  the session record already stores (`core-protocol/src/checkpoint.rs:20`);
+  a record where the two differ is refused.
 - The seed and `SS` are wiping types like every other secret of the ratchet
   (`ratchet.rs:164-183`), are part of the copy decrypt makes and puts back,
   and are wiped where section 6 says.
@@ -431,11 +556,12 @@ changes no format and needs no agreement with the peer.
   section 5. They take no clock: the one stored time is set when the
   initiator's ratchet is made (`init_alice` takes the time of the session's
   start) and when an offer is made.
-- Two read-only questions for the layer above: whether an offer is due at
-  `now`, and whether an answer is owed.
+- Read-only questions for the layer above: whether an offer is due at
+  `now`; whether an answer is owed; whether an offer is outstanding; whether
+  a pending secret is held; whether the rekey is overdue (8.5).
 
-The schedule's thresholds live here with the state they read. Rule 1 and
-rule 2 are enforced here and cannot be bypassed by a caller.
+The schedule's thresholds live here with the state they read. Rule A and
+rule B are enforced here and cannot be bypassed by a caller.
 
 ### 8.2 `core-protocol`
 
@@ -453,13 +579,14 @@ rule 2 are enforced here and cannot be bypassed by a caller.
   (`messaging.rs:914-973`): either the offer and its carrier, or neither.
   Whether a carrier is sent again is then decided by the state (an offer is
   outstanding, or it is not), not by a repeated call with the same id.
-- A carrier's client id is in a reserved space (first byte `q`, refused to
-  the exported `send_message` like the ids of `wire::client_id`) and is
-  unique per carrier: `offer_id` starts again in the next session with the
-  same contact, while send-id records are kept per contact and never
-  deleted (`messaging.rs:800-804`; `network/inbox.rs:572-573`), so the id
-  is made from the carrier's message id, after staging. OPEN solved the
-  same problem with a tag of its handshake (`wire.rs:385-391`).
+- A carrier's client id is in a reserved space (first byte `q`, then the
+  kind, refused to the exported `send_message` like the ids of
+  `wire::client_id`) and is unique per carrier: `offer_id` starts again in
+  the next session with the same contact, while send-id records are kept
+  per contact and never deleted (`messaging.rs:800-804`;
+  `messaging/removal.rs:62`; `network/inbox.rs:572-573`), so the id is made
+  from the carrier's message id, after staging. OPEN solved the same
+  problem with a tag of its handshake (`wire.rs:385-391`).
 
 INFERRED: these are design statements read against the cited code; no code
 exists.
@@ -468,69 +595,118 @@ exists.
 
 - **When.** Once per round, after the round's messages were processed and
   before the outbox is published, for every session: if an offer is due or
-  an answer is owed, and no earlier carrier of that session is still
-  unacknowledged in its outbox, the carrier is committed. No user action is
-  needed, only rounds.
-- **One carrier in flight per session.** This is the limit on answers the
-  research draft left open, and it also keeps offers from piling up. A
-  carrier is the only message this device makes by itself and keeps
-  retransmitting until a receipt: without the limit, a contact that sends
+  an answer is owed, the carrier is committed. No user action is needed,
+  only rounds.
+- **A carrier is an ordinary durable message**: committed with the state
+  change, retransmitted with the usual waits (which grow to 5 minutes:
+  `crates/mobile-ffi/src/network.rs:324`), recognised as a duplicate by its
+  id, and it leaves the outbox on the peer's receipt. The receiver answers a
+  REKEY payload as it answers OPEN (`network/inbox.rs:472-478`): a receipt,
+  and again, at most once a minute, when it arrives again.
+- **At most one carrier per session is pending, and the newest replaces.**
+  A carrier is the only message this device makes by itself and keeps
+  retransmitting until a receipt, so without a limit a contact that sends
   offer after offer and never acknowledges an answer could fill the outbox
   with answers, and an initiator whose contact is offline for a month would
-  add an offer a day. With it, at most one 2048-byte carrier per session is
-  pending and retransmitted (with the usual waits, which grow to 5 minutes:
-  `crates/mobile-ffi/src/network.rs:324`). The responder keeps only the
-  newest offer it owes (section 6).
-- **A carrier is an ordinary durable message**: committed with the state
-  change, retransmitted with the usual waits, recognised as a duplicate by
-  its id, and it leaves the outbox on the peer's receipt. The receiver
-  answers a REKEY payload as it answers OPEN (`inbox.rs:472-478`): a receipt,
-  and again when it arrives again.
-- **GONE.** Today a GONE abandons only texts (`inbox.rs:493-510`). It must
-  abandon a named carrier too, or a carrier whose key the peer no longer has
-  would be sent for ever. An abandoned offer stays outstanding in the state
-  and is replaced after 24 hours; after an abandoned answer the responder
-  keeps its secret, which the answer to the next offer replaces.
+  add an offer a day. So:
+  - before a new offer is made, the carrier of the earlier one, if it is
+    still in the outbox, is abandoned; the same for a new answer and the
+    carrier of the earlier answer. Abandoning the earlier answer is safe:
+    a newer offer exists only if the initiator did not take the earlier
+    answer, and it will ignore it now (section 6);
+  - a carrier that the state shows is no longer needed is taken out of the
+    outbox whether or not its receipt came: an offer carrier while no offer
+    is outstanding (its answer was accepted), an answer carrier on a
+    responder that holds no pending secret (the switch happened).
+
+  The responder keeps only the newest offer it owes (section 6). This is
+  the limit on answers the research draft left open.
+- **GONE.** Today a GONE abandons only texts (`network/inbox.rs:493-510`).
+  It must abandon a named carrier too, or a carrier whose key the peer no
+  longer has would be sent until it is replaced. An abandoned offer stays
+  outstanding in the state and is replaced after 24 hours; after an
+  abandoned answer the responder keeps its secret, which the answer to the
+  next offer replaces.
 - **What costs nothing new.** A contact can make this device send one
   2048-byte answer per 2048-byte offer it sends, and encapsulate once: no
   more than it can already cause with texts, each of which is decrypted,
   stored and answered with a receipt.
 - A carrier is never sent on a session that has not received (an offer is
-  not due there) and so never on a session the floor design holds back.
+  not due there) and so never on a session the floor design holds back. A
+  reset or a conflict resolution abandons every pending message of the
+  session, carriers included (`network/chat.rs:1474-1475`).
+- A contact that is offline for a long time finds one offer per day in its
+  mailbox when it returns. It accepts each (they are ratchet messages),
+  keeps only the newest as owed (rule B) and answers once.
 
 ### 8.4 The clock
 
-The two time rules (7 days, 24 hours) read this device's wall clock, as the
-signed prekey's rotation and the far-skip wait do, and compare the distance
-between two readings in either direction (`prekeys.rs:452-457`). A steady
-offset changes nothing. A step of the clock in either direction makes an
-offer due earlier, never later, as long as the step is as large as the
-period; a smaller step back delays it by that much; a clock that stands
-still stops the time rules, and the 50-message rule does not depend on it.
-An early offer costs two carriers and nothing else: rule 1 and the single
-carrier in flight still hold. The stored time is the initiator's own; the
-responder stores none.
+The two time rules (7 days, 24 hours) read this device's wall clock and
+compare the distance between two readings in either direction, as the signed
+prekey's rotation does (`prekeys.rs:452-457`; `docs/NET-MESSAGING.md`
+section 8, "Clocks"). A steady offset changes nothing. A step of the clock
+in either direction makes an offer due earlier, never later, as long as the
+step is as large as the period; a smaller step back delays it by that much;
+a clock that stands still stops the time rules, and the 50-message rule does
+not depend on it. An early offer costs two carriers and nothing else: rule A
+and the single pending carrier still hold. The stored time is the
+initiator's own; the responder stores none.
+
+### 8.5 A rekey that does not happen
+
+Whoever can drop or hold back envelopes can keep a rekey from completing
+while texts flow (section 1). Carriers are 2048-byte envelopes in a rhythm:
+one from the initiator, then a 256-byte receipt and a 2048-byte answer from
+the responder. A relay that drops them, or that holds every answer back for
+longer than 24 hours so that it arrives after its offer was replaced, stops
+the rekey for as long as it keeps that up. Nothing in the protocol can
+prevent this without putting the offer and the answer into every message
+(section 16). What the design does is make it visible:
+
+- The initiator counts the offers it made since an answer was last accepted,
+  and notes whether a message of the peer was accepted since the last of
+  them (section 7).
+- **The rekey is overdue** when three or more offers in a row stayed without
+  an accepted answer and the peer was heard after the last of them: the
+  offers have gone unanswered for two days or more, and the peer is there.
+  An accepted answer ends it.
+- The network layer reads this at the end of a round and sets a note in the
+  contact's conversation; the note goes when the rekey is no longer
+  overdue. Its wording is the code PR's. The remedy is the user's, as for
+  every session: a reset starts the session again from a fresh first
+  contact, whose own ML-KEM secret a relay cannot remove without stopping
+  the session.
+- What it cannot tell: a relay that also holds back the peer's other
+  messages looks like a peer that is offline, and nothing is flagged. A peer
+  that was offline for two days and returns is flagged from its first
+  message until its answer arrives, which is normally the next round.
+- Only the initiator can know: the responder cannot tell an offer that was
+  dropped from one that was never made.
+
+INFERRED: this part is in no model and was added after the first review.
 
 ## 9. Loss, reordering, replay, forgery
 
 | Event | Result |
 |---|---|
 | A carrier is delayed or arrives after later messages | Nothing depends on its position: the control block is applied whenever its message is accepted, also from a stored skipped key. |
-| A carrier is lost on the way | It is sent again until its receipt, like a text. |
+| A carrier is lost on the way | It is sent again until its receipt, or until it is replaced or no longer needed (8.3). |
+| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last; the rekey becomes overdue and the conversation shows a note (8.5). |
 | A carrier can never be read (its key is gone at the peer) | GONE names it and it is abandoned (8.3); the offer is replaced after 24 hours. |
-| A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt and nothing else. |
-| An older offer arrives after a newer one was answered or is owed | Ignored (rule 2). |
+| A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute, and nothing else. |
+| An older offer arrives after a newer one was answered or is owed | Ignored (rule B). |
 | An answer to a replaced offer arrives | Ignored: not the outstanding id. |
-| The initiator's new chain arrives while the responder holds a secret the initiator has not used | The first attempt fails, the second succeeds, the secret stays (rule 3). |
+| The initiator's new chain arrives while the responder holds a secret the initiator has not used | The first attempt fails, the second succeeds, the secret stays (rule C). |
 | A forged header or body | Every attempt fails; the state is put back. While a secret is pending, a forged message under a new ratchet key costs the responder two attempts instead of one, each a DH ratchet step and the skips its header asks for. |
 | A message far ahead in its chain (R-14), while a secret is pending | The far try may run twice, once per attempt: up to twice the cost `docs/NET-MESSAGING.md` section 8 gives ("Free far skips"), within the same limits of one far try per session and four per round. The skip to the end of the chain being left is the same in both attempts and may be shared by an implementation. |
 | A crash between the answer and the switch | The secret was committed with the message that carried it. |
 | A reset, a restart by the contact, a conflict resolution | The session and all of its rekey state are replaced; the new session starts at `pq_epoch` 0, and its pending carriers go with its outbox. |
 
 **Replay of a session's first messages.** The formal analysis of Apple's PQ3
-is reported to have found that PQ3 cannot give injective agreement for a
-session's first messages, because its prekeys are reused (section 13;
-NOT_VERIFIED by the Builder). Here:
+by Linker, Sasse and Basin is quoted as saying that PQ3 "cannot provide
+injective agreement for session-start messages", because "pre-keys can be
+reused for session starts", and that Apple's session handling addresses the
+case (section 13; NOT_VERIFIED by the Builder). Here:
 
 - A responder session is made only together with its first message, in one
   transaction that takes the one-time prekey the handshake names out of the
@@ -561,7 +737,7 @@ SOURCE_VERIFIED for the lines cited; that no path accepts a replayed first
 message is INFERRED from them and from the named tests, which were not run
 again for this document.
 
-## 10. Introducing version 3 (owner's decision Т5, open)
+## 10. Introducing version 3 (owner's decision Т5, asked as Р69, open)
 
 Sections 1 to 9 hold either way. The owner decides between:
 
@@ -578,7 +754,7 @@ session once and the sessions are made again under version 3.
   the device with the greater identity key starts the first session
   (Р58 а); the other device's wait ends a day after it sees the contact
   updated (Р63 б, Р64 б). This design assumes the same answers unless the
-  owner says otherwise.
+  owner says otherwise; they are not decisions for version 3 until then.
 - Cost: what the version-2 switch cost (version-2 design, section 7): texts
   in flight at the update are lost, messages of the contact not yet fetched
   cannot be read, both phones must update before they can talk, and each
@@ -596,21 +772,18 @@ version 2, under the floor and the hold of `docs/PQ-VERSION-FLOOR-DESIGN.md`.
 - Nothing is lost at the update, the phones may update at different times,
   and the floor and the hold are exercised for real.
 - Weak points: the build keeps the whole version-2 path (handshake, ratchet
-  without the control prefix, payload lengths) until a version 4; a
-  version-2 phone cannot start a session with a version-3 phone at all (it
-  cannot read the bundle, and its handshake is refused); and a session made
-  under version 2 stays at version 2 (Rule S), so a further mechanism is
-  needed that replaces it once the contact is known to run version 3, with
-  its own answers for texts in flight and for who starts. That mechanism is
-  not designed here.
+  without the control prefix) until a version 4; a version-2 phone cannot
+  start a session with a version-3 phone at all (it cannot read the bundle,
+  and its handshake is refused); and a session made under version 2 stays
+  at version 2 (Rule S), so a further mechanism is needed that replaces it
+  once the contact is known to run version 3, with its own answers for
+  texts in flight and for who starts. That mechanism is not designed here.
 
 The Builder's advice is **а**: it is the last time a hard switch is
 possible, it adds no downgrade surface, and б needs a second design before
 any code.
 
-Under а the session record's version byte (section 7) is always 3, and the
-version-2 reading rule for stored payloads (4.3) covers the inbox records
-the migration keeps.
+Under а the session record's version byte (section 7) is always 3.
 
 Not part of this design: payload types for "delete for everyone" and for
 disappearing messages. Each needs both phones updated, as version 3 does
@@ -621,15 +794,18 @@ owner (the owner's order of 2026-12-08).
 
 - Per rekey: one 2048-byte message from the initiator and one from the
   responder, and a 256-byte receipt for each.
-- A carrier looks like a text of 1 to 2 KB. The clear part of a message is
-  unchanged.
-- The rhythm shows: a pair of 2048-byte messages about every 50 messages or
-  every week. The relay already counts envelopes, and it already knows which
-  of the two started the session (it carried the handshake).
+- A carrier's envelope is as long as that of a text of 904 to 1,927 bytes.
+  The clear part of a message is unchanged.
+- The rhythm shows, and with it the carriers: a 2048-byte message from the
+  initiator, then a receipt and a 2048-byte message from the responder,
+  about every 50 messages or every week. The relay already counts
+  envelopes, and it already knows which of the two started the session (it
+  carried the handshake). What it can do with this is in 8.5.
 - Timing: while a secret is pending, the responder's first message of a new
-  chain of the initiator takes one root step more when the chain is an
-  ordinary one. Whoever can time a round may see that; it shows nothing the
-  sizes do not.
+  chain of the initiator costs a second attempt when the chain is an
+  ordinary one: a whole DH ratchet step, the skips of its header and one
+  failed authentication more. Whoever can time a round may see that; it
+  shows nothing the sizes do not.
 - Traffic: about 4.6 KB per rekey. In a conversation of short texts (256
   bytes each, with a 256-byte receipt) a rekey every 25 texts adds about a
   third to the bytes; with longer texts, less. INFERRED: arithmetic.
@@ -645,17 +821,27 @@ its draft (2026-12-08). Both are in `pq-rekey-v3-models/`, unchanged.
 **ProVerif 2.05** (`gen.py` and ten `.pv` files; results in `RESULTS.txt`):
 two rekeys in a row, no confirmation tag and no counter on the wire, the
 responder trying the mixing step and falling back. The KEM is weak on
-purpose (the secret does not depend on the public key).
+purpose (the secret does not depend on the public key). Not run by the
+Builder: every result below is the research chat's RUNTIME_VERIFIED and this
+repository's NOT_VERIFIED.
 
-| Setting | Result (the research chat's RUNTIME_VERIFIED; not run by the Builder) |
+| Setting | Result reported |
 |---|---|
 | no theft, active adversary, quantum computer later (`a1`, `a4` with any number of responder runs) | all four test messages secret |
-| no theft, active adversary (`a2`, `a3`) | the responder switches only to the secret and the key the initiator switched to; the initiator's secret was made by the responder for that offer; the responder cannot be made to take the ordinary step where the initiator switched |
+| no theft, active adversary (`a2`, `a3`) | if the responder switched to a secret and a root key, the initiator switched to the same; if the initiator switched, the responder answered that offer id with that secret; the responder's fallback branch is not reached; the second switch is reached |
 | root key stolen before the offer, passive, quantum later (`t1`) | all four secret |
 | the same without the KEM secret in the root step (`t1c`) | none proved (expected control) |
 | root key and the first seed stolen (`t2`); root key and the first pending secret stolen (`t3`) | messages after the first rekey not proved, after the second secret |
 | root key stolen after the first switch (`t4`) | after the first switch exposed, after the second secret |
 | root key stolen, active adversary (`t5`) | all exposed (expected: the limit of any scheme) |
+
+Limits of these queries, read from `gen.py`: the agreement queries are
+correspondences without injectivity; in the second one the encapsulation key
+is not tied to the initiator's own; and in the models the initiator always
+switches at its first message after the answer and the fallback branch ends
+the run, so the case the fallback exists for (an ordinary chain of the
+initiator while the responder holds an unused secret, and the conversation
+going on) is not in them. That case is what the sketch exercises.
 
 **Executable sketch** (`sim_v3.py`, Python, toy primitives): a Double
 Ratchet with skipped keys and commit-on-success, the rules of section 6 with
@@ -672,19 +858,41 @@ runs 1500: {'sent': 338719, 'delivered': 328903, 'dup': 115505, 'lost': 9816, 'f
 MUT=reoffer, MUT=nofallback: AssertionError at seed 1;  MUT=stale: AssertionError at seed 8
 ```
 
+The sketch offers by message count only, and again after 40 ticks. A variant
+with this design's schedule (`sim_v3_schedule_variant.py`, the Builder's:
+an outstanding offer is made again after `RE` ticks whatever the count, and
+with `WEEK` set a first offer is also due after that many ticks and one
+message, the time read in both directions) was run with 300 seeds each,
+RUNTIME_VERIFIED:
+
+```text
+RE=40 WEEK=0   (the sketch's own behaviour)   'offers': 3586,  'answers': 3216,  'epoch': 2581; runs with no switch at all: 0
+RE=40 WEEK=25                                 'offers': 4225,  'answers': 3850,  'epoch': 3161; runs with no switch at all: 0
+RE=3  WEEK=0                                  'offers': 17183, 'answers': 8049,  'epoch': 1796; runs with no switch at all: 0
+RE=1  WEEK=0                                  'offers': 23886, 'answers': 8897,  'epoch': 1694; runs with no switch at all: 0
+RE=1  WEEK=5                                  'offers': 26305, 'answers': 10005, 'epoch': 1944; runs with no switch at all: 0
+```
+
+No assertion failed in any of them. Offers repeated much faster than
+answers can arrive make fewer rekeys complete, not wrong ones. The
+fresh-context reviewer ran the 300-seed line and the mutations with the same
+output, and a like variant of its own.
+
 What neither shows is in section 14.
 
 ## 13. Departures and comparisons
 
-**From the research draft (second edition).** The wire of the control block,
-the key schedule and the three rules are the draft's. This design adds or
-decides:
+**From the research draft (second edition).** The key schedule and the three
+rules are the draft's, and the wire of the control block but for the values
+of its type byte. This design adds or decides:
 
 1. The version and suite bytes and the labels of the first contact (4.1),
-   which the draft left open.
-2. The carrier's payload type and its acknowledgement, the single carrier in
-   flight, and GONE for carriers (4.3, 8.3): the draft's open points on
-   limiting answers and on a carrier that cannot be delivered.
+   which the draft left open; control type values outside the payload type
+   bytes (4.2).
+2. The carrier's payload type and its acknowledgement, the single pending
+   carrier that the newest replaces, and GONE for carriers (4.3, 8.3): the
+   draft's open points on limiting answers and on a carrier that cannot be
+   delivered.
 3. The clock: one stored time, the initiator's, set when an offer is made;
    the 7-day rule counts from the last offer, not from the last switch, so
    that decrypt needs no clock (6, 8.4).
@@ -698,65 +906,75 @@ decides:
    attack: the block is authenticated), the initiator's direction would stop
    after the switch until the session is reset by the user. With a tag the
    initiator would drop such an answer and the session would go on without
-   the rekey, which nobody would see. The models hold without the tag. A
-   choice for the reviewer; adding it costs 32 bytes in the answer and one
-   comparison.
+   the rekey; that would now show as an overdue rekey (8.5). The models hold
+   without the tag. A choice for the reviewer; adding it costs 32 bytes in
+   the answer and one comparison.
 7. The session's version byte (7), as the floor design asks.
+8. The size rule checked on the envelope (4.3).
+9. The overdue rekey and its note (8.5).
 
-**With Apple's PQ3**, as the owner's research assistant summarised it on
-2026-12-09 from Apple's post of 2024-02-21, D. Stebila's analysis (ePrint
-2024/357) and the analysis by F. Linker, R. Sasse and D. Basin (USENIX
-Security 2025). NOT_VERIFIED by the Builder: `security.apple.com` and
-`eprint.iacr.org` are outside the sandbox's network policy (a fetch on
-2026-12-10 failed), and by Т6 а no site is opened for this. This design does
-not claim to equal PQ3 and was not derived from it.
+**With Apple's PQ3**, as the owner's research assistant quoted it on
+2026-12-09 and 2026-12-10 from Apple's post of 2024-02-21, D. Stebila's
+analysis (ePrint 2024/357) and the analysis by F. Linker, R. Sasse and D.
+Basin (ePrint 2024/1395; USENIX Security 2025). NOT_VERIFIED by the Builder:
+a fetch of `security.apple.com` and `eprint.iacr.org` on 2026-12-10 failed
+(both are outside the sandbox's network policy), and no change of that
+policy was asked for. This design does not claim to equal PQ3 and was not
+derived from it.
 
-| PQ3, as summarised | Here |
+| PQ3, as quoted | Here |
 |---|---|
 | a rekey about every 50 messages and at least every 7 days, by the sender's own rule | the same numbers, the initiator's own rule (Т4 а) |
 | ML-KEM-768 for the rekey, 1024 for the first contact | 1024 for both (Т3 а): the carrier is 2048 bytes either way |
-| either side may start a rekey when the conversation changes direction | only the session's initiator |
+| the side that becomes the sender when the conversation changes direction may send a new KEM key: either side | only the session's initiator |
 | a round without a KEM secret mixes an empty string, one form of derivation | two derivations with different labels; the ordinary step is byte for byte today's |
-| lost or reordered rekey messages, limits on forced rekeys, the clock: not described | sections 6, 8.3, 8.4 and 9 |
+| encrypted delivery receipts let devices complete the ratchet without a reply | carriers are sent by the rounds without a text and are answered with receipts; the switch itself waits for the next exchange (5) |
+| lost or reordered rekey messages, limits on forced rekeys, the clock: not described | sections 6, 8.3, 8.4, 8.5 and 9 |
 | no injective agreement for a session's first messages (reused prekeys) | section 9, "Replay of a session's first messages" |
 
-The same pack listed eleven points for a builder. Nine are covered above as
+The first pack listed eleven points for a builder. Nine are covered above as
 it advised (bounds that can change without a format change; the two halves;
-the key and the ciphertext authenticated; one outstanding key matched by
-its id; one answer per offer and a limit on offers; no downgrade, through
-the floor design; replay of first messages; FIPS 203 and its final vectors,
-by the owner's rule of 2026-12-07 for version 2; the parameter set). Two
-are met differently. The clock: the pack advised a monotonic counter beside
-a stored time; here it is the wall clock read in both directions, as
-everywhere else in this project (8.4), so that a jump makes a rekey come
-earlier and not later. Completing a rekey through delivery receipts when
-the peer is silent: here carriers are sent by the rounds without a text,
-and the switch itself waits for the next exchange (5).
+the key and the ciphertext authenticated and, more than it asked, in the
+derivation: 5.1; one outstanding key matched by its id; one answer per offer
+and a limit on offers; no downgrade, through the floor design; replay of
+first messages; FIPS 203 and its final vectors, by the owner's rule of
+2026-12-07 for version 2; the parameter set). Two are met differently. The
+clock: the pack advised a monotonic counter beside a stored time; here it is
+the wall clock read in both directions, as for the signed prekey (8.4), so
+that a jump makes a rekey come earlier and not later. Completing a rekey
+through delivery receipts when the peer is silent: the row above.
 
 ## 14. What this design does not establish
 
 - **That it is secure.** It has no proof. The ProVerif results hold in a
   symbolic model with perfect primitives, without chains, skipped keys,
-  counters or far skips; the sketch has those but toy primitives, small
-  thresholds, no crash, no store and one session. Together they cover the
-  logic of the rules, not the algorithms, the libraries or code that does
-  not exist.
+  counters or far skips, for one session, and as correspondences without
+  injectivity. The sketch has chains, skipped keys and counters, but toy
+  primitives, small thresholds, no far skip, no eviction of skipped keys, no
+  crash, no store and one session. Together they cover the logic of the
+  rules, not the algorithms, the libraries or code that does not exist.
 - **The ProVerif models were not run for this document** (ProVerif is not in
   the build sandbox). Their results are the research chat's. They model the
   switch at the step the answer arrives in, where the code can only switch
-  at the next step (section 5); the sketch models the code's order.
+  at the next step (section 5), and they do not contain the case the
+  responder's fallback exists for (section 12); the sketch models both.
 - **The parts this design adds to the draft are in no model**: the carrier's
-  acknowledgement and the single carrier in flight, the 24-hour rule tied to
-  the outbox, the clock, the handling of malformed blocks, the version
-  bytes. The limit and the clock only make offers and answers rarer than
-  the sketch's; that they cannot stall a rekey for good is INFERRED.
+  acknowledgement and replacement, the clock, the handling of malformed
+  blocks, the size rule on the envelope, the overdue rekey, the version
+  bytes. The schedule's two time rules did not break the sketch's
+  assertions in a variant (section 12); that nothing here can stall a rekey
+  for good between honest devices on an honest relay is INFERRED.
+- **A rekey against a relay that drops or delays its messages: none**
+  (sections 1 and 8.5). The note on the initiator's device shows it in the
+  case 8.5 describes and in no other.
 - **Healing against an active holder of stolen state: none**, as for the
   X25519 ratchet. Nor by a rekey whose seed or pending secret was in the
   stolen state.
 - **How long a theft stays open.** Until the switch of a rekey offered
   after it: up to the schedule's period, plus the next exchange, plus one
   more period if a seed or a secret was stolen with the state. In a
-  conversation that goes silent, until it speaks again.
+  conversation that goes silent, until it speaks again. Against a relay that
+  blocks the rekey, until the session is reset.
 - **Post-quantum authentication: none** (version-2 design, section 9).
 - **Metadata.** The rhythm of rekeys is visible (section 11).
 - **The `ml-kem` crate** (0.3.4) has had no independent audit (version-2
@@ -764,17 +982,19 @@ and the switch itself waits for the next exchange (5).
   NOT_VERIFIED.
 - **That no session can stay below version 3** under option б, and anything
   else about two live versions: not designed here (section 10).
-- **The facts about PQ3** (section 13).
+- **What the papers and reviews say** that sections 5.1, 9 and 13 quote:
+  taken from the research assistant's packs, not read by the Builder.
 
 ## 15. Order of work
 
 Each step is its own PR. Every code step changes cryptography or protocol:
 the full ladder of `CLAUDE.md`, an Arcium 2 review and the owner's word
 each. `main` works after each step and is never weaker than before it. The
-split assumes option а of section 10.
+split assumes option а of section 10; a split for option б is not given
+here.
 
 1. This design (docs only), its reviews, Arcium 2 on the owner's word; the
-   owner's Т5.
+   owner's Р69 and Р70.
 2. The floor and the hold (`docs/PQ-VERSION-FLOOR-DESIGN.md`, Р66 б), on the
    version-2 build (PROTOCOL, DURABLE_STATE).
 3. `core-crypto`: the version-3 bytes and labels of the first contact with
@@ -788,8 +1008,8 @@ split assumes option а of section 10.
    staging wrappers and `Messenger` entries, the session's version byte,
    the bundle and handshake of version 3, the gate and the migration, the
    carrier in the network layer (payload type 9, the schedule, the single
-   carrier in flight, GONE), the payload length rule; version 2 is removed
-   (PROTOCOL, DURABLE_STATE, NETWORK).
+   pending carrier, GONE, the overdue note), the size rule on the envelope;
+   version 2 is removed (PROTOCOL, DURABLE_STATE, NETWORK).
 5. `docs/NET-MESSAGING.md` and the findings tracker (R-41), after the code,
    as their own PRs.
 
@@ -810,14 +1030,24 @@ mutation):
 - a failed decrypt, forged or not, leaves every rekey field as it was;
 - the seed is gone after decapsulation and after a new offer; `SS` is gone
   after the switch and after a newer answer;
+- each side computes `th` from its own values: an answer whose block names
+  another encapsulation key than the one offered still gives the initiator
+  the transcript of its own key, and so no switch the responder can follow;
 - a crash and an unknown commit outcome at each of offer, answer and switch;
 - records: every structural rule of section 7; a version-2 record is not
   processed as version 3;
-- malformed and not-applicable control blocks (4.2), one test each;
-- the carrier: its size, its receipt, a duplicate, GONE, one in flight, no
-  carrier on a session that has not received;
+- malformed and not-applicable control blocks (4.2), one test each; a
+  payload type byte is never taken for a control type, nor the reverse;
+- the carrier: its size, its receipt, a duplicate, GONE, the newest
+  replacing the pending one, a carrier taken out when the state no longer
+  needs it, no carrier on a session that has not received;
 - the schedule at 49 and 50 messages, at 7 days in both directions of the
-  clock, and the 24-hour rule with and without a pending carrier;
+  clock, and the 24-hour rule;
+- the overdue rekey: not after two unanswered offers, not while the peer is
+  silent, set after three with the peer heard, cleared by an accepted
+  answer;
+- an envelope that is not one of the eight sizes is dropped before
+  decryption; an inbox record a version-2 build stored is still read;
 - the version bytes: a bundle, a handshake and a first message of version 2
   make no version-3 session, and the reverse; one test per label.
 
@@ -829,13 +1059,19 @@ answer to an offer that is not outstanding; keep the seed after
 decapsulation; keep `SS` after the switch; let a failed decrypt keep a
 raised `pq_epoch` or a wiped secret; accept an encapsulation key without the
 FIPS 203 check; accept a wrong `key_type`; apply a control block of the
-wrong role; send a second carrier while one is pending; leave a carrier in
-the outbox after a GONE names it; make the 7-day rule one-directional;
-process a version-2 session with the version-3 rules.
+wrong role; build `th` from the key named on the wire instead of the own
+one; keep an earlier carrier pending beside a newer one; leave a carrier in
+the outbox after a GONE names it; make the 7-day rule one-directional; flag
+a rekey overdue while the peer is silent; accept an envelope of another
+size; process a version-2 session with the version-3 rules.
 
 ## 16. Open points
 
-For the owner: **Т5** (section 10).
+For the owner:
+
+- **Р69** (Т5): how devices move to version 3 (section 10).
+- **Р70**: whether `th` also names the version, the suite and the two
+  identity keys (section 5.1). The Builder's advice: yes.
 
 For the reviewer:
 
@@ -847,5 +1083,16 @@ For the reviewer:
 4. The suite byte and the labels of the first contact changing with the
    version byte (4.1).
 5. Counting every ratchet message towards the 50, and the 7-day rule
-   counting from the last offer (6).
-6. The single carrier in flight as the only limit on answers (8.3).
+   counting from the last offer, with two rekeys back to back after one
+   that took longer than 7 days (6).
+6. The single pending carrier that the newest replaces, as the only limit
+   on answers (8.3).
+7. A rekey a relay can block (8.5). Two stronger answers were not taken.
+   Putting the offer and the answer into every message until they are
+   acknowledged would leave a relay nothing to drop but the conversation
+   itself; it makes every message of that time 2 KB or more, needs the
+   responder to keep its ciphertext and send it again, and is in no model.
+   Holding texts back while a rekey is overdue would turn a weaker session
+   into a stopped one, as the hold of the floor design does for a lower
+   version; a fault in the rekey would then stop a conversation. The design
+   shows a note and leaves the reset to the user.

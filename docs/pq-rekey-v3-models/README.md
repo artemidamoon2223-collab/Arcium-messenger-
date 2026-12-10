@@ -6,8 +6,9 @@ of its draft, against `main` `6fd7e5c`. They were copied here unchanged from
 that chat's report page (file names without the page's `.txt` suffix), so
 that the analysis can be repeated.
 
-They model the draft, not the whole design: what the design adds to the
-draft (its section 13) is in no model.
+They model the draft, not the whole design: of what the design adds to the
+draft (its section 13), only the schedule's time rules are in a model, the
+variant below.
 
 ## Files
 
@@ -19,6 +20,15 @@ draft (its section 13) is in no model.
   loses and forges. Its primitives are toys on purpose (a hash-based KDF, DH
   in a prime field, an ElGamal-style KEM): it checks the order of actions,
   not cryptography.
+- `sim_v3_schedule_variant.py` is **not** the research chat's: the Builder's
+  copy of `sim_v3.py` with two lines replaced by five (`diff sim_v3.py
+  sim_v3_schedule_variant.py` shows them), for the schedule of the design's
+  section 6. An outstanding offer is made again after `RE` ticks whatever
+  the message count (default 40, the sketch's), and with `WEEK` set (default
+  0, off) an offer is also due once that many ticks lie between now and the
+  last offer, or the start, and one message was exchanged, the time read in
+  both directions. The mutation `MUT=reoffer` no longer changes when an
+  offer is made there, so the three mutations are run on `sim_v3.py` only.
 
 ## What was run, and by whom
 
@@ -41,8 +51,22 @@ MUT=nofallback  AssertionError: seed 1: a genuine message that was never deliver
 MUT=stale       AssertionError: seed 8: a genuine message that was never delivered did not decrypt
 ```
 
-The sketch is seeded, so the same file gives the same lines. It is not part
-of any build or test run of this repository.
+The variant, 300 seeds each (`RE=<n> WEEK=<n> python3
+sim_v3_schedule_variant.py 300`), run by the Builder on 2026-12-10; no
+assertion failed:
+
+```text
+RE=40 WEEK=0   runs 300: {'sent': 67486, 'delivered': 65511, 'dup': 22924, 'lost': 1975, 'forged': 9946, 'offers': 3586, 'answers': 3216, 'epoch': 2581}; runs with no switch at all: 0
+RE=40 WEEK=25  runs 300: {'sent': 67654, 'delivered': 65672, 'dup': 22819, 'lost': 1982, 'forged': 10051, 'offers': 4225, 'answers': 3850, 'epoch': 3161}; runs with no switch at all: 0
+RE=3  WEEK=0   runs 300: {'sent': 67262, 'delivered': 65307, 'dup': 22959, 'lost': 1955, 'forged': 10069, 'offers': 17183, 'answers': 8049, 'epoch': 1796}; runs with no switch at all: 0
+RE=1  WEEK=0   runs 300: {'sent': 67573, 'delivered': 65556, 'dup': 23111, 'lost': 2017, 'forged': 10018, 'offers': 23886, 'answers': 8897, 'epoch': 1694}; runs with no switch at all: 0
+RE=1  WEEK=5   runs 300: {'sent': 67829, 'delivered': 65873, 'dup': 22932, 'lost': 1956, 'forged': 9964, 'offers': 26305, 'answers': 10005, 'epoch': 1944}; runs with no switch at all: 0
+```
+
+With its defaults the variant gives the sketch's own line (the first one).
+
+Both are seeded, so the same file gives the same lines. Neither is part of
+any build or test run of this repository.
 
 ## What is modelled
 
@@ -61,6 +85,15 @@ The models put the switch into the DH step of the message that carries the
 answer. The ratchet's code completes a DH step before it decrypts the
 message that caused it, so the design can only switch at the next step
 (design section 5). The sketch follows the code's order.
+
+Limits of the queries, read from `gen.py`: the agreement queries are
+correspondences without injectivity (`==>`, no `inj-event`); in
+`ISwitch(…) ⇒ RAnswered(id, ek, ss)` the encapsulation key is any key, not
+tied to the initiator's own; and the initiator always switches at its first
+message after the answer while the responder's fallback branch (`RPlain`)
+ends the run, so the case the fallback exists for, an ordinary chain of the
+initiator while the responder holds an unused secret and the conversation
+going on, is not in these models. The sketch exercises it.
 
 **The sketch.** Skipped keys, commit-on-success, the three rules of the
 design's section 6 with thresholds of 6 messages and 40 ticks, and a network
@@ -91,7 +124,8 @@ sides hold the same `pq_epoch`.
 - ProVerif: no chains, skipped keys, counters or far skips; the control keys
   are reusable there, which is why the runs with many responders stand in
   for replay.
-- The sketch: toy primitives, thresholds far below the design's, no crash,
-  no store, no far skip, no eviction of skipped keys, one session; and none
-  of the network layer's parts (carriers and their receipts, the single
-  carrier in flight, GONE, the clock).
+- The sketch and its variant: toy primitives, thresholds far below the
+  design's, no crash, no store, no far skip, no eviction of skipped keys,
+  one session; and none of the network layer's parts (carriers and their
+  receipts, the single pending carrier, GONE, the overdue rekey, a relay
+  that drops by size).

@@ -248,7 +248,9 @@ any other message: 118 bytes besides its payload instead of 117
   message it sends.
 - **Receiving.** Today the size rule is checked on the decrypted payload
   (117 bytes plus its length must be one of the eight sizes), at acceptance
-  and again whenever the stored inbox record is decoded (section 2). In
+  and again whenever the stored inbox record is decoded (section 2), except
+  for a payload whose first byte is 1 to 4, which is read as `PAYLOAD_V1`
+  with no size check (`wire.rs:302-304`). In
   version 3 the layers above the ratchet do not see the prefix, so they
   cannot tell its length from the payload. The rule therefore moves to
   where the length is known: a message envelope that is not one of the
@@ -256,19 +258,25 @@ any other message: 118 bytes besides its payload instead of 117
   the whole envelope: `wire.rs:204-207`) and is deleted before decryption,
   as a malformed envelope is today (`network/mailbox.rs:110-113`). It is
   not tried as a restart, a conflict, a far message or a message whose key
-  is gone, as a message that fails to decrypt is. A payload is then checked
-  only for a `len` inside it and a zero fill, and the rule is the same for
-  a session of either version. What changes with it:
+  is gone, as a message that fails to decrypt is. A `PAYLOAD_V2` is then
+  checked only for a `len` inside it and a zero fill, whichever build stored
+  its inbox record. A version-3 build goes on reading `PAYLOAD_V1` as today,
+  with no size check: it is kept only for records stored before padding,
+  and its removal is the follow-up `docs/NET-MESSAGING.md` section 4
+  already records. What changes with the rule:
   - a message the exported raw `send_message` committed is not padded
     (`crates/mobile-ffi/src/messaging_api.rs:478-497`). Today the network
     layer decrypts it, so its key is used, and discards it as an unknown
-    payload; in version 3 it is deleted undecrypted and leaves a gap in its
-    chain, which the next message skips;
+    payload, unless its plaintext begins with a byte 1 to 4 and is read as
+    `PAYLOAD_V1`. In version 3, if its envelope is not one of the eight
+    sizes, it is deleted undecrypted and leaves a gap in its chain, which
+    the next message skips;
   - a record that reached the inbox without an envelope, through the
     exported `receive_message` (`messaging_api.rs:552`), has no size check
-    at all any more; today its payload is refused unless it is on a size.
-    Records the network layer accepted, also those a version-2 build
-    stored, had their size checked when they were accepted;
+    at all any more; today its payload is refused unless it is on a size or
+    read as `PAYLOAD_V1`. Records of `PAYLOAD_V2` the network layer accepted,
+    also those a version-2 build stored, had their size checked when they
+    were accepted;
   - nothing a third party could use: the rule only holds the peer to its
     own padding.
 
@@ -383,19 +391,23 @@ ciphertext of that rekey, and the version and the suite?**
   every message; that binds each message to them, not the root key.
 - What Р70 а costs: 68 more bytes hashed per rekey. Nothing changes on the
   wire or in the stored state: the ratchet is given the session's
-  associated data with every call in which `th` is computed, and a
-  session's is exactly those two keys
-  (`core-protocol/src/checkpoint.rs:28-31`). The ratchet itself takes
-  associated data of any length, so it must refuse another length than 64
-  bytes before it splits it.
+  associated data with every call in which `th` is computed, and a stored
+  session's is exactly those two keys, the initiator's first on both
+  devices (`core-protocol/src/checkpoint.rs:28-31`). The ratchet itself
+  takes associated data of any length (its tests pass two bytes), so the
+  calls that compute `th` (`encrypt_answer`, and `decrypt` or
+  `decrypt_far` when they apply a PQ_ANSWER) refuse associated data of
+  another length than 64 bytes with an error, the state put back. Other
+  calls are not changed.
 - What it is for: it thwarts no known attack. It makes the binding to the
   version, the suite and the identities direct where it was inherited,
   which is what TOB-SMPLXCHAT-9 asks of a derivation. The hash of the whole
   first contact, which the same review calls the ideal, would need 32 more
   bytes kept with every session; not taken.
-- The models have the earlier `th` (the offer id, the key and the
-  ciphertext): the added values are constants of a session, which a
-  symbolic model does not tell apart from the label.
+- The binding Р70 а adds is in no model: the ProVerif models and the
+  sketch have the draft's `th` (the offer id, the key and the ciphertext;
+  `pq-rekey-v3-models/gen.py:16`). That it changes none of their results,
+  because the added values are constants of a session, is INFERRED.
 
 **Does each side build the transcript from what it holds, not from what it
 was sent?**
@@ -503,9 +515,10 @@ to order.
 | a pending secret, on either side | that rekey does not heal; the next one does |
 
 The seed lives from the offer until its answer is accepted or the offer is
-replaced, which happens in the initiator's first round 24 hours or more
-after the offer by its own clock. So it rests longer while the device makes
-no rounds or its clock stands still, and for good once `offer_id` can no
+replaced, which happens in the initiator's first round that reads its
+mailbox to the end 24 hours or more after the offer by its own clock (8.3).
+So it rests longer while the device makes no rounds, or only rounds cut
+short, or its clock stands still, and for good once `offer_id` can no
 longer rise. The pending
 secret lives from the answer until the switch, or on the responder until it
 answers a newer offer. It has no time limit of its own: a side cannot drop
@@ -815,8 +828,8 @@ design, section 7).
   must update before they can talk, and each contact's chat shows a notice
   once.
 - It is possible only while the owner is the only user (the stop condition
-  of the version-2 design, section 8). Version 3 is the last version that
-  can come this way.
+  of the version-2 design, section 8). By the plan of Т2 а version 3 is
+  expected to be the last version that can come this way.
 - Weak point, known when it was chosen: the floor and the hold (Р66 б)
   guard nothing in this build either, since it has one version; their
   two-version behaviour is tested only with a made-up second version.
@@ -1093,7 +1106,8 @@ mutation):
 - `th`: a change of the version byte, the suite byte, either identity key,
   the offer id, the key type byte, the encapsulation key or the ciphertext
   gives another root key, one test per field; associated data of another
-  length than 64 bytes is refused;
+  length than 64 bytes is refused in the calls that compute `th`, and a
+  call that does not compute it is unchanged;
 - a crash and an unknown commit outcome at each of offer, answer and switch;
 - records: every structural rule of section 7; a version-2 record is not
   processed as version 3;
@@ -1129,9 +1143,10 @@ size; process a version-2 session with the version-3 rules.
 
 ## 16. Open points
 
-For the owner: nothing is open in this document (Р69 а and Р70 а were given
+For the owner: nothing in this design is open (Р69 а and Р70 а were given
 on 2026-12-10). Before the switch PR the owner is asked for the migration's
-answers (section 10).
+answers (section 10); whether "delete for everyone" and disappearing
+messages go into the same update is a separate question (section 10).
 
 For the reviewer:
 

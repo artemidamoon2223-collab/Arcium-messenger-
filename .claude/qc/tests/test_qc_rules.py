@@ -39,6 +39,7 @@ EXPECTED = {
     "crates/mobile-ffi/src/contacts.rs": {"FFI", "IDENTITY", "CRYPTO", "PROTOCOL", "DURABLE_STATE"},
     "crates/mobile-ffi/src/switch.rs": {"FFI", "CRYPTO", "PROTOCOL", "DURABLE_STATE"},
     "crates/mobile-ffi/src/failed_first.rs": {"FFI", "CRYPTO", "PROTOCOL", "DURABLE_STATE"},
+    "crates/mobile-ffi/src/version_floor.rs": {"FFI", "CRYPTO", "PROTOCOL", "DURABLE_STATE"},
     "crates/mobile-ffi/fixtures/v1-6fd7e5c/generator.rs": {"FFI", "CRYPTO", "DURABLE_STATE"},
     "crates/mobile-ffi/src/error.rs": {"FFI"},
     "crates/mobile-ffi/src/plaintext.rs": {"FFI"},

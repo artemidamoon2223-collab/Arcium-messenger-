@@ -74,6 +74,10 @@ RULES = [
     # session in the store) and the count of failed first messages (N2).
     ("crates/mobile-ffi/src/switch.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/failed_first.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
+    # The per-contact version floor and the hold before confirmation
+    # (docs/PQ-VERSION-FLOOR-DESIGN.md): which versions a session may start
+    # at, and the stored floor record.
+    ("crates/mobile-ffi/src/version_floor.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     # Stores written by an earlier build, and the code that wrote them.
     ("crates/mobile-ffi/fixtures/", {"CRYPTO", "DURABLE_STATE"}),
     # The network layer moves what the durable layer committed: outbox,

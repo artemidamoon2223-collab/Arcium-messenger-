@@ -26,9 +26,12 @@ variant below.
   section 6. An outstanding offer is made again after `RE` ticks whatever
   the message count (default 40, the sketch's), and with `WEEK` set (default
   0, off) an offer is also due once that many ticks lie between now and the
-  last offer, or the start, and one message was exchanged, the time read in
-  both directions. The mutation `MUT=reoffer` no longer changes when an
-  offer is made there, so the three mutations are run on `sim_v3.py` only.
+  last offer, or the start, and one message was exchanged. The comparison is
+  written for both directions of the clock, but the sketch's clock never
+  steps, so that is not exercised. `MUT=reoffer` changes nothing in the
+  variant (the place it switched is rewritten, and its other use cannot be
+  reached), so no mutation checks the design's rule A there: the three
+  mutations are run on `sim_v3.py` only.
 
 ## What was run, and by whom
 

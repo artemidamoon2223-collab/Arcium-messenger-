@@ -30,13 +30,14 @@ unchanged into `pq-rekey-v3-models/`; two reference packs of the owner's
 research assistant (2026-12-09 and 2026-12-10) on Apple's PQ3 and on binding
 a KEM's public values into a key derivation (sections 5.1 and 13).
 
-Reviews so far, none of them a proof: one fresh-context reading of the first
-text (2026-12-10). It found no way for the two sides to end with different
-secrets, and six points that are taken into this text: a relay that drops
-the rekey's messages (sections 1, 8.5, 14), the cost of a malformed control
-block to its sender (4.2), the control type values (4.2), where sizes are
-checked (4.3), the clock (8.4), and claims that said more than their
-evidence (6, 12, 14).
+Reviews so far, none of them a proof: two fresh-context readings on
+2026-12-10, of the first text and of its revision. Neither found a way for
+the two sides to end with different secrets. Their points are taken into
+this text: a relay that drops or slows the rekey's messages (sections 1,
+8.5, 14), the cost of a malformed control block to its sender (4.2), the
+control type values (4.2), where sizes are checked (4.3), the clock (8.4),
+how long a seed can rest (6), and claims that said more than their evidence
+(6, 12, 14).
 
 Evidence labels are those of `CLAUDE.md`. Where a statement about a standard
 or a paper is from memory or from someone else's summary, it says so.
@@ -188,7 +189,8 @@ The three values of `ctl_type` are none of the payload type bytes of either
 layout (1 to 4 and 5 to 8), so a control prefix can never be read as the
 start of a payload, nor a payload as a control prefix. No such mix-up can be
 reached anyway (a version-2 session and a version-3 session never share a
-key: Rule V); the values keep it so if a later change opened a way.
+key: Rule V); the values keep it so if a later change opened a way. For
+that to stay true the payload type space never allocates 0, 17 or 18.
 
 What `decrypt` does with a prefix it cannot use. The message authenticated,
 so it came from the peer; in every case below its key is used and the state
@@ -198,7 +200,9 @@ advances, as for any accepted message:
   or `0x12`, or a plaintext shorter than the body of its type. Nothing of it
   is applied and an empty payload is returned, which the network layer
   discards as an unknown payload (`network/inbox.rs:511-517`). A plaintext
-  of version 2 on a version-3 session ends here.
+  laid out as version 2 ends here: it can authenticate only under
+  version-3 keys, so it is a version-3 message whose block is malformed,
+  never a version-2 message accepted on a version-3 session (Rule S).
 - **Well-formed but not applicable**: a PQ_OFFER received by the initiator
   or a PQ_ANSWER received by the responder; a `key_type` other than `0x03`;
   an `ek` that fails the check of FIPS 203 section 7.2
@@ -209,8 +213,9 @@ advances, as for any accepted message:
 What a malformed block costs, and whom: its sender. An unknown payload is
 never answered with a receipt, at its first arrival or later
 (`network/inbox.rs:511-517`, `:574-583`), so the sender keeps retransmitting
-that message until it replaces or gives up the carrier (section 8.3). Only a
-faulty or malicious peer sends one, and it harms its own rekey.
+that message: a carrier until it is replaced or given up (section 8.3), any
+other message for as long as its sender keeps it. Only a faulty or malicious
+peer sends one, and it harms its own messages.
 
 Refusing such a message instead (an error, the state put back) was
 considered. It changes nothing for security: only the peer can send one. It
@@ -245,13 +250,28 @@ any other message: 118 bytes besides its payload instead of 117
   and again whenever the stored inbox record is decoded (section 2). In
   version 3 the layers above the ratchet do not see the prefix, so they
   cannot tell its length from the payload. The rule therefore moves to
-  where the length is known: the network layer checks the envelope of a
-  message before it decrypts it, and drops one that is not one of the eight
-  sizes like any message that does not decrypt. A payload is then checked
-  only for a `len` inside it and a zero fill. Records a version-2 build
-  stored stay readable (their size was checked when they were accepted),
-  and the rule is the same for a session of either version. INFERRED: a
-  change of the code PR, stated here because 4.2 forces it.
+  where the length is known: a message envelope that is not one of the
+  eight sizes is not a well-formed envelope (`Envelope::decode`, which has
+  the whole envelope: `wire.rs:204-207`) and is deleted before decryption,
+  as a malformed envelope is today (`network/mailbox.rs:110-113`). It is
+  not tried as a restart, a conflict, a far message or a message whose key
+  is gone, as a message that fails to decrypt is. A payload is then checked
+  only for a `len` inside it and a zero fill, and the rule is the same for
+  a session of either version. What changes with it:
+  - a message the exported raw `send_message` committed is not padded
+    (`crates/mobile-ffi/src/messaging_api.rs:478-497`). Today the network
+    layer decrypts it, so its key is used, and discards it as an unknown
+    payload; in version 3 it is deleted undecrypted and leaves a gap in its
+    chain, which the next message skips;
+  - a record that reached the inbox without an envelope, through the
+    exported `receive_message` (`messaging_api.rs:552`), has no size check
+    at all any more; today its payload is refused unless it is on a size.
+    Records the network layer accepted, also those a version-2 build
+    stored, had their size checked when they were accepted;
+  - nothing a third party could use: the rule only holds the peer to its
+    own padding.
+
+  INFERRED: a change of the code PR, stated here because 4.2 forces it.
 - A REKEY payload in a message without a control block changes nothing: it
   is answered with a receipt, like OPEN.
 
@@ -348,8 +368,9 @@ ciphertext of that rekey, and the version and the suite?**
   byte, the suite byte and the hash of a transcript with both pinned cards,
   every public key of the first contact and its ciphertext
   (`x3dh_v2.rs:576-596`; in version 3 with the bytes and labels of 4.1). And
-  through the labels of `th` and of the mixing step, which end in `v3`. The
-  two identity keys are also the associated data of every message.
+  through the labels of `th` and of the mixing step, which end in `v3`.
+  Apart from the root key, the two X25519 identity keys are the associated
+  data of every message; that binds each message to them, not the root key.
 - **Proposed, not part of the design until the owner says so (Р70):** name
   them in `th` itself, as the first contact's transcript does:
 
@@ -359,11 +380,16 @@ ciphertext of that rekey, and the version and the suite?**
                ‖ offer_id(4) ‖ 0x03 ‖ ek(1568) ‖ ct(1568))
   ```
 
-  The version byte, the suite byte, and the two identity keys in the order
-  of the session's associated data, each with its key type byte (rule 4 of
-  the version-2 design). Cost: 68 more bytes hashed per rekey; nothing
-  changes on the wire or in the stored state, since the ratchet is given the
-  session's associated data with every call. It thwarts no known attack. It
+  The version byte, the suite byte, and the two X25519 identity keys in the
+  order of the session's associated data, each with its key type byte (rule
+  4 of the version-2 design). The cards' Ed25519 signing keys are not named
+  again; they stay bound through the first contact's transcript. Cost: 68
+  more bytes hashed per rekey; nothing changes on the wire or in the stored
+  state, since the ratchet is given the session's associated data with
+  every call where `th` is computed (a session's is exactly those two keys:
+  `core-protocol/src/checkpoint.rs:28-31`; the ratchet itself takes any
+  length, so the code must refuse another length before it splits it). It
+  thwarts no known attack. It
   makes the binding to the version, the suite and the identities direct
   where it is now inherited, which is what TOB-SMPLXCHAT-9 asks of a
   derivation and what a reviewer will look for. The hash of the whole first
@@ -476,7 +502,10 @@ to order.
 | a pending secret, on either side | that rekey does not heal; the next one does |
 
 The seed lives from the offer until its answer is accepted or the offer is
-replaced: at most 24 hours and the wait for the next round. The pending
+replaced, which happens in the initiator's first round 24 hours or more
+after the offer by its own clock. So it rests longer while the device makes
+no rounds or its clock stands still, and for good once `offer_id` can no
+longer rise. The pending
 secret lives from the answer until the switch, or on the responder until it
 answers a newer offer. It has no time limit of its own: a side cannot drop
 it alone, because the other may switch with it at any time, and the two
@@ -596,7 +625,10 @@ exists.
 - **When.** Once per round, after the round's messages were processed and
   before the outbox is published, for every session: if an offer is due or
   an answer is owed, the carrier is committed. No user action is needed,
-  only rounds.
+  only rounds. An outstanding offer is not made again in a round that was
+  cut short before it read its mailbox to the end
+  (`crates/mobile-ffi/src/network.rs:948-956`): its answer may be waiting
+  there.
 - **A carrier is an ordinary durable message**: committed with the state
   change, retransmitted with the usual waits (which grow to 5 minutes:
   `crates/mobile-ffi/src/network.rs:324`), recognised as a duplicate by its
@@ -611,9 +643,13 @@ exists.
   add an offer a day. So:
   - before a new offer is made, the carrier of the earlier one, if it is
     still in the outbox, is abandoned; the same for a new answer and the
-    carrier of the earlier answer. Abandoning the earlier answer is safe:
-    a newer offer exists only if the initiator did not take the earlier
-    answer, and it will ignore it now (section 6);
+    carrier of the earlier answer. Abandoning the earlier answer is safe.
+    A newer offer reaches the responder in one of two cases. Either the
+    initiator did not take the earlier answer, and it will ignore it now
+    (section 6). Or it took it and switched: then the newer offer travels
+    under the mixed chain or a later one, and the responder has made the
+    mixing step, in that same decrypt at the latest, before it reads the
+    offer, so that answer is no longer needed either;
   - a carrier that the state shows is no longer needed is taken out of the
     outbox whether or not its receipt came: an offer carrier while no offer
     is outstanding (its answer was accepted), an answer carrier on a
@@ -648,9 +684,12 @@ section 8, "Clocks"). A steady offset changes nothing. A step of the clock
 in either direction makes an offer due earlier, never later, as long as the
 step is as large as the period; a smaller step back delays it by that much;
 a clock that stands still stops the time rules, and the 50-message rule does
-not depend on it. An early offer costs two carriers and nothing else: rule A
-and the single pending carrier still hold. The stored time is the
-initiator's own; the responder stores none.
+not depend on it. An offer that comes early after a step of the clock costs
+two carriers; one that replaces an outstanding offer early also makes the
+answer already on its way useless, so that rekey takes at least one more
+round trip, and it counts towards the overdue rule of 8.5. Rule A and the
+single pending carrier still hold. The stored time is the initiator's own;
+the responder stores none.
 
 ### 8.5 A rekey that does not happen
 
@@ -665,21 +704,34 @@ prevent this without putting the offer and the answer into every message
 
 - The initiator counts the offers it made since an answer was last accepted,
   and notes whether a message of the peer was accepted since the last of
-  them (section 7).
+  them (section 7): making an offer adds one to the count and clears the
+  note; any accepted message of the peer sets the note; an accepted answer
+  sets the count to zero.
 - **The rekey is overdue** when three or more offers in a row stayed without
   an accepted answer and the peer was heard after the last of them: the
-  offers have gone unanswered for two days or more, and the peer is there.
-  An accepted answer ends it.
+  offers have gone unanswered for two days by this device's clock, and the
+  peer is there. An accepted answer ends it.
 - The network layer reads this at the end of a round and sets a note in the
   contact's conversation; the note goes when the rekey is no longer
   overdue. Its wording is the code PR's. The remedy is the user's, as for
   every session: a reset starts the session again from a fresh first
   contact, whose own ML-KEM secret a relay cannot remove without stopping
-  the session.
-- What it cannot tell: a relay that also holds back the peer's other
-  messages looks like a peer that is offline, and nothing is flagged. A peer
-  that was offline for two days and returns is flagged from its first
-  message until its answer arrives, which is normally the next round.
+  the session. That secret is new to a thief only if the ML-KEM prekey it
+  was encapsulated to was not among the stolen data: the prekey is the
+  contact's when this device resets, and this device's own, until it
+  rotates, when the contact does (version-2 design, section 6).
+- What it misses. A relay that also holds back the peer's other messages
+  looks like a peer that is offline, and nothing is flagged. A relay that
+  only slows the rekey down is not flagged either: one that delays every
+  answer by a little less than 24 hours, or drops the answers to two offers
+  and passes the third before any other message of the peer, makes each
+  rekey take one to three days where the schedule asked for 50 messages,
+  and the count never reaches three with the peer heard.
+- False alarms. A peer that was offline for two days and returns is flagged
+  from its first message until its answer arrives, which is normally the
+  next round. Steps of the clock can make three offers within minutes
+  (8.4). And an old message of the peer that arrives late, or is read from
+  a stored skipped key, counts as the peer being heard.
 - Only the initiator can know: the responder cannot tell an offer that was
   dropped from one that was never made.
 
@@ -862,7 +914,8 @@ The sketch offers by message count only, and again after 40 ticks. A variant
 with this design's schedule (`sim_v3_schedule_variant.py`, the Builder's:
 an outstanding offer is made again after `RE` ticks whatever the count, and
 with `WEEK` set a first offer is also due after that many ticks and one
-message, the time read in both directions) was run with 300 seeds each,
+message; its clock never steps, so the reading in both directions is
+written there but not exercised) was run with 300 seeds each,
 RUNTIME_VERIFIED:
 
 ```text
@@ -874,9 +927,10 @@ RE=1  WEEK=5                                  'offers': 26305, 'answers': 10005,
 ```
 
 No assertion failed in any of them. Offers repeated much faster than
-answers can arrive make fewer rekeys complete, not wrong ones. The
-fresh-context reviewer ran the 300-seed line and the mutations with the same
-output, and a like variant of its own.
+answers can arrive make fewer rekeys complete, not wrong ones. By their
+reports, the first fresh-context reviewer ran the 300-seed line and the
+mutations with the same output, and the second the first and the last line
+of this table.
 
 What neither shows is in section 14.
 
@@ -966,7 +1020,14 @@ through delivery receipts when the peer is silent: the row above.
   for good between honest devices on an honest relay is INFERRED.
 - **A rekey against a relay that drops or delays its messages: none**
   (sections 1 and 8.5). The note on the initiator's device shows it in the
-  case 8.5 describes and in no other.
+  case 8.5 describes and in no other: not a relay that only slows rekeys
+  down to days, and not one that holds back everything of the peer. The
+  note can also be wrong (8.5).
+- **A store put back to an older record.** As for every session, the two
+  devices then no longer agree (the note at the top of
+  `core-protocol/src/checkpoint.rs`); what it does to the rekey state was
+  not analysed, beyond that offers with an id the peer already answered are
+  ignored until the id passes it.
 - **Healing against an active holder of stolen state: none**, as for the
   X25519 ratchet. Nor by a rekey whose seed or pending secret was in the
   stolen state.
@@ -974,7 +1035,8 @@ through delivery receipts when the peer is silent: the row above.
   after it: up to the schedule's period, plus the next exchange, plus one
   more period if a seed or a secret was stolen with the state. In a
   conversation that goes silent, until it speaks again. Against a relay that
-  blocks the rekey, until the session is reset.
+  blocks the rekey, until the session is reset, and then only if the prekey
+  the reset uses was not stolen too (8.5).
 - **Post-quantum authentication: none** (version-2 design, section 9).
 - **Metadata.** The rhythm of rekeys is visible (section 11).
 - **The `ml-kem` crate** (0.3.4) has had no independent audit (version-2

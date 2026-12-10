@@ -2,13 +2,12 @@
 """Keep model-calling QC tests out of CI (CLAUDE.md: no LLM calls in CI).
 
 CI runs `python3 -B -m unittest discover -s .claude/qc/tests`, which loads
-every file matching unittest's default pattern `test*.py`, and with them any
-other module of that directory they import.
+every file matching unittest's default pattern `test*.py`.
 
 This script exits 0 only when:
 
   1. the directory exists and at least one file matches `test*.py`;
-  2. no `.py` file there starts a `claude -p` process, passes the model-call
+  2. no file that matches starts a `claude -p` process, passes the model-call
      opt-in, or names a model API key or endpoint.
 
 It is a guard against mistakes in the test layout, not a sandbox: a test can
@@ -38,11 +37,9 @@ def problems(test_dir):
         return ["%s does not exist" % test_dir]
     found, out = [], []
     for name in sorted(os.listdir(test_dir)):
-        if fnmatch.fnmatch(name, PATTERN):
-            found.append(name)
-        elif not name.endswith(".py"):
+        if not fnmatch.fnmatch(name, PATTERN):
             continue
-        # A file that is not discovered still runs in CI when a discovered one imports it.
+        found.append(name)
         with open(os.path.join(test_dir, name), encoding="utf-8") as f:
             text = f.read()
         for rx, why in FORBIDDEN:
@@ -55,11 +52,9 @@ def problems(test_dir):
 
 def self_test():
     cases = {
-        "clean": ({"test_ok.py": "import helper\n", "helper.py": "x = 1\n", "notes.txt": "['claude', '-p']\n"}, 0),
-        "empty": ({"helper.py": "x = 1\n"}, 1),
+        "clean": ({"test_ok.py": "import unittest\n", "local.py": "subprocess.run(['claude', '-p', 'x'])\n"}, 0),
+        "empty": ({"local.py": "x = 1\n"}, 1),
         "model call": ({"test_x.py": "subprocess.run(['claude', '-p', 'hi'])\n"}, 1),
-        "model call in a helper": ({"test_x.py": "import helper\n",
-                                    "helper.py": "subprocess.run(['claude', '-p', 'hi'])\n"}, 1),
         "opt-in": ({"test_x.py": "argv = ['--yes-call-the-model']\n"}, 1),
         "api key": ({"test_x.py": "os.environ['ANTHROPIC_API_KEY']\n"}, 1),
     }

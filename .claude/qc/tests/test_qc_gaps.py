@@ -18,6 +18,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from test_qc import PY, QC_DIR, Repo
 
@@ -70,6 +71,12 @@ class GapTest(unittest.TestCase):
         out = json.loads(p.stdout)
         self.assertEqual(out["base"], self.r.base)
         self.assertEqual(out["paths"], {CRYPTO: ["CRYPTO"]})
+        # Nor does any other caller's GIT_* value reach git (GIT_INDEX_FILE could hide an index gitlink).
+        caller = {"GIT_INDEX_FILE": "/nonexistent/index", "GIT_OBJECT_DIRECTORY": "/nonexistent/objects",
+                  "GIT_CONFIG_COUNT": "1", "GIT_TERMINAL_PROMPT": "1"}
+        with mock.patch.dict(os.environ, caller):
+            env = load_qc().git_env()
+        self.assertEqual([k for k in caller if env.get(k) == caller[k]], [])
 
     # Break: only a `.git` directory marks a nested repository, not a `.git` file.
     def test_a_nested_git_file_is_blocked(self):
@@ -100,7 +107,8 @@ class GapTest(unittest.TestCase):
         os.symlink("../.git", os.path.join(self.r.dir, "src/g"))
         self.assertRefused("in the clone's .git")
 
-    # Break: `self-test` exits 0 when a trusted build directory is not one the repository ignores.
+    # Break: `self-test` exits 0 when a trusted build directory is not one the repository ignores, or
+    # when its parent directory is missing.
     def test_self_test_fails_on_a_build_directory_the_repository_does_not_ignore(self):
         qc = load_qc()
         for path, _classes in qc.RULES:
@@ -115,6 +123,10 @@ class GapTest(unittest.TestCase):
         self.assertEqual(self.self_test(), (0, {"stale_rules": [], "untrusted_build_dirs": []}))
         self.r.write(".gitignore", ignore.replace("/android/app/build/\n", ""))
         self.assertEqual(self.self_test(), (1, {"stale_rules": [], "untrusted_build_dirs": ["android/app/build"]}))
+        self.r.write(".gitignore", ignore)
+        shutil.rmtree(os.path.join(self.r.dir, "arcium-psi/programs"))
+        self.assertEqual(self.self_test(), (1, {"stale_rules": [],
+                                                "untrusted_build_dirs": ["arcium-psi/programs/arcium-psi/target"]}))
 
     def self_test(self):
         p = subprocess.run([PY, ".claude/qc/qc.py", "self-test"], cwd=self.r.dir, capture_output=True, text=True,

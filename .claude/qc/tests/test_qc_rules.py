@@ -7,19 +7,17 @@ directory rule down to fewer paths), or renaming or removing a pinned file,
 fails here instead of silently dropping a review or an owner gate. Code moved into a new file gets only its
 directory's classes: the new file needs a rule in qc.py and a line in
 EXPECTED. RulesTest reads the checkout
-and writes nothing; GateTest runs qc.py in a throwaway repository, like the
-other QC tests.
+and writes nothing; GateTest runs `qc.py classify <base>` in a throwaway
+repository, like the other QC tests.
 """
 
 import importlib.util
-import json
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 
-from test_qc import PASSING, PY, Repo
+from test_qc import Repo
 
 QC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(os.path.dirname(QC_DIR))
@@ -374,93 +372,67 @@ class GateTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.parent, ignore_errors=True)
 
-    def classify(self, sid):
-        p = subprocess.run([PY, ".claude/qc/qc.py", "classify", sid], cwd=self.r.dir, capture_output=True,
-                           text=True, env=self.r.env())
-        return json.loads(p.stdout)
+    def classify(self):
+        return self.r.classify()
 
     def test_a_handshake_change_needs_the_owner_and_both_reviews(self):
-        self.r.locked("t-hs", [PASSING])
         self.r.write("crates/mobile-ffi/src/handshake.rs", "// v2\n")
-        out = self.classify("t-hs")
+        out = self.classify()
         self.assertEqual(out["owner_gated"], ["CRYPTO", "PROTOCOL"])
         self.assertEqual(out["required_reviews"], ["engineering-code-review", "arcium-security-review"])
         self.assertEqual(out["load_with_security_review"], ["android-uniffi-bridge"])
-        rc, line = self.r.qc("run", "t-hs")
-        self.assertIn("ESCALATE_TO_OWNER", line)
-        self.assertIn("owner-gated", line)
-
-    def test_an_authorized_handshake_change_is_not_escalated(self):
-        self.r.locked("t-hs-ok", [PASSING], owner_authorizes=["CRYPTO", "PROTOCOL"])
-        self.r.write("crates/mobile-ffi/src/handshake.rs", "// v2\n")
-        rc, line = self.r.qc("run", "t-hs-ok")
-        # The criteria pass; what is left is the two reviews, not the Owner.
-        self.assertIn("QC_STATE: NOT_VERIFIED", line)
-        self.assertNotIn("ESCALATE_TO_OWNER", line)
-        self.assertIn("review", line)
 
     def test_a_prekey_record_change_loads_the_durable_state_skill(self):
-        self.r.locked("t-pk", [PASSING])
         self.r.write("crates/mobile-ffi/src/prekeys.rs", "// v2\n")
-        self.assertEqual(self.classify("t-pk")["load_with_security_review"],
+        self.assertEqual(self.classify()["load_with_security_review"],
                          ["android-uniffi-bridge", "mbr-integration"])
 
     def test_store_startup_and_vendored_code_are_owner_gated(self):
-        self.r.locked("t-sv", [PASSING])
         self.r.write(KT + "startup/StoreStartup.kt", "// v2\n")
         self.r.write("vendor/tor-dirmgr/src/lib.rs", "// v2\n")
-        self.assertEqual(self.classify("t-sv")["owner_gated"], ["CRYPTO", "SUPPLY_CHAIN"])
+        self.assertEqual(self.classify()["owner_gated"], ["CRYPTO", "SUPPLY_CHAIN"])
 
     def test_crypto_code_in_a_new_file_is_owner_gated(self):
-        self.r.locked("t-new", [PASSING])
         self.r.write("crates/mobile-ffi/src/kdf.rs", "//! Keys.\nuse hkdf::Hkdf;\nuse sha2::Sha256;\n")
-        out = self.classify("t-new")
+        out = self.classify()
         self.assertEqual(out["content_classes"], {"crates/mobile-ffi/src/kdf.rs": ["CRYPTO"]})
         self.assertEqual(out["paths"]["crates/mobile-ffi/src/kdf.rs"], ["CRYPTO", "FFI"])
         self.assertEqual(out["owner_gated"], ["CRYPTO"])
-        rc, line = self.r.qc("run", "t-new")
-        self.assertIn("ESCALATE_TO_OWNER", line)
-        self.assertIn("owner-gated", line)
 
     def test_a_wire_format_or_key_store_in_an_android_file_is_owner_gated(self):
         self.r.write(KT + "ui/theme/Theme.kt", "package x\n")
         self.r.git("add", "-A")
         self.r.git("commit", "-qm", "theme")
         self.r.base = self.r.git("rev-parse", "HEAD").strip()
-        self.r.locked("t-kt", [PASSING])
         self.r.write(KT + "ui/theme/Theme.kt", "package x\nimport java.security.KeyStore\n")
         self.r.write(KT + "ui/chat/ChatWire.kt", "package x\nconst val CHAT_FORMAT_V1 = 1\n")
-        out = self.classify("t-kt")
+        out = self.classify()
         self.assertEqual(out["content_classes"], {KT + "ui/chat/ChatWire.kt": ["PROTOCOL"],
                                                   KT + "ui/theme/Theme.kt": ["CRYPTO"]})
         self.assertEqual(out["owner_gated"], ["CRYPTO", "PROTOCOL"])
 
     def test_a_kotlin_file_is_read_as_kotlin(self):
-        self.r.locked("t-ktlang", [PASSING])
         self.r.write(KT + "ui/chat/Paths.kt", 'val p = "${glob("src/*")}"\nval c = Cipher.getInstance(t)\n')
-        self.assertEqual(self.classify("t-ktlang")["content_classes"], {KT + "ui/chat/Paths.kt": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {KT + "ui/chat/Paths.kt": ["CRYPTO"]})
 
     def test_an_unclassified_file_with_crypto_code_loses_the_fallback_label(self):
-        self.r.locked("t-uncl", [PASSING])
         self.r.write("tools/sign.rs", "use ed25519_dalek::SigningKey;\n")
-        self.assertEqual(self.classify("t-uncl")["paths"]["tools/sign.rs"], ["CRYPTO"])
+        self.assertEqual(self.classify()["paths"]["tools/sign.rs"], ["CRYPTO"])
 
     def test_only_added_code_counts(self):
         self.r.write("crates/mobile-ffi/src/util.rs", "use hkdf::Hkdf;\n")
         self.r.git("add", "-A")
         self.r.git("commit", "-qm", "util")
         self.r.base = self.r.git("rev-parse", "HEAD").strip()
-        self.r.locked("t-added", [PASSING])
         self.r.write("crates/mobile-ffi/src/util.rs", "use hkdf::Hkdf;\nfn plain() {}\n")
-        self.assertEqual(self.classify("t-added")["content_classes"], {})
+        self.assertEqual(self.classify()["content_classes"], {})
         self.r.write("crates/mobile-ffi/src/util.rs", "use hkdf::Hkdf;\nuse hmac::Hmac;\n")
-        self.assertEqual(self.classify("t-added")["content_classes"], {"crates/mobile-ffi/src/util.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/util.rs": ["CRYPTO"]})
 
     def test_an_added_line_is_read_in_the_context_of_its_file(self):
-        self.r.locked("t-ctx", [PASSING])
         self.r.write("crates/mobile-ffi/src/text.rs", 'pub const S: &str = "a\nHkdf b";\nfn f() {}\n')
         self.r.write("crates/mobile-ffi/src/text2.rs", 'pub const S: &str = "a\nb"; use hkdf::Hkdf;\n')
-        self.assertEqual(self.classify("t-ctx")["content_classes"], {"crates/mobile-ffi/src/text2.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/text2.rs": ["CRYPTO"]})
 
     def declare(self, lib, extra=None):
         self.r.write("crates/mobile-ffi/src/lib.rs", lib)
@@ -472,112 +444,97 @@ class GateTest(unittest.TestCase):
 
     def test_a_cfg_test_module_is_test_code(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-cfg", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "let k = StaticSecret::random_from_rng(OsRng);\n")
-        self.assertEqual(self.classify("t-cfg")["content_classes"], {})
+        self.assertEqual(self.classify()["content_classes"], {})
 
     def test_a_module_named_like_a_test_but_built_into_the_app_is_scanned(self):
         self.declare("mod tests;\nmod crypto_tests;\n", {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-named", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "let k = StaticSecret::random_from_rng(OsRng);\n")
         self.r.write("crates/mobile-ffi/src/crypto_tests.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-named")["content_classes"],
+        self.assertEqual(self.classify()["content_classes"],
                          {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"], "crates/mobile-ffi/src/crypto_tests.rs": ["CRYPTO"]})
 
     def test_a_test_file_pulled_into_the_app_with_path_is_scanned(self):
         self.declare("#[cfg(test)]\nmod tests;\n#[path = \"tests/k.rs\"]\nmod k;\n",
                      {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-path", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "let k = StaticSecret::random_from_rng(OsRng);\n")
-        self.assertEqual(self.classify("t-path")["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
 
     def test_a_cfg_test_in_a_comment_or_an_inline_block_does_not_make_test_code(self):
         self.declare("/// Not a #[cfg(test)] helper\nmod mix_tests;\nmod outer {\n    #[cfg(test)]\n    mod k_tests;\n}\n")
-        self.r.locked("t-comment", [PASSING])
         self.r.write("crates/mobile-ffi/src/mix_tests.rs", "use hkdf::Hkdf;\n")
         self.r.write("crates/mobile-ffi/src/k_tests.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-comment")["content_classes"],
+        self.assertEqual(self.classify()["content_classes"],
                          {"crates/mobile-ffi/src/k_tests.rs": ["CRYPTO"], "crates/mobile-ffi/src/mix_tests.rs": ["CRYPTO"]})
 
     def test_a_cfg_test_inside_a_string_does_not_make_test_code(self):
         self.declare('const S: &str = "\n#[cfg(test)]";\nmod s_tests;\n')
-        self.r.locked("t-str", [PASSING])
         self.r.write("crates/mobile-ffi/src/s_tests.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-str")["content_classes"], {"crates/mobile-ffi/src/s_tests.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/s_tests.rs": ["CRYPTO"]})
 
     def test_a_module_also_declared_outside_test_builds_is_scanned(self):
         self.declare("mod helpers;\n", {"crates/mobile-ffi/src/helpers.rs":
                                          "#[cfg(test)]\nmod k_tests;\n#[cfg(not(test))]\nmod k_tests;\n"})
-        self.r.locked("t-pair", [PASSING])
         self.r.write("crates/mobile-ffi/src/helpers/k_tests.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-pair")["content_classes"], {"crates/mobile-ffi/src/helpers/k_tests.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/helpers/k_tests.rs": ["CRYPTO"]})
 
     def test_a_cfg_test_inside_a_nested_comment_does_not_make_test_code(self):
         self.declare("/* outer /* inner */\n#[cfg(test)] */\nmod n_tests;\n")
-        self.r.locked("t-nest", [PASSING])
         self.r.write("crates/mobile-ffi/src/n_tests.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-nest")["content_classes"], {"crates/mobile-ffi/src/n_tests.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/n_tests.rs": ["CRYPTO"]})
 
     def test_a_path_in_a_test_directory_or_a_default_library_path_keeps_the_exemption(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n",
                                                      "crates/mobile-ffi/Cargo.toml": '[package]\nname = "x"\n\n[lib]\npath = "src/lib.rs"\n',
                                                      "crates/other/tests/t.rs": '#[path = "common/mod.rs"]\nmod common;\n'})
-        self.r.locked("t-keep", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-keep")["content_classes"], {})
+        self.assertEqual(self.classify()["content_classes"], {})
 
     def test_a_crate_with_its_own_library_path_gets_no_exemption(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/Cargo.toml": '[package]\nname = "x"\n\n[lib]\npath = "src/real.rs"\n',
                                                      "crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-libpath", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-libpath")["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
 
     def test_a_cfg_attr_without_path_keeps_the_exemption(self):
         self.declare("#[cfg_attr(test, derive(Debug))]\nstruct S;\n#[cfg(test)]\nmod tests;\n",
                      {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-attr", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-attr")["content_classes"], {})
+        self.assertEqual(self.classify()["content_classes"], {})
 
     def test_a_path_through_cfg_attr_or_from_another_crate_ends_the_exemption(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n",
                                                      "crates/other/src/lib.rs": '#[path = "../../mobile-ffi/src/tests/k.rs"]\nmod k;\n'})
-        self.r.locked("t-xpath", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-xpath")["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
         self.r.write("crates/other/src/lib.rs", '#[cfg_attr(feature = "x", path = "a.rs")]\nmod a;\n')
-        self.assertEqual(self.classify("t-xpath")["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
 
     def test_a_module_a_second_crate_root_builds_is_scanned(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/src/main.rs": "mod tests;\nfn main() {}\n",
                                                      "crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-main", [PASSING])
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-main")["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/src/tests/k.rs": ["CRYPTO"]})
 
     def test_a_cargo_test_file_included_into_the_library_is_scanned(self):
         self.declare('include!("../tests/t.rs");\n')
-        self.r.locked("t-incl", [PASSING])
         self.r.write("crates/mobile-ffi/tests/t.rs", "use hkdf::Hkdf;\n")
-        self.assertEqual(self.classify("t-incl")["content_classes"], {"crates/mobile-ffi/tests/t.rs": ["CRYPTO"]})
+        self.assertEqual(self.classify()["content_classes"], {"crates/mobile-ffi/tests/t.rs": ["CRYPTO"]})
 
     def test_a_hand_written_cipher_is_owner_gated(self):
-        self.r.locked("t-hand", [PASSING])
         self.r.write("crates/mobile-ffi/src/mix.rs", "const IV: [u32; 2] = [0x6a09_e667, 0xbb67_ae85];\n")
         self.r.write(KT + "ui/chat/Box.kt", "fun encryptBlock(b: ByteArray) = b\n")
-        out = self.classify("t-hand")
+        out = self.classify()
         self.assertEqual(out["content_classes"], {"crates/mobile-ffi/src/mix.rs": ["CRYPTO"],
                                                   KT + "ui/chat/Box.kt": ["CRYPTO"]})
         self.assertEqual(out["owner_gated"], ["CRYPTO"])
 
     def test_comments_tests_and_gated_files_add_no_content_class(self):
         self.declare("#[cfg(test)]\nmod tests;\n", {"crates/mobile-ffi/src/tests/mod.rs": "mod k;\n"})
-        self.r.locked("t-quiet", [PASSING])
         self.r.write("crates/mobile-ffi/src/notes.rs", "//! Uses Hkdf and Hmac, see x3dh.rs.\n/// StaticSecret\n")
         self.r.write("crates/mobile-ffi/src/tests/k.rs", "let k = StaticSecret::random_from_rng(OsRng);\n")
         self.r.write("crates/mobile-ffi/src/handshake.rs", "// v1\nuse hmac::Hmac;\n")
-        out = self.classify("t-quiet")
+        out = self.classify()
         self.assertEqual(out["content_classes"], {})
         self.assertEqual(out["owner_gated"], ["CRYPTO", "PROTOCOL"])  # handshake.rs, by its path rule
 

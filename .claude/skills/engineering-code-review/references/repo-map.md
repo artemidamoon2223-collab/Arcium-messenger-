@@ -90,8 +90,6 @@ here.
 - `docs/RECONCILIATION-2026-11-06-PROBES.md` — the code, commands and output
   of the temporary probes behind "Reconciliation 2026-11-06" in the tracker.
   Not part of the test suite.
-- `docs/QC-V1-OPERATIONS.md` — how the owner turns the QC V1 guards on for a
-  clone, ends a loop, and recovers when a guard blocks work. Off by default.
 - `docs/HOME-DEPLOY.md` — devnet deploy, which needs open network and toolchain
   the agent sandbox does not have.
 - `docs/RELAY-DEPLOY.md` — running one `arcium-relay` (V2, with `--db` and

@@ -25,7 +25,10 @@ following needs its own explicit owner authorization, named in the task:
 - integrating an external witness / commit authority;
 - changing the session trust model;
 - changing persistent storage formats;
-- committing, pushing, opening or merging a PR.
+- merging a PR.
+
+Committing, pushing to a working branch and opening a PR need no separate
+authorization (`CLAUDE.md`, «Режим работы»).
 
 `repo-change-protocol` governs *how* authorized work is carried out;
 `engineering-code-review` governs scope discipline and how claims are worded.

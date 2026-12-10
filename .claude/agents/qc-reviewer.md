@@ -6,7 +6,7 @@ disallowedTools: Edit, Write, NotebookEdit
 skills:
   - engineering-code-review
   - arcium-security-review
-model: inherit
+model: opus
 maxTurns: 40
 ---
 

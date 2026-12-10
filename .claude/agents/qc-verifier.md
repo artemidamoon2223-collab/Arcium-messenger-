@@ -2,7 +2,7 @@
 name: qc-verifier
 description: "Independent verifier for the qc-loop skill only: given a locked qc spec id, runs `python3 .claude/qc/qc.py run <id>` and reports the computed QC_STATE with the evidence tails. Has no Edit/Write tools. Do not use outside qc-loop."
 tools: Bash, Read, Grep, Glob
-model: inherit
+model: opus
 maxTurns: 12
 ---
 

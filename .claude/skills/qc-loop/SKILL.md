@@ -1,6 +1,6 @@
 ---
 name: qc-loop
-description: "Bounded Builder -> independent Verifier -> independent Reviewer loop for an Owner-authorized Arcium change with a locked qc-spec. The verdict (VERIFIED, FAILED, NOT_VERIFIED, BLOCKED, ESCALATE_TO_OWNER) is computed by .claude/qc/qc.py from the results of commands it ran itself and from the recorded review blocks, which agents write, as are the criteria and owner_authorizes; at most three repair rounds, then escalation. Reviews use engineering-code-review and arcium-security-review. Authorizes nothing: no commit, push, PR, merge, dispatch or crypto change follows from any state."
+description: "Bounded Builder -> independent Verifier -> independent Reviewer loop for an Owner-authorized Arcium change with a locked qc-spec. The verdict (VERIFIED, FAILED, NOT_VERIFIED, BLOCKED, ESCALATE_TO_OWNER) is computed by .claude/qc/qc.py from the results of commands it ran itself and from the recorded review blocks, which agents write, as are the criteria and owner_authorizes; at most three repair rounds, then escalation. Reviews use engineering-code-review and arcium-security-review. Authorizes nothing: no merge, workflow dispatch or crypto change follows from any state; commit, push to a working branch and PR follow CLAUDE.md."
 disable-model-invocation: true
 argument-hint: "<spec-id>"
 ---
@@ -9,9 +9,10 @@ argument-hint: "<spec-id>"
 
 This skill authorizes nothing. `VERIFIED` means "the locked criteria passed on
 this tree and the required reviews are recorded". It is not permission to
-commit, push, open a PR, merge or dispatch CI, and it is not a security
-proof (`CLAUDE.md`, «Границы доказательств»). Those steps still need their
-own explicit Owner instruction.
+merge or to dispatch a workflow, and it is not a security proof (`CLAUDE.md`,
+«Границы доказательств»); a merge and a dispatch still need their own explicit
+Owner instruction. Committing, pushing to a working branch and opening a PR
+need none (`CLAUDE.md`, «Режим работы»).
 
 ## Roles
 

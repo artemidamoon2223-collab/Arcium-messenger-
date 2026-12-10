@@ -2,7 +2,7 @@
 name: qc-android-ux
 description: "Fresh-context first-time-user tester for the Arcium Android app on a connected device or emulator via adb, for the qc-ux skill only. Non-destructive: never uninstalls, clears data or resets an identity. Do not use outside qc-ux."
 tools: Bash, Read
-model: inherit
+model: opus
 maxTurns: 40
 ---
 

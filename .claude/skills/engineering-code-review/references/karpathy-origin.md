@@ -48,9 +48,6 @@ Claude Code session: `karpathy-review.md`.
 
 The original `CLAUDE.md` asked for one subagent per independent part of a
 task (source: <https://gist.github.com/hqman/e29cb6386c539d795767e8c3fd2c959b>).
-What is kept: independent checks (for example `cargo test`, `tsc --noEmit`
-and a grep for dangling references) are issued in parallel, as several tool
-calls in one step, not one after another. Subagents are not the default: each
-one costs a session of its own, so start one only when a task must read many
-files or needs a review not anchored on your own conclusions (`CLAUDE.md`,
-«Ревью и CI»).
+What is kept, as a project rule in `CLAUDE.md` («Ревью и CI»): independent
+checks run in parallel, and a subagent is started only when a task must read
+many files or needs a review not anchored on the author's conclusions.

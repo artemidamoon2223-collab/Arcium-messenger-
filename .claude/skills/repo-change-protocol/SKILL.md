@@ -194,7 +194,7 @@ Continuity records — update them after each piece of owner-authorized work. Th
 untrusted history and compares the checkpoint's `` - `main` = `<sha>` `` line
 with live `main`. After owner-authorized work changes the state: append an
 entry to `decisions.md` (append-only), replace `checkpoint.md`, commit only
-those two files, push normally (never force), then re-read both from GitHub.
+those two files, push normally (never force).
 
 Status board — a private Claude artifact page the Builder keeps for the owner;
 its address and the owner's time zone are in `checkpoint.md`. Republish it

@@ -200,49 +200,74 @@ impl Outputs {
 
 /// Version 3 with one of its labels or bytes replaced by version 2's: the
 /// outputs named `changed` differ from version 3's, the others are equal.
-/// So each label and byte enters exactly where the design puts it.
-fn assert_part(change: impl FnOnce(&mut Params), changed: [bool; 4]) {
+/// The last column is the root over version 3's own transcript, so it shows
+/// the root key's `info` alone, apart from the transcript hash in it.
+fn assert_part(change: impl FnOnce(&mut Params), changed: [bool; 5]) {
     let v3 = V3.params();
     let mut mixed = Params { ..*v3 };
     change(&mut mixed);
     let (a, b) = (Outputs::of(v3), Outputs::of(&mixed));
+    let f = Fixture::new();
+    let [d1, d2, d3, d4] = &f.dh;
+    let t3 = f.transcript(v3);
+    let info_only = *derive_root(&mixed, [d1, d2, d3, d4], &f.ss, &t3) != a.root;
     let differs = [
         a.object != b.object,
         a.prekey_id != b.prekey_id,
         a.transcript != b.transcript,
         a.root != b.root,
+        info_only,
     ];
-    assert_eq!(differs, changed, "[object, prekey_id, transcript, root]");
+    assert_eq!(differs, changed, "[object, prekey_id, transcript, root, root info]");
 }
 
 #[test]
 fn label_spk_object() {
-    assert_part(|p| p.spk_object_domain = SPK_OBJECT_DOMAIN_V2, [true, false, false, false]);
+    assert_part(|p| p.spk_object_domain = SPK_OBJECT_DOMAIN_V2, [true, false, false, false, false]);
 }
 
 #[test]
 fn label_prekey_id() {
-    assert_part(|p| p.prekey_id_domain = PREKEY_ID_DOMAIN_V2, [false, true, false, false]);
+    assert_part(|p| p.prekey_id_domain = PREKEY_ID_DOMAIN_V2, [false, true, false, false, false]);
 }
 
 #[test]
 fn label_transcript() {
-    assert_part(|p| p.transcript_domain = TRANSCRIPT_DOMAIN_V2, [false, false, true, true]);
+    assert_part(|p| p.transcript_domain = TRANSCRIPT_DOMAIN_V2, [false, false, true, true, false]);
 }
 
 #[test]
 fn label_root_info() {
-    assert_part(|p| p.root_info_domain = ROOT_INFO_DOMAIN_V2, [false, false, false, true]);
+    assert_part(|p| p.root_info_domain = ROOT_INFO_DOMAIN_V2, [false, false, false, true, true]);
 }
 
 #[test]
 fn byte_protocol_version() {
-    assert_part(|p| p.protocol_version = PROTOCOL_VERSION_V2, [true, false, true, true]);
+    assert_part(|p| p.protocol_version = PROTOCOL_VERSION_V2, [true, false, true, true, true]);
 }
 
 #[test]
 fn byte_cipher_suite() {
-    assert_part(|p| p.cipher_suite = CIPHER_SUITE_V2, [true, false, true, true]);
+    assert_part(|p| p.cipher_suite = CIPHER_SUITE_V2, [true, false, true, true, true]);
+}
+
+/// The version byte comes before the suite byte. Both are equal in versions
+/// 2 and 3, so a swap would show nowhere else: here the suite byte is set to
+/// 0x02 and the bytes are read at their offsets, and the root key (transcript
+/// and `info`) is the independent Python computation's for these bytes.
+#[test]
+fn version_byte_comes_before_suite_byte() {
+    let p = Params {
+        cipher_suite: 0x02,
+        ..*V3.params()
+    };
+    let o = Outputs::of(&p);
+    assert_eq!(&o.object[18..20], &[0x03, 0x02]);
+    assert_eq!(&o.transcript[25..27], &[0x03, 0x02]);
+    assert_eq!(
+        hex(&o.root),
+        "7af96ff7ca301005727ccee0af5b5b8bce525a338157c992ba29396f8612e31b"
+    );
 }
 
 // ─── No object of one version makes a session of the other ──────────────────
@@ -420,4 +445,108 @@ fn the_two_versions_name_a_pair_by_different_ids() {
     let (spk, pq) = (PublicKey::from(&bob.spk_sk), bob.pq_sk.public_key());
     assert_ne!(prekey_id_for(V2, &spk, &pq), prekey_id_for(V3, &spk, &pq));
     assert_eq!(prekey_id_for(V2, &spk, &pq), prekey_id_v2(&spk, &pq));
+}
+
+// ─── Known answers through the public calls ─────────────────────────────────
+
+/// The initiator's version-3 root, recomputed from the responder's secrets
+/// with the DH roles and the transcript slots written out here, under
+/// version 3's bytes and labels, not taken from `x3dh_respond_for`.
+#[test]
+fn v3_initiator_root_matches_a_recomputation_with_named_roles() {
+    let (alice, bob) = (Alice::new(), Bob::new());
+    let a = alice.initiate(V3, &bob, &bob.bundle(V3)).expect("initiate");
+
+    let ik_a = alice.card.identity_pk;
+    let ek_a = a.ephemeral_pk;
+    let dh1 = bob.spk_sk.diffie_hellman(&ik_a); // DH(SPK_B, IK_A)
+    let dh2 = bob.identity_sk.diffie_hellman(&ek_a); // DH(IK_B, EK_A)
+    let dh3 = bob.spk_sk.diffie_hellman(&ek_a); // DH(SPK_B, EK_A)
+    let dh4 = bob.opk_sk.diffie_hellman(&ek_a); // DH(OPK_B, EK_A)
+    let ss = decapsulate(&bob.pq_sk.decapsulation_key(), &a.kem_ciphertext).unwrap();
+
+    let spk_b = PublicKey::from(&bob.spk_sk);
+    let opk_b = PublicKey::from(&bob.opk_sk);
+    let pqpk_b = bob.pq_sk.public_key();
+    let t = Transcript {
+        ik_a: ik_a.as_bytes(),
+        signing_pk_a: alice.card.signing_pk.as_bytes(),
+        ik_b: bob.card.identity_pk.as_bytes(),
+        signing_pk_b: bob.card.signing_pk.as_bytes(),
+        spk_b: spk_b.as_bytes(),
+        pqpk_b: pqpk_b.as_bytes(),
+        opk_id: bob.opk_id,
+        opk_b: opk_b.as_bytes(),
+        ek_a: ek_a.as_bytes(),
+        ct: &a.kem_ciphertext,
+    }
+    .encode_with(V3.params());
+    let expected = derive_root(
+        V3.params(),
+        [dh1.as_bytes(), dh2.as_bytes(), dh3.as_bytes(), dh4.as_bytes()],
+        &ss,
+        &t,
+    );
+    assert_eq!(*a.root_key, *expected);
+}
+
+fn h32(s: &str) -> [u8; 32] {
+    super::ml_kem_1024_vectors::unhex(s).try_into().expect("32 bytes")
+}
+
+/// Known answer for the version-3 responder, on the inputs of `tests.rs`'s
+/// `responder_known_answer`: fixed X25519 secrets, Wycheproof ML-KEM-1024
+/// decapsulation case tcId 2 as the PQ part, RFC 8032 public keys as the two
+/// signing keys. The expected root was computed by two independent Python
+/// scripts (stdlib only, pure-Python X25519 checked against RFC 7748, HKDF
+/// against RFC 5869 case 1), one by the author and one by a reviewer, both
+/// reproducing the version-2 answer of `tests.rs`; the author's is in the
+/// pull request that added this test.
+#[test]
+fn responder_v3_known_answer() {
+    use super::ml_kem_1024_vectors::{cases, unhex, WP_DECAPS};
+    let case = cases(WP_DECAPS).into_iter().find(|c| c["tcId"] == "2").expect("tcId 2");
+
+    let alice_ik_sk =
+        StaticSecret::from(h32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"));
+    let bob_ik_sk =
+        StaticSecret::from(h32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"));
+    let bob_spk_sk = StaticSecret::from([0x31; 32]);
+    let bob_opk_sk = StaticSecret::from([0x32; 32]);
+    let alice_ek_sk = StaticSecret::from([0x33; 32]);
+    let signing = |s: &str| VerifyingKey::from_bytes(&h32(s)).expect("RFC 8032 public key");
+    let alice_card = PinnedIdentity {
+        identity_pk: PublicKey::from(&alice_ik_sk),
+        signing_pk: signing("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+    };
+    let bob_card = PinnedIdentity {
+        identity_pk: PublicKey::from(&bob_ik_sk),
+        signing_pk: signing("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+    };
+    let pq_sk = PqPrekeySecret::from_seed(Zeroizing::new(
+        unhex(case["seed"]).try_into().expect("64-byte seed"),
+    ));
+    assert_eq!(pq_sk.public_key().as_bytes().as_slice(), unhex(case["ek"]));
+    let prekeys = ResponderPrekeysV2 {
+        signed_prekey_sk: &bob_spk_sk,
+        pq_prekey_sk: &pq_sk,
+        one_time_prekey_id: 0x1122_3344_5566_7788,
+        one_time_prekey_sk: &bob_opk_sk,
+    };
+    let ek_a = PublicKey::from(&alice_ek_sk);
+    let ct = unhex(case["c"]);
+
+    let b = x3dh_respond_for(V3, &bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &ct)
+        .expect("respond");
+    assert_eq!(
+        hex(&*b.root_key),
+        "db9251b358a2fcef1a95aaed2a30e4ec46705d872c076877c2508469fd1c2fc6"
+    );
+    // The same inputs as version 2 give version 2's answer of `tests.rs`.
+    let b2 = x3dh_respond_for(V2, &bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &ct)
+        .expect("respond");
+    assert_eq!(
+        hex(&*b2.root_key),
+        "9ddecbde77b91f4e580f445e2fc96c028eebc3368a40dc23c6255d35d7d290fd"
+    );
 }

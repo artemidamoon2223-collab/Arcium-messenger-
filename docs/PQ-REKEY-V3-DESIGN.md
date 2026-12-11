@@ -1,7 +1,8 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
 **Status: design; implemented in part.** Section 4.1 (the version-3 bytes
-and labels of the first contact) is in `crates/core-crypto/src/x3dh_v2.rs`
+and labels of the first contact), except the bundle and handshake wire
+bytes (step 4 of section 15), is in `crates/core-crypto/src/x3dh_v2.rs`
 (the `_for` functions with `HandshakeVersion::V3`); nothing outside
 `core-crypto` calls it yet. The rest is not implemented. Written against `main`
 `409d89b`; every `path:line` below was read at that commit. It is the

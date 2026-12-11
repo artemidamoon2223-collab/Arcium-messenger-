@@ -2,10 +2,9 @@
 //! PQXDH adds a KEM, and every public value bound through a transcript hash.
 //!
 //! This implements sections 4 and 5 of `docs/PQ-HANDSHAKE-V2-DESIGN.md`
-//! (step 2 of its section 10). Nothing outside `core-crypto` calls it yet:
-//! the bundle and handshake wire formats, the prekey record, the pinned-card
-//! lookup and the switch from version 1 are later steps. Version 1
-//! (`crate::x3dh`) is unchanged.
+//! (step 2 of its section 10). The bundle and handshake wire formats, the
+//! prekey record, the pinned-card lookup and the switch from version 1 are
+//! in `crates/mobile-ffi`. Version 1 (`crate::x3dh`) is unchanged.
 //!
 //! What it adds to version 1:
 //!

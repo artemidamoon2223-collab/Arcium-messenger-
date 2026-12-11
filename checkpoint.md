@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-11 15:18 UTC (after D-356), by the Builder chat "Arcium 1.8" (013Fd9w1bfranm1xBU8NjadX), which took over from "Arcium 1.7" (D-353); read D-342 (plan of step 3) and D-355 (state of #320) after D-165..168
+Updated: 2026-12-11 15:30 UTC (after D-357), by the Builder chat "Arcium 1.8" (013Fd9w1bfranm1xBU8NjadX), which took over from "Arcium 1.7" (D-353); read D-342 (plan of step 3) and D-357 (merge of #320) after D-165..168
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-357.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-358.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `23747b518119fe8eff65a127edbddc54067c9874` (merge of PR #319, step 3a: the version-3 first contact in `core-crypto`, 2026-12-11, D-349; #318 `6fe40d2` (D-340); #317 `92d4c93` (D-334); #316 `409d89b` (D-324); #315 `3d6dc86` (D-321); earlier merges: D-201 to D-319)
+- `main` = `287eebea05bdc4f2875df28c453254ee7497c2af` (merge of PR #320, step 3b: the rekey inside the ratchet in `core-crypto`, 2026-12-11, D-357; #319 `23747b5` (D-349); #318 `6fe40d2` (D-340); #317 `92d4c93` (D-334); #316 `409d89b` (D-324); #315 `3d6dc86` (D-321); earlier merges: D-201 to D-319)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open: PR #320 (3b, the rekey inside the ratchet, `core-crypto`), ready, head `8a8cd68` (D-355): S1 fixed; CI 9/9 green; fresh reviewer (Fable) on the new head: APPROVE, nits only (in the PR body). Arcium 2 (`session_013Fd9w4JDxBMnboTTJNXi3g`): APPROVE if CI is green, controllers' FAIL for form only (D-356). Waiting for the Owner's «Мерж 320». #319 merged (3a, D-349). Plan of step 3 (D-342): 3a then 3b (ratchet rekey; fresh reviewer of 3b on Fable), `core-crypto` only. MANDATORY for the switch PR (D-342): raw `send_message`/`pending_outgoing` on a held session; a handshake below the stored floor on the accept path; the session's version byte (and one exact (version, suite) mapping, D-346); the Owner's migration answers for version 3 first. #317 merged (D-334): the version-3 design (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а, Р66 б, Р69 а, Р70 а).
+- No open PR. #320 merged (3b, D-357), #319 merged (3a, D-349): step 3 done in `core-crypto`. Next by the design: step 4, the switch (Owner's migration answers for version 3 first). Open nits from #320 reviews: D-357. Plan of step 3 (D-342): 3a then 3b (ratchet rekey; fresh reviewer of 3b on Fable), `core-crypto` only. MANDATORY for the switch PR (D-342): raw `send_message`/`pending_outgoing` on a held session; a handshake below the stored floor on the accept path; the session's version byte (and one exact (version, suite) mapping, D-346); the Owner's migration answers for version 3 first. #317 merged (D-334): the version-3 design (Т1 б, Т2 а, Т3 а, Т4 а, Т6 а, Р66 б, Р69 а, Р70 а).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320). #312 merged (D-314); its code = first code PR of version 3 («Р66 б»).
 - For the Owner, any time: every Arcium 2 chat up to #318 is archived (D-343, D-344; next review chat: pass effort "high", D-343); delete merged branches.
 - Version 3 code order (design section 15): floor and hold («Р66 б») → core-crypto → the switch → NET-MESSAGING and tracker. Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.

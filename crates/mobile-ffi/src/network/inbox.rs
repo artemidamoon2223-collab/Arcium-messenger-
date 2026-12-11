@@ -80,9 +80,7 @@ impl NetworkMessenger {
                         chat::set_flag(self, &sender, chat::HANDSHAKE_REFUSED)?;
                         // No session holds this handshake and its prekeys are
                         // gone: tell the initiator, so it can start again.
-                        if let Some(reason) = RefusalReason::of(&e) {
-                            self.queue_refusal(sender, &handshake, reason)?;
-                        }
+                        self.refuse_handshake(sender, &handshake, &e)?;
                         report.dropped += 1;
                         report.errors.push(format!("handshake refused: {e}"));
                         Ok(Fate::Delete)
@@ -101,7 +99,7 @@ impl NetworkMessenger {
             // writes nothing. A stranger's (above) gets no answer.
             Envelope::UnsupportedHandshake { body, .. } => {
                 if self.queue_refusal(sender, &body, RefusalReason::UnsupportedVersion)? {
-                    chat::set_note(self, &sender, chat::version_note(body[0], true))?;
+                    chat::set_note(self, &sender, chat::version_note(self.core.versions().own, body[0], true))?;
                 }
                 report.dropped += 1;
                 Ok(Fate::Delete)
@@ -338,9 +336,7 @@ impl NetworkMessenger {
                 Ok(Fate::Keep)
             }
             Err(e) => {
-                if let Some(reason) = RefusalReason::of(&e) {
-                    self.queue_refusal(peer, handshake, reason)?;
-                }
+                self.refuse_handshake(peer, handshake, &e)?;
                 report.dropped += 1;
                 report.errors.push(format!("handshake refused: {e}"));
                 Ok(Fate::Delete)
@@ -387,9 +383,7 @@ impl NetworkMessenger {
             }
             Err(e) => {
                 if !self.core.is_accepted_handshake(&peer, handshake)? {
-                    if let Some(reason) = RefusalReason::of(&e) {
-                        self.queue_refusal(peer, handshake, reason)?;
-                    }
+                    self.refuse_handshake(peer, handshake, &e)?;
                 }
                 report.dropped += 1;
                 Ok(Fate::Delete)

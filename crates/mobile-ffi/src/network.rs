@@ -43,6 +43,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::contacts::{pinned, Card};
+use crate::version_floor;
 use core_protocol::messaging::{message_id, MessageId, Recall, Received};
 
 use crate::{

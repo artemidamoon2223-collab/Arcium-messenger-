@@ -38,12 +38,14 @@ mod identity;
 mod prekeys;
 mod responder;
 mod switch;
+pub(crate) mod version_floor;
 pub use error::CoreError;
 pub use identity::{local_session_handle, Identity};
 pub(crate) use handshake::*;
 pub(crate) use identity::*;
 pub(crate) use prekeys::*;
 pub(crate) use responder::*;
+use version_floor::{StoredFloor, Versions};
 
 /// Installs ring as this process's default rustls crypto provider, once
 /// (decision D-193). arti's rustls runtime uses the process default and
@@ -89,6 +91,10 @@ pub struct ArciumCore {
     /// directory, which the app keeps (never a cache Android may clear:
     /// arti's record that the network requires an update lives there).
     tor_dir: std::path::PathBuf,
+    /// Test aid: the versions this core acts as built for, in place of
+    /// [`version_floor::BUILD_VERSIONS`] ([`Self::versions`]).
+    #[cfg(test)]
+    versions: Mutex<Option<Versions>>,
 }
 
 #[uniffi::export]
@@ -115,6 +121,8 @@ impl ArciumCore {
             messenger: Mutex::new(Messenger::with_confirm_hook(Box::new(replace_prekey_on_confirm))),
             switched: AtomicBool::new(false),
             tor_dir,
+            #[cfg(test)]
+            versions: Mutex::new(None),
         });
         // The start-up switch to version 2 (docs/PQ-HANDSHAKE-V2-DESIGN.md,
         // section 7). If it fails, the gate stays closed: every call that
@@ -360,6 +368,11 @@ impl ArciumCore {
         if pinned(&store, &peer)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
+        version_floor::check_answer(
+            self.versions(),
+            &StoredFloor::read(&store, &peer)?,
+            initiator_handshake[0],
+        )?;
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
         if failed_first::spent(&store, &peer, &handshake.prekey_id)? {
@@ -414,6 +427,21 @@ impl ArciumCore {
         if card.signing_pk != bundle.signing_pk.to_bytes() {
             return Err(CoreError::PeerIdentityMismatch);
         }
+        // The version floor (docs/PQ-VERSION-FLOOR-DESIGN.md, sections 3.1
+        // and 4), read under the instance lock, so the raise below is
+        // conditional on exactly what was read here. Checked on the version
+        // byte before the signature: it can only refuse. Both start paths
+        // come through here; only `start_session`'s (with `first`) makes a
+        // session the hold can work on.
+        let peer = bundle.identity_pk.to_bytes();
+        let versions = self.versions();
+        let (version, suite) = (peer_bundle[0], peer_bundle[1]);
+        let floor = StoredFloor::read(&store, &peer)?;
+        version_floor::check_start(versions, &floor, version, suite, first.is_some())?;
+        // The bundle's signature verifies below (`x3dh_initiate_v2`) over its
+        // version byte, its keys equal the pinned card's (above), and a
+        // device publishes only its own version: the contact runs `version`.
+        let raise = floor.raise(versions, &peer, version)?;
 
         let alice_session = x3dh_initiate_v2(
             &identity.dh_key,
@@ -449,8 +477,9 @@ impl ArciumCore {
         // (with `first`, its first message too); the handshake is returned
         // only after that commit, and can be read again with
         // `initiator_handshake` if it is lost before being sent.
+        // The floor's raise, if any, commits with the session or not at all.
         #[allow(unused_mut)]
-        let mut extra = Vec::new();
+        let mut extra: Vec<SideWrite> = raise.into_iter().collect();
         #[cfg(test)]
         if first.is_some() && initiator_hooks::fail_commit() {
             // A precondition that cannot hold: the identity record exists.
@@ -510,6 +539,26 @@ impl ArciumCore {
         Ok((store, messenger))
     }
 
+    /// The versions this core acts as built for: this build's
+    /// ([`version_floor::BUILD_VERSIONS`]), or in tests what
+    /// [`Self::set_versions_for_test`] set.
+    pub(crate) fn versions(&self) -> Versions {
+        #[cfg(test)]
+        if let Some(v) = *self.versions.lock().expect("versions") {
+            return v;
+        }
+        version_floor::BUILD_VERSIONS
+    }
+
+    /// Test aid: makes this core act as a build of `versions` (design
+    /// section 9: the two-version rules are tested on a made-up second
+    /// version). Only the floor and the hold read it; parsing and key
+    /// derivation stay version 2.
+    #[cfg(test)]
+    pub(crate) fn set_versions_for_test(&self, versions: Versions) {
+        *self.versions.lock().expect("versions") = Some(versions);
+    }
+
     /// Whether the session under `session_id` is a responder session an
     /// older build stored on receipt of a handshake, untouched since
     /// (`Messenger::is_legacy_unconfirmed`). Read-only: it decides nothing
@@ -548,6 +597,11 @@ impl ArciumCore {
         if pinned(&store, &peer)?.is_none() {
             return Err(CoreError::UnknownContact);
         }
+        version_floor::check_answer(
+            self.versions(),
+            &StoredFloor::read(&store, &peer)?,
+            initiator_handshake[0],
+        )?;
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
         if failed_first::spent(&store, &peer, &handshake.prekey_id)? {

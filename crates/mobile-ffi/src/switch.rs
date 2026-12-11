@@ -132,6 +132,9 @@ pub(crate) const STORE_NAMESPACES: &[(&str, Fate)] = &[
     (network::chat::SWITCH_SEEN_NAMESPACE, Fate::New),
     (failed_first::FAILED_FIRST_NAMESPACE, Fate::New),
     (failed_first::EARLY_ROTATION_KEY, Fate::New),
+    // The per-contact version floor (`version_floor`): written only by a
+    // build that knows two versions, never read or written by the switch.
+    (crate::version_floor::VERSION_FLOOR_NAMESPACE, Fate::New),
 ];
 
 /// The namespaces the switch deletes besides the messaging records'

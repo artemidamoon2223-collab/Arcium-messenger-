@@ -143,8 +143,12 @@ impl NetworkMessenger {
             if relay_refusals.recipients.contains(peer) || self.held(peer) {
                 continue;
             }
-            if !self.confirmed(*handle)? {
+            let confirmed = self.confirmed(*handle)?;
+            // This session's own OPEN, the one message the hold lets through.
+            let mut own_open = None;
+            if !confirmed {
                 if let Some(hs) = self.core.initiator_handshake(*handle)? {
+                    own_open = Some(client_id::open(&hs));
                     let key: [u8; 32] = Sha256::digest(&hs).into();
                     if self.due(&key) {
                         let env = Envelope::Handshake {
@@ -159,6 +163,17 @@ impl NetworkMessenger {
                     }
                 }
             }
+            // The hold (docs/PQ-VERSION-FLOOR-DESIGN.md, section 5): a
+            // session this device started below its own version sends its
+            // handshake (above) and its OPEN (named by that handshake), and
+            // nothing else, until the contact has confirmed it. The rest
+            // stays committed and goes once it is confirmed, in its order;
+            // if the contact refuses the session, it never left through
+            // here. Never in a build that knows one version. (The exported
+            // `send_message` and `pending_outgoing` hand a message's wire to
+            // their caller, outside this outbox: the hold does not cover
+            // them.)
+            let held = version_floor::held(self.core.versions(), version_floor::SESSION_VERSION, confirmed);
             for m in self.core.pending_outgoing(*handle)? {
                 // A text the user cancelled is never sent again: abandoned
                 // here instead (`chat::cancel_text`; R-15).
@@ -167,6 +182,9 @@ impl NetworkMessenger {
                         self.core.abandon_outgoing(*handle, m.message_id)?;
                         continue;
                     }
+                }
+                if held && own_open.as_deref() != Some(m.client_message_id.as_slice()) {
+                    continue;
                 }
                 let id: [u8; 32] = m.message_id.as_slice().try_into().expect("32-byte id");
                 if !self.due(&id) {

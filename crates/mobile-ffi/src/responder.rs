@@ -139,8 +139,17 @@ pub(crate) fn can_be_first(wire: &[u8]) -> bool {
 /// the next round does, because the one-time prekey changed ((E),
 /// `plan_rotation`). Once that count has reached its bound for the
 /// initiator and the pair, nothing is decapsulated: `StaleSignedPrekey`.
+///
+/// The session's version is that of its handshake. The contact's version
+/// floor is raised to it, if it is above the effective floor, in the same
+/// transaction (docs/PQ-VERSION-FLOOR-DESIGN.md, section 3.1): the first
+/// message authenticates under a root key bound to that version, and the
+/// raise commits only with it. If another instance changed the floor record
+/// since it was read here, nothing is written: a `Storage` error, and the
+/// message is tried again at the next round.
 pub(crate) fn accept_first_message(
     identity: &Identity,
+    versions: Versions,
     store: &mut EncryptedStore,
     messenger: &mut Messenger,
     session_id: u64,
@@ -200,12 +209,19 @@ pub(crate) fn accept_first_message(
     };
 
     let session = responder_session(identity, &card, pair, &taken, &handshake)?;
-    let extra = vec![
+    let mut extra = vec![
         SideWrite::replace(PREKEYS_KEY.into(), record_bytes, renewed).map_err(|_| CoreError::Storage {
             msg: "prekey record key is reserved".into(),
         })?,
         accepted_handshake_write(store, &peer, &provisional.handshake)?,
     ];
+    // The floor's raise, if any, last: its index tells its conflict apart.
+    let floor_raise = StoredFloor::read(store, &peer)?
+        .raise(versions, &peer, provisional.handshake[0])?
+        .map(|w| {
+            extra.push(w);
+            extra.len() - 1
+        });
     let first = FirstContact {
         handle: session_id,
         session,
@@ -214,6 +230,11 @@ pub(crate) fn accept_first_message(
     };
     match messenger.accept_first_message(store, our_identity_pk.to_bytes(), first, wire) {
         Ok(received) => Ok(received),
+        // The version floor changed since it was read: another instance
+        // raised it. Nothing was written; tried again at the next round.
+        Err(MessagingError::ExtraConflict { index, .. }) if Some(index) == floor_raise => Err(CoreError::Storage {
+            msg: "the contact's version floor changed meanwhile".into(),
+        }),
         // The prekey record (or the accepted-handshake record) changed since
         // it was read: another first message consumed the one-time prekey
         // first.

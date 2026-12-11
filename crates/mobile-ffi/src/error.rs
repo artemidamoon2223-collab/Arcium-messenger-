@@ -39,6 +39,15 @@ pub enum CoreError {
     /// are.
     #[error("unsupported protocol version {version} / cipher suite {suite}")]
     UnsupportedProtocolVersion { version: u8, suite: u8 },
+    /// A bundle (or handshake) of `version` is below this contact's version
+    /// floor `floor` (docs/PQ-VERSION-FLOOR-DESIGN.md): this device already
+    /// made a session with the contact at `floor`, so an older bundle is
+    /// what a relay replaying one serves; or the stored floor is above this
+    /// build's own version (an older build installed over a newer one).
+    /// Nothing was created. The network layer refuses such a handshake with
+    /// reason 4.
+    #[error("version {version} is below this contact's version floor {floor}")]
+    BelowVersionFloor { version: u8, floor: u8 },
     /// The prekey signature did not verify over `SIGNED_PREKEY_OBJECT_V2`
     /// (which covers the identity keys, the signed prekey and the PQ prekey).
     /// The bundle is not authentic — its parts do not belong together — so it

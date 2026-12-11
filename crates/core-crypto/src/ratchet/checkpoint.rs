@@ -1,6 +1,7 @@
 //! Versioned byte encoding of the complete `DoubleRatchet` state
 //! (`RATCHET_STATE_V2`; `RATCHET_STATE_V1` is still read), and an
-//! independent in-memory copy for staging.
+//! independent in-memory copy for staging. The record of a version-3 ratchet
+//! (`RATCHET_STATE_V3`) is in the submodule `v3`.
 //!
 //! This module only serialises and reconstructs state. It does not change key
 //! evolution, KDFs, AEAD, nonces or the message header, and nothing in the live
@@ -103,6 +104,9 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::{DoubleRatchet, Zeroizing, MAX_PREV_CHAINS, MAX_SKIP};
 
+mod v3;
+pub use v3::{RATCHET_CHECKPOINT_V3, RATCHET_CHECKPOINT_V3_MAX_LEN};
+
 /// Current ratchet checkpoint format version (`RATCHET_STATE_V2`).
 pub const RATCHET_CHECKPOINT_VERSION: u8 = 2;
 /// The format before the chain history (tracker R-21), still read.
@@ -160,6 +164,10 @@ pub enum CheckpointError {
     InconsistentState(&'static str),
     #[error("ratchet counter {0} is exhausted; the state cannot be resumed safely")]
     CounterExhausted(&'static str),
+    #[error("version-3 ratchet checkpoint is {actual} bytes; limit is {RATCHET_CHECKPOINT_V3_MAX_LEN}")]
+    OversizedV3 { actual: usize },
+    #[error("ratchet rekey state violates a structural rule: {0}")]
+    RekeyState(&'static str),
 }
 
 /// Checks the cross-field rules listed in the module docs. Shared by encode
@@ -218,6 +226,16 @@ impl DoubleRatchet {
     /// reallocation. A state that [`from_checkpoint`](Self::from_checkpoint)
     /// would refuse is refused here too, so nothing unreadable is produced.
     pub fn to_checkpoint(&self) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
+        // A version-3 ratchet has no version-2 record: writing one would
+        // drop its rekey state (`v3`).
+        if self.rekey.is_some() {
+            return Err(CheckpointError::UnsupportedVersion(RATCHET_CHECKPOINT_V3));
+        }
+        self.encode_v2()
+    }
+
+    /// The `RATCHET_STATE_V2` fields of this state, whatever its version.
+    fn encode_v2(&self) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
         if self.max_skipped != MAX_SKIPPED_KEYS {
             return Err(CheckpointError::UnexpectedCapacity(
                 u32::try_from(self.max_skipped).unwrap_or(u32::MAX),
@@ -402,6 +420,8 @@ impl DoubleRatchet {
             skipped: IndexMap::with_capacity(MAX_SKIPPED_KEYS),
             max_skipped: MAX_SKIPPED_KEYS,
             prev_chains,
+            // A version-2 record makes a version-2 ratchet.
+            rekey: None,
         };
         // The exact-length check above leaves no partial entry; refuse one
         // anyway rather than drop it silently.
@@ -449,6 +469,7 @@ impl DoubleRatchet {
             skipped: super::copy_skipped(&self.skipped),
             max_skipped: self.max_skipped,
             prev_chains: self.prev_chains.clone(),
+            rekey: self.rekey.clone(),
         }
     }
 }

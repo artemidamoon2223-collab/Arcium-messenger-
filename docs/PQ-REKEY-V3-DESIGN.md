@@ -1,10 +1,15 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
-**Status: design; implemented in part.** Section 4.1 (the version-3 bytes
-and labels of the first contact), except the bundle and handshake wire
-bytes (step 4 of section 15), is in `crates/core-crypto/src/x3dh_v2.rs`
-(the `_for` functions with `HandshakeVersion::V3`); nothing outside
-`core-crypto` calls it yet. The rest is not implemented. Written against `main`
+**Status: design; implemented in part.** Step 3 of section 15 is in
+`core-crypto`, and nothing outside `core-crypto` calls it yet: section 4.1
+(the version-3 bytes and labels of the first contact), except the bundle
+and handshake wire bytes, in `crates/core-crypto/src/x3dh_v2.rs` (the
+`_for` functions with `HandshakeVersion::V3`); and the rekey inside the
+ratchet (sections 4.2, 5, 5.1, 6, 7, 8.1 and the count of 8.5) in
+`crates/core-crypto/src/ratchet/rekey.rs` and
+`ratchet/checkpoint/v3.rs`, for ratchets made by `init_alice_v3` and
+`init_bob_v3`. The rest (step 4: the carrier, the session's version byte,
+the switch) is not implemented. Written against `main`
 `409d89b`; every `path:line` below was read at that commit. It is the
 "version 3" that `docs/PQ-HANDSHAKE-V2-DESIGN.md` (section 9) and
 `docs/PQ-VERSION-FLOOR-DESIGN.md` (sections 9 and 10) leave open.

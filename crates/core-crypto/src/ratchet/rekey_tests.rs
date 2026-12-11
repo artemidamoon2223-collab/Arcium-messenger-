@@ -1,8 +1,13 @@
 //! Tests of the version-3 rekey (`rekey`, `checkpoint::v3`), the part of
 //! `docs/PQ-REKEY-V3-DESIGN.md` section 15 that is `core-crypto`'s.
 
-use super::probe::{live_keys, start_block_log, start_log, take_block_log, take_log};
-use super::rekey::{kdf_rk_pq, transcript_hash, InitiatorRekey, Rekey, RekeySide, ResponderRekey};
+use super::probe::{
+    live_keys, site_of, start_block_log, start_log, start_site_log, take_block_log, take_log,
+    take_site_log,
+};
+use super::rekey::{
+    kdf_rk_pq, transcript_hash, InitiatorRekey, PendingSecret, Rekey, RekeySide, ResponderRekey,
+};
 use super::*;
 use crate::x3dh_v2::{
     PqPrekeySecret, KEY_TYPE_ML_KEM_1024, PQ_CIPHERTEXT_LEN, PQ_PUBLIC_KEY_LEN, PQ_SEED_LEN,
@@ -373,7 +378,7 @@ fn an_answer_is_laid_out_as_designed() {
     // The ciphertext decapsulates, with the offer's seed, to Bob's secret.
     let seed = ini(&a).seed.as_ref().unwrap();
     let ct: [u8; PQ_CIPHERTEXT_LEN] = pt[5..1573].try_into().unwrap();
-    let ss = PqPrekeySecret::from_seed(zeroize::Zeroizing::new(**seed)).decapsulate(&ct);
+    let ss = PqPrekeySecret::from_seed(zeroize::Zeroizing::new(**seed)).decapsulate_with_public_key(&ct).0;
     assert_eq!(*ss, *rekey_of(&b).pending.as_ref().unwrap().ss);
 }
 
@@ -1141,6 +1146,95 @@ fn ss_is_gone_after_the_switch_and_after_a_newer_answer() {
     send(&mut a, &mut b, b"3");
     assert!(take_log().contains(&ss), "the responder's copy was dropped at its switch");
     assert!(rekey_of(&b).pending.is_none());
+}
+
+/// Where the state itself holds the pending `SS`.
+fn ss_site(r: &DoubleRatchet) -> usize {
+    site_of(&rekey_of(r).pending.as_ref().unwrap().ss)
+}
+
+/// At the switch, `SS` is wiped where the state holds it, on both sides: the
+/// container in the state's own `pending` field is dropped in place. A
+/// secret only moved out of the state would be dropped elsewhere and its
+/// bytes would stay in the state.
+#[test]
+fn ss_is_wiped_in_the_state_at_the_switch() {
+    let (mut a, mut b) = established();
+    offer(&mut a, &mut b, T0 + WEEK);
+    answer(&mut a, &mut b);
+    let ss = *rekey_of(&a).pending.as_ref().unwrap().ss;
+    let (site_a, site_b) = (ss_site(&a), ss_site(&b));
+
+    send(&mut a, &mut b, b"1");
+    assert_eq!(ss_site(&b), site_b, "the responder still holds it, at the same place");
+    start_site_log();
+    send(&mut b, &mut a, b"2");
+    assert!(take_site_log().contains(&(site_a, ss)), "the initiator's state copy was dropped in place");
+    assert!(rekey_of(&a).pending.is_none());
+
+    start_site_log();
+    send(&mut a, &mut b, b"3");
+    assert!(take_site_log().contains(&(site_b, ss)), "the responder's state copy was dropped in place");
+    assert!(rekey_of(&b).pending.is_none());
+    assert_eq!((a.pq_epoch(), b.pq_epoch()), (Some(1), Some(1)));
+}
+
+/// Dropping a version-3 ratchet wipes the seed and the pending secret it
+/// holds inline, observed as `tests::secret_fields_wipe_on_drop` observes the
+/// version-2 fields: the ratchet is dropped in place inside a `MaybeUninit`
+/// local, whose storage outlives the drop, and only inline arrays are read
+/// back. (No state the rules allow holds a seed and a pending secret at
+/// once; the fields are set by hand here.)
+#[test]
+fn rekey_secrets_wipe_on_drop() {
+    use std::mem::{ManuallyDrop, MaybeUninit};
+    use std::ptr::{addr_of, drop_in_place, read};
+
+    let (mut ratchet, _) = established();
+    ratchet.rekey.as_mut().unwrap().pending =
+        Some(PendingSecret { offer_id: 1, ss: Zeroizing::new([0xC1; 32]), th: [0xC2; 32] });
+    ini_mut(&mut ratchet).seed = Some(Zeroizing::new([0xC3; PQ_SEED_LEN]));
+
+    let mut slot = MaybeUninit::new(ratchet);
+    let p = slot.as_mut_ptr();
+    // SAFETY: `slot` holds an initialised `DoubleRatchet`, dropped exactly
+    // once here and never used as a whole afterwards.
+    unsafe { drop_in_place(p) };
+    // SAFETY: `slot` is a live local, so its storage is allocated. The
+    // initiator's rekey state holds no pointer: every field is an integer, a
+    // flag or an inline array that dropping only overwrites with zeroes, so
+    // the value read is valid. `ManuallyDrop` keeps it from dropping twice.
+    let rekey = ManuallyDrop::new(unsafe { read(addr_of!((*p).rekey)) });
+    let rekey = rekey.as_ref().expect("the state is still tagged as held");
+    let pending = rekey.pending.as_ref().expect("still tagged as held");
+    assert_eq!(*pending.ss, [0u8; 32], "SS wiped");
+    let RekeySide::Initiator(i) = &rekey.side else { panic!("the initiator") };
+    assert_eq!(**i.seed.as_ref().expect("still tagged as held"), [0u8; PQ_SEED_LEN], "seed wiped");
+}
+
+/// The 64-byte input block of the mixing root step (`dh_out ‖ SS`) and the
+/// 64-byte block it expands into are both dropped, and so wiped, before
+/// `kdf_rk_pq` returns; only the two halves of the output leave, each in a
+/// container of its own.
+#[test]
+fn the_mixing_root_step_drops_its_input_and_output_blocks() {
+    let (rk, dh_out, ss, th) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+
+    start_block_log();
+    let live0 = live_keys();
+    let (new_rk, new_ck) = kdf_rk_pq(&rk, &dh_out, &ss, 1, &th);
+    let log = take_block_log();
+
+    assert_eq!(live_keys() - live0, 2, "only the two halves stay alive");
+    assert_eq!(log.len(), 2, "one input block and one output block, each dropped once");
+    let mut input = [0u8; 64];
+    input[..32].copy_from_slice(&dh_out);
+    input[32..].copy_from_slice(&ss);
+    assert!(log.contains(&input), "the input block dh_out ‖ SS was dropped");
+    let mut output = [0u8; 64];
+    output[..32].copy_from_slice(&new_rk[..]);
+    output[32..].copy_from_slice(&new_ck[..]);
+    assert!(log.contains(&output), "the output block was dropped");
 }
 
 /// 32-byte key containers a version-3 ratchet holds as state.

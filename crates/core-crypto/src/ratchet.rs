@@ -184,8 +184,10 @@ impl Header {
 
 /// Every secret field is a wiping type (`StaticSecret`, `Zeroizing`), so
 /// dropping a ratchet wipes its keys with no `Drop` code of its own; the
-/// `ZeroizeOnDrop` marker below states that and `tests::secret_fields_wipe_on_drop`
-/// pins it field by field. A ratchet is long-lived state: nothing here is wiped
+/// `ZeroizeOnDrop` marker below states that. `tests::secret_fields_wipe_on_drop`
+/// pins it for `dhs`, `rk`, `cks` and `ckr`, and
+/// `rekey_tests::rekey_secrets_wipe_on_drop` for the seed and the pending
+/// secret of `rekey`. A ratchet is long-lived state: nothing here is wiped
 /// before it is replaced.
 pub struct DoubleRatchet {
     dhs: StaticSecret,           // our current DH secret
@@ -429,7 +431,7 @@ impl DoubleRatchet {
             // Save remaining keys from the old chain (so late messages from old chain still decrypt).
             self.skip_message_keys(header.pn, reach)?;
             self.leave_chain(&header.dh, header.pn);
-            self.dh_ratchet_step_v3(PublicKey::from(header.dh), mix_receiving)?;
+            self.dh_ratchet_step_with(PublicKey::from(header.dh), mix_receiving)?;
         }
 
         // 3. Skip ahead in the current chain to header.n.
@@ -597,7 +599,7 @@ impl DoubleRatchet {
     /// state and raises `pq_epoch`; a failed decrypt puts both back. In a
     /// version-2 session neither happens: `mix_receiving` is `false` and no
     /// pending secret exists.
-    fn dh_ratchet_step_v3(&mut self, new_dhr: PublicKey, mix_receiving: bool) -> Result<(), RatchetError> {
+    fn dh_ratchet_step_with(&mut self, new_dhr: PublicKey, mix_receiving: bool) -> Result<(), RatchetError> {
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
@@ -633,7 +635,7 @@ impl DoubleRatchet {
     /// tests of this module have always called it by.
     #[cfg(test)]
     fn dh_ratchet_step(&mut self, new_dhr: PublicKey) -> Result<(), RatchetError> {
-        self.dh_ratchet_step_v3(new_dhr, false)
+        self.dh_ratchet_step_with(new_dhr, false)
     }
 
     /// Evict the oldest-inserted keys (FIFO by IndexMap insertion order)

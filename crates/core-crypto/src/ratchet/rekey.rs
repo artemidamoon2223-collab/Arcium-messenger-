@@ -462,23 +462,30 @@ impl DoubleRatchet {
     }
 
     /// Takes the pending secret for a mixing root step: `pq_epoch` rises by
-    /// one, the pending secret leaves the state (it is wiped when the
-    /// returned value drops), and the initiator's count of messages since
-    /// the last switch starts again. `None`, changing nothing, without a
-    /// pending secret or at the last `pq_epoch`.
+    /// one, the pending secret leaves the state, and the initiator's count
+    /// of messages since the last switch starts again. `None`, changing
+    /// nothing, without a pending secret or at the last `pq_epoch`.
+    ///
+    /// The step gets a copy of `SS`, wiped when the returned value drops,
+    /// and the state's own copy is dropped where it lies, which wipes it
+    /// there. Moving it out instead (`Option::take`) would leave its bytes
+    /// in the state for as long as the session lives.
     pub(super) fn begin_mixing(&mut self) -> Option<Mixing> {
         let rekey = self.rekey.as_mut()?;
         let pq_epoch_new = rekey.pq_epoch.checked_add(1)?;
-        let pending = rekey.pending.take()?;
+        let pending = rekey.pending.as_ref()?;
+        let mixing = Mixing {
+            ss: pending.ss.clone(),
+            th: pending.th,
+            pq_epoch_new,
+        };
+        // Dropped in place: the assignment wipes the state's copy of `SS`.
+        rekey.pending = None;
         rekey.pq_epoch = pq_epoch_new;
         if let RekeySide::Initiator(i) = &mut rekey.side {
             i.since_switch = 0;
         }
-        Some(Mixing {
-            ss: pending.ss,
-            th: pending.th,
-            pq_epoch_new,
-        })
+        Some(mixing)
     }
 
     /// `decrypt` of a version-3 ratchet: the trial of design section 5 and
@@ -594,9 +601,11 @@ impl DoubleRatchet {
         };
         let session_ad = rekey_ad(ad)?;
         let ct: &[u8; PQ_CIPHERTEXT_LEN] = body[4..].try_into().expect("the body's length was checked");
+        // One expansion of the seed gives both the secret and this side's
+        // own key for `th`.
         let secret = PqPrekeySecret::from_seed(zeroize::Zeroizing::new(**seed));
-        let ss = secret.decapsulate(ct);
-        let th = transcript_hash(session_ad, i.last_offer_id, secret.public_key().as_bytes(), ct);
+        let (ss, ek) = secret.decapsulate_with_public_key(ct);
+        let th = transcript_hash(session_ad, i.last_offer_id, ek.as_bytes(), ct);
         *pending = Some(PendingSecret {
             offer_id: i.last_offer_id,
             ss: Zeroizing::new(*ss),

@@ -9,6 +9,10 @@
 //!      that arrive late after a chain switch can still be decrypted.
 //!   3. The header (DH || PN || N) is bound to the ciphertext via AEAD AAD,
 //!      preventing an active attacker from substituting headers.
+//!
+//! A ratchet made by `init_alice_v3` or `init_bob_v3` also runs the
+//! post-quantum rekey of version 3 (module `rekey`); one made by `init_alice`
+//! or `init_bob` is a version-2 ratchet and does none of it.
 
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
@@ -35,9 +39,16 @@ mod checkpoint;
 mod golden;
 #[cfg(test)]
 mod probe;
+mod rekey;
+#[cfg(test)]
+mod rekey_tests;
 pub use checkpoint::{
     CheckpointError, MAX_RESUMABLE_NR, MAX_SKIPPED_KEYS, RATCHET_CHECKPOINT_MAX_LEN,
-    RATCHET_CHECKPOINT_VERSION,
+    RATCHET_CHECKPOINT_V3, RATCHET_CHECKPOINT_V3_MAX_LEN, RATCHET_CHECKPOINT_VERSION,
+};
+pub use rekey::{
+    CTL_NONE, CTL_PQ_ANSWER, CTL_PQ_OFFER, PQ_ANSWER_BODY_LEN, PQ_OFFER_BODY_LEN, REKEY_AD_LEN,
+    REKEY_AFTER_MESSAGES, REKEY_AFTER_SECS, REKEY_OVERDUE_OFFERS, REOFFER_AFTER_SECS,
 };
 
 /// Max number of message keys that may be skipped within a single receiving
@@ -131,6 +142,16 @@ pub enum RatchetError {
     InvalidHeader,
     #[error("chain not yet initialized; bob must receive first message before sending")]
     NotInitialized,
+    /// [`DoubleRatchet::encrypt_offer`] when no offer is due (version 3).
+    #[error("no rekey offer is due")]
+    NoOfferDue,
+    /// [`DoubleRatchet::encrypt_answer`] when no answer is owed (version 3).
+    #[error("no rekey answer is owed")]
+    NoAnswerOwed,
+    /// A call that computes the rekey transcript was given associated data
+    /// that is not the session's two identity keys (version 3).
+    #[error("associated data is not the 64-byte session associated data")]
+    RekeyAd,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,8 +184,10 @@ impl Header {
 
 /// Every secret field is a wiping type (`StaticSecret`, `Zeroizing`), so
 /// dropping a ratchet wipes its keys with no `Drop` code of its own; the
-/// `ZeroizeOnDrop` marker below states that and `tests::secret_fields_wipe_on_drop`
-/// pins it field by field. A ratchet is long-lived state: nothing here is wiped
+/// `ZeroizeOnDrop` marker below states that. `tests::secret_fields_wipe_on_drop`
+/// pins it for `dhs`, `rk`, `cks` and `ckr`, and
+/// `rekey_tests::rekey_secrets_wipe_on_drop` for the seed and the pending
+/// secret of `rekey`. A ratchet is long-lived state: nothing here is wiped
 /// before it is replaced.
 pub struct DoubleRatchet {
     dhs: StaticSecret,           // our current DH secret
@@ -180,6 +203,10 @@ pub struct DoubleRatchet {
     /// Earlier receiving chains, oldest first, at most [`MAX_PREV_CHAINS`]:
     /// (peer ratchet key, end position).
     prev_chains: Vec<([u8; 32], u32)>,
+    /// The rekey state of a version-3 session (`rekey`); `None` in a
+    /// version-2 session, which then behaves exactly as before version 3
+    /// existed. Its secrets (a seed, a pending `SS`) are wiping types.
+    rekey: Option<rekey::Rekey>,
 }
 
 impl DoubleRatchet {
@@ -203,6 +230,7 @@ impl DoubleRatchet {
             skipped: IndexMap::with_capacity(MAX_SKIPPED_KEYS),
             max_skipped: 2000,
             prev_chains: Vec::new(),
+            rekey: None,
         }
     }
 
@@ -223,6 +251,7 @@ impl DoubleRatchet {
             skipped: IndexMap::with_capacity(MAX_SKIPPED_KEYS),
             max_skipped: 2000,
             prev_chains: Vec::new(),
+            rekey: None,
         }
     }
 
@@ -256,7 +285,18 @@ impl DoubleRatchet {
             && self.skipped.is_empty()
     }
 
+    /// Encrypts `plaintext`. A version-3 ratchet writes the control prefix
+    /// "none" before it, inside the AEAD (`rekey`); a version-2 ratchet
+    /// encrypts the plaintext as given.
     pub fn encrypt(&mut self, plaintext: &[u8], ad: &[u8]) -> Result<(Header, Vec<u8>), RatchetError> {
+        if self.rekey.is_some() {
+            return self.encrypt_with_prefix(&[rekey::CTL_NONE], plaintext, ad);
+        }
+        self.seal(plaintext, ad)
+    }
+
+    /// One message of the sending chain: what `encrypt` has always done.
+    fn seal(&mut self, plaintext: &[u8], ad: &[u8]) -> Result<(Header, Vec<u8>), RatchetError> {
         let cks = self.cks.as_ref().ok_or(RatchetError::NotInitialized)?;
         let (new_cks, mk) = kdf_ck(cks);
         // The next chain key is installed first; the old one is wiped as the
@@ -286,6 +326,10 @@ impl DoubleRatchet {
     /// it (`aead_decrypt`), on the in-order, skipped-key and DH-ratchet paths
     /// alike. The real `zeroize::Zeroizing` is named in full: the unit tests
     /// of this module swap in a stand-in for the 32-byte key containers only.
+    ///
+    /// A version-3 ratchet returns the payload only: it reads the control
+    /// prefix, applies a control block and tries the mixing root step where
+    /// `rekey` says so, all inside the same commit-on-success.
     pub fn decrypt(
         &mut self,
         header: &Header,
@@ -341,8 +385,11 @@ impl DoubleRatchet {
         ad: &[u8],
         reach: u32,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, RatchetError> {
+        if self.rekey.is_some() {
+            return self.decrypt_reaching_v3(header, ciphertext, ad, reach);
+        }
         let snapshot = self.snapshot();
-        match self.decrypt_inner(header, ciphertext, ad, reach) {
+        match self.decrypt_inner(header, ciphertext, ad, reach, false) {
             // `snapshot` falls out of scope here; the key fields of the unused
             // rollback copy wipe themselves as it is dropped — on this return
             // and on panic/unwind alike.
@@ -354,12 +401,16 @@ impl DoubleRatchet {
         }
     }
 
+    /// `mix_receiving` is the responder's first attempt of version 3 (rule C
+    /// of `rekey`): a DH ratchet step makes the receiving chain by the
+    /// mixing root step. Always `false` in a version-2 session.
     fn decrypt_inner(
         &mut self,
         header: &Header,
         ciphertext: &[u8],
         ad: &[u8],
         reach: u32,
+        mix_receiving: bool,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, RatchetError> {
         let full_ad = concat_ad(ad, &header.to_bytes());
 
@@ -380,7 +431,7 @@ impl DoubleRatchet {
             // Save remaining keys from the old chain (so late messages from old chain still decrypt).
             self.skip_message_keys(header.pn, reach)?;
             self.leave_chain(&header.dh, header.pn);
-            self.dh_ratchet_step(PublicKey::from(header.dh))?;
+            self.dh_ratchet_step_with(PublicKey::from(header.dh), mix_receiving)?;
         }
 
         // 3. Skip ahead in the current chain to header.n.
@@ -471,6 +522,7 @@ impl DoubleRatchet {
             pn: self.pn,
             skipped: copy_skipped(&self.skipped),
             prev_chains: self.prev_chains.clone(),
+            rekey: self.rekey.clone(),
         }
     }
 
@@ -487,6 +539,7 @@ impl DoubleRatchet {
         self.pn = snap.pn;
         self.skipped = snap.skipped;
         self.prev_chains = snap.prev_chains;
+        self.rekey = snap.rekey;
     }
 
     /// Skips the receiving chain forward to `until`, storing the keys of
@@ -538,26 +591,51 @@ impl DoubleRatchet {
     ///   3. Derive new SENDING chain from DH(new DHs, new their DHr).
     ///
     /// This guarantees sender's CKs equals receiver's CKr at the matching point.
-    fn dh_ratchet_step(&mut self, new_dhr: PublicKey) -> Result<(), RatchetError> {
+    ///
+    /// What version 3 adds (`rekey`, design section 5): with `mix_receiving`,
+    /// the responder's first attempt, step 1 is the mixing root step; and an
+    /// initiator that holds a pending secret as the step begins makes step 3
+    /// by the mixing root step. Either takes the pending secret out of the
+    /// state and raises `pq_epoch`; a failed decrypt puts both back. In a
+    /// version-2 session neither happens: `mix_receiving` is `false` and no
+    /// pending secret exists.
+    fn dh_ratchet_step_with(&mut self, new_dhr: PublicKey, mix_receiving: bool) -> Result<(), RatchetError> {
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
         self.dhr = Some(new_dhr);
+        let mix_sending = self.initiator_mixes();
 
         {
-            // `dh_out` (a `SharedSecret`) is wiped when this block ends.
+            // `dh_out` (a `SharedSecret`) and a mixing secret are wiped when
+            // this block ends.
             let dh_out = self.dhs.diffie_hellman(&new_dhr);
-            let (rk, ckr) = kdf_rk(&self.rk, dh_out.as_bytes());
+            let mixing = if mix_receiving { self.begin_mixing() } else { None };
+            let (rk, ckr) = match &mixing {
+                Some(mixing) => mixing.root_step(&self.rk, dh_out.as_bytes()),
+                None => kdf_rk(&self.rk, dh_out.as_bytes()),
+            };
             self.rk = rk;
             self.ckr = Some(ckr);
         }
 
         self.dhs = StaticSecret::random_from_rng(&mut os_rng());
         let dh_out = self.dhs.diffie_hellman(&new_dhr);
-        let (rk, cks) = kdf_rk(&self.rk, dh_out.as_bytes());
+        let mixing = if mix_sending { self.begin_mixing() } else { None };
+        let (rk, cks) = match &mixing {
+            Some(mixing) => mixing.root_step(&self.rk, dh_out.as_bytes()),
+            None => kdf_rk(&self.rk, dh_out.as_bytes()),
+        };
         self.rk = rk;
         self.cks = Some(cks);
         Ok(())
+    }
+
+    /// The DH ratchet step of a version-2 session, under the name the unit
+    /// tests of this module have always called it by.
+    #[cfg(test)]
+    fn dh_ratchet_step(&mut self, new_dhr: PublicKey) -> Result<(), RatchetError> {
+        self.dh_ratchet_step_with(new_dhr, false)
     }
 
     /// Evict the oldest-inserted keys (FIFO by IndexMap insertion order)
@@ -625,6 +703,7 @@ struct RatchetSnapshot {
     pn: u32,
     skipped: IndexMap<([u8; 32], u32), MessageKey>,
     prev_chains: Vec<([u8; 32], u32)>,
+    rekey: Option<rekey::Rekey>,
 }
 
 /// Root KDF: `HKDF-SHA256(salt = rk, ikm = dh_out, info = "DoubleRatchet/RootKDF/v1")`

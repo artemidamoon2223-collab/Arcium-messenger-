@@ -220,6 +220,19 @@ impl PqPrekeySecret {
     pub fn public_key(&self) -> PqPublicKey {
         public_key_of(&self.decapsulation_key())
     }
+
+    /// ML-KEM-1024.Decaps with this secret, and the encapsulation key of the
+    /// same seed, for the rekey inside the ratchet (`crate::ratchet`). The
+    /// seed is expanded once for both. Any ciphertext of this length gives a
+    /// shared secret (implicit rejection).
+    pub(crate) fn decapsulate_with_public_key(
+        &self,
+        kem_ciphertext: &[u8; PQ_CIPHERTEXT_LEN],
+    ) -> (Zeroizing<[u8; 32]>, PqPublicKey) {
+        let dk = self.decapsulation_key();
+        let ss = decapsulate(&dk, kem_ciphertext).expect("the length is fixed by the type");
+        (ss, public_key_of(&dk))
+    }
 }
 
 /// The encapsulation key of an expanded decapsulation key.
@@ -283,8 +296,9 @@ impl PqPublicKey {
         &self.bytes
     }
 
-    /// ML-KEM-1024.Encaps with randomness from the operating system.
-    fn encapsulate(&self) -> ([u8; PQ_CIPHERTEXT_LEN], Zeroizing<[u8; 32]>) {
+    /// ML-KEM-1024.Encaps with randomness from the operating system. Also
+    /// used by the rekey inside the ratchet (`crate::ratchet`).
+    pub(crate) fn encapsulate(&self) -> ([u8; PQ_CIPHERTEXT_LEN], Zeroizing<[u8; 32]>) {
         let (ct, mut ss) = self.ek.encapsulate();
         let mut ciphertext = [0u8; PQ_CIPHERTEXT_LEN];
         ciphertext.copy_from_slice(&ct);

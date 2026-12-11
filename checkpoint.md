@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-11 13:00 UTC (after D-353), by the Builder chat "Arcium 1.7" (013Fd9vz1Yjh54AzNSy5yPy8) at its HANDOFF to "Arcium 1.8" (013Fd9w1bfranm1xBU8NjadX, D-353); 1.7 took over from "Arcium 1.6" (D-342: the approved plan of step 3 and the handoff; read it first after D-165..168)
+Updated: 2026-12-11 13:05 UTC (after D-354), by the Builder chat "Arcium 1.8" (013Fd9w1bfranm1xBU8NjadX), which took over from "Arcium 1.7" (D-353); read D-342 (plan of step 3) and D-352 (the reviewer's findings on #320) after D-165..168
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-354.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-355.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)

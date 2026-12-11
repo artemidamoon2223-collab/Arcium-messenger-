@@ -8,9 +8,10 @@ use x25519_dalek::PublicKey;
 use zeroize::Zeroizing;
 
 use core_protocol::durable::SideWrite;
-use core_protocol::messaging::{self, MessagingError, Recall, Received, SendOutcome};
+use core_protocol::messaging::{self, Carrier, MessagingError, Recall, Received, RekeyStatus, SendOutcome};
 
-use crate::{accept_first_message, pinned, ArciumCore, CoreError, PlaintextBytes};
+use crate::network::wire::client_id;
+use crate::{accept_first_message, pinned, version_floor, ArciumCore, CoreError, PlaintextBytes};
 
 impl CoreError {
     /// Maps a messaging failure on `session_id` onto the FFI error surface.
@@ -205,6 +206,85 @@ impl ArciumCore {
         messenger
             .pending_outgoing_ids(&store)
             .map_err(|e| CoreError::messaging(0, e))
+    }
+
+    /// What the rekey state of the session `session_id` says at `now`
+    /// (seconds of this device's clock), with the session's protocol version
+    /// and whether it has received (`Messenger::rekey_status`). Reads the
+    /// session only.
+    pub(crate) fn rekey_status(&self, session_id: u64, now: u64) -> Result<RekeyStatus, CoreError> {
+        let our = self.our_identity_pk()?;
+        let (mut store, messenger) = self.lock()?;
+        messenger
+            .rekey_status(&mut store, our, session_id, now)
+            .map_err(|e| CoreError::messaging(session_id, e))
+    }
+
+    /// Makes the rekey offer or answer `carrier` on the session
+    /// `session_id` and commits it with the message that carries it, whose
+    /// payload is `payload` (`Messenger::send_carrier`). An earlier carrier
+    /// of the same kind still in the outbox is given up in the same
+    /// commit. Not exported: only the network layer's round makes carriers,
+    /// by the session's state.
+    pub(crate) fn send_carrier(
+        &self,
+        session_id: u64,
+        carrier: Carrier,
+        payload: &Zeroizing<Vec<u8>>,
+    ) -> Result<OutgoingMessage, CoreError> {
+        let our = self.our_identity_pk()?;
+        let prefix = match carrier {
+            Carrier::Offer { .. } => client_id::OFFER_CARRIER,
+            Carrier::Answer => client_id::ANSWER_CARRIER,
+        };
+        let (mut store, mut messenger) = self.lock()?;
+        messenger
+            .send_carrier(&mut store, our, session_id, carrier, prefix, payload)
+            .map(outgoing)
+            .map_err(|e| CoreError::messaging(session_id, e))
+    }
+
+    /// The hold of the session `session_id`
+    /// (docs/PQ-VERSION-FLOOR-DESIGN.md, section 5): `None` if it is not
+    /// held; if it is, the client id of the one message it may send besides
+    /// its handshake, its own OPEN. A session is held while it is of a
+    /// version below this build's own (read from the session record, which
+    /// names the version its root key was derived under) and no message
+    /// from the contact has authenticated on it.
+    ///
+    /// Every way a message's wire leaves this core asks here: the network
+    /// layer's outbox (`NetworkMessenger::publish_pending`) and the
+    /// exported raw calls `send_message` and `pending_outgoing`. In a build
+    /// that can start at one version only, no session is below it and
+    /// nothing is read.
+    pub(crate) fn hold(&self, session_id: u64) -> Result<Option<Vec<u8>>, CoreError> {
+        let versions = self.versions();
+        if versions.min >= versions.own {
+            return Ok(None);
+        }
+        let status = self.rekey_status(session_id, 0)?;
+        if !version_floor::held(versions, status.protocol_version, status.has_received) {
+            return Ok(None);
+        }
+        // A held session is one this device started: it has a handshake,
+        // which names its OPEN. With none, nothing passes.
+        Ok(Some(
+            self.initiator_handshake(session_id)?
+                .map(|hs| client_id::open(&hs))
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// Every committed, unacknowledged outgoing message for `session_id`,
+    /// in send order, whether or not the session is held: what the network
+    /// layer works on. (The exported [`pending_outgoing`](Self::pending_outgoing)
+    /// leaves out what a held session may not send yet.)
+    pub(crate) fn pending_outgoing_all(&self, session_id: u64) -> Result<Vec<OutgoingMessage>, CoreError> {
+        let (store, messenger) = self.lock()?;
+        messenger
+            .pending_outgoing(&store, session_id)
+            .map(|v| v.into_iter().map(outgoing).collect())
+            .map_err(|e| CoreError::messaging(session_id, e))
     }
 
     /// Removes the session `session_id` on the user's decision to start a new
@@ -450,8 +530,8 @@ impl ArciumCore {
     ///
     /// Ids the network layer uses for its own messages are refused with
     /// `InvalidClientMessageId`: one starting with `t` (texts), `r`
-    /// (receipts) or `g` (GONE notices), and `o` alone or followed by 8
-    /// bytes (the session opener). Otherwise a caller
+    /// (receipts), `g` (GONE notices) or `q` (rekey carriers), and `o` alone
+    /// or followed by 8 bytes (the session opener). Otherwise a caller
     /// could commit its own message under a chat text's id, and the peer's
     /// receipt for that message would show the text as delivered. (This
     /// closes that only for this call: `NetworkMessenger::send_text` shares
@@ -476,6 +556,20 @@ impl ArciumCore {
     /// forever. To read where it stands, call again with its id and a
     /// plaintext of at most `wire::MAX_CONTENT` bytes (it returns
     /// `Abandoned` once given up); the original plaintext is refused.
+    ///
+    /// On a session that is held (started below this build's own version
+    /// and not yet confirmed by the contact,
+    /// docs/PQ-VERSION-FLOOR-DESIGN.md, section 5) nothing is sent: the
+    /// call is refused with `InvalidArgument` before anything is encrypted
+    /// or committed, since it would hand the caller a ciphertext of a
+    /// session the contact may never take. Never in a build that knows one
+    /// version.
+    ///
+    /// What this commits is the caller's bytes, with no fill: its envelope
+    /// is not one of the sizes the network layer sends, and a contact's
+    /// network layer deletes such an envelope without decrypting it
+    /// (`wire::Envelope::decode`). It is for a caller that carries the
+    /// `wire` itself and hands it to the contact's `receive_message`.
     pub fn send_message(
         &self,
         session_id: u64,
@@ -492,6 +586,11 @@ impl ArciumCore {
                     "a message holds at most {} bytes",
                     crate::network::wire::MAX_CONTENT
                 ),
+            });
+        }
+        if self.hold(session_id)?.is_some() {
+            return Err(CoreError::InvalidArgument {
+                msg: "the session is held until the contact confirms it: nothing can be sent on it yet".into(),
             });
         }
         self.send_committed(session_id, &client_message_id, &plaintext)
@@ -522,12 +621,17 @@ impl ArciumCore {
 
     /// Every committed, unacknowledged outgoing message for `session_id`, in
     /// send order, with the exact bytes to (re)send.
+    ///
+    /// Of a session that is held (docs/PQ-VERSION-FLOOR-DESIGN.md, section
+    /// 5) only its OPEN is returned, the one message the hold lets out: the
+    /// rest stays committed and is listed once the contact has confirmed
+    /// the session. Never in a build that knows one version.
     pub fn pending_outgoing(&self, session_id: u64) -> Result<Vec<OutgoingMessage>, CoreError> {
-        let (store, messenger) = self.lock()?;
-        messenger
-            .pending_outgoing(&store, session_id)
-            .map(|v| v.into_iter().map(outgoing).collect())
-            .map_err(|e| CoreError::messaging(session_id, e))
+        let mut pending = self.pending_outgoing_all(session_id)?;
+        if let Some(open) = self.hold(session_id)? {
+            pending.retain(|m| m.client_message_id == open);
+        }
+        Ok(pending)
     }
 
     /// Decrypts `message` (the `wire` bytes of a peer's `OutgoingMessage`).

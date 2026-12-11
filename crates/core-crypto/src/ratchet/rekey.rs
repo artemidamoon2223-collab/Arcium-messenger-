@@ -4,8 +4,9 @@
 //! A ratchet made by [`DoubleRatchet::init_alice_v3`] or
 //! [`DoubleRatchet::init_bob_v3`] holds a rekey state; one made by
 //! `init_alice` or `init_bob` holds none and behaves exactly as before
-//! (version 2). Nothing outside `core-crypto` makes a version-3 ratchet yet
-//! (step 3 of the design's section 15).
+//! (version 2). The application makes only version-3 ratchets (`mobile-ffi`,
+//! step 4 of the design's section 15), and `core-protocol` stores only
+//! their records.
 //!
 //! What a version-3 ratchet does differently:
 //!
@@ -65,6 +66,15 @@ pub const REKEY_AD_LEN: usize = 64;
 const TRANSCRIPT_DOMAIN: &[u8; 29] = b"arcium/pq-rekey-transcript/v3";
 /// First part of the `info` of the mixing root step, 27 bytes.
 const ROOT_PQ_INFO: &[u8; 27] = b"DoubleRatchet/RootKDF-PQ/v3";
+
+/// Which side of a version-3 session a ratchet is (design section 6): the
+/// initiator, made by [`DoubleRatchet::init_alice_v3`], which alone offers,
+/// or the responder, made by [`DoubleRatchet::init_bob_v3`], which answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RekeyRole {
+    Initiator,
+    Responder,
+}
 
 /// The rekey state of a version-3 ratchet (design section 7).
 #[derive(Clone)]
@@ -255,6 +265,16 @@ impl DoubleRatchet {
     /// Whether this is a version-3 ratchet (it holds a rekey state).
     pub fn is_v3(&self) -> bool {
         self.rekey.is_some()
+    }
+
+    /// Which side of its session a version-3 ratchet is; `None` for a
+    /// version-2 ratchet. Read by `core-protocol`, which refuses a session
+    /// record whose own role differs (design section 7).
+    pub fn rekey_role(&self) -> Option<RekeyRole> {
+        self.rekey.as_ref().map(|r| match r.side {
+            RekeySide::Initiator(_) => RekeyRole::Initiator,
+            RekeySide::Responder(_) => RekeyRole::Responder,
+        })
     }
 
     /// The number of mixing root steps this session has made; `None` for a

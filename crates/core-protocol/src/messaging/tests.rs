@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::checkpoint::session_storage_key;
-use crate::checkpoint::{SessionCheckpointError, SessionRole};
+use crate::checkpoint::{SessionCheckpointError, SessionRole, SESSION_PROTOCOL_VERSION, SESSION_START};
 use crate::durable::test_hooks::{self, CommitFault, CRASH_AT_ENV};
 use crate::durable::SideWriteError;
 use crate::Session;
@@ -51,14 +51,16 @@ fn pair() -> Pair {
     let root = [9u8; 32];
     Pair {
         alice: Session {
-            ratchet: DoubleRatchet::init_alice(&root, PublicKey::from(&spk)),
+            ratchet: DoubleRatchet::init_alice_v3(&root, PublicKey::from(&spk), SESSION_START),
             ad: ad.clone(),
             peer_identity_pk: bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         },
         bob: Session {
-            ratchet: DoubleRatchet::init_bob(&root, spk),
+            ratchet: DoubleRatchet::init_bob_v3(&root, spk),
             ad,
             peer_identity_pk: alice_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         },
         alice_pk,
         bob_pk,
@@ -765,6 +767,7 @@ mod first_send;
 mod legacy;
 mod lifecycle;
 mod random_sequences;
+mod rekey;
 mod rollback;
 mod store_faults;
 mod switch;

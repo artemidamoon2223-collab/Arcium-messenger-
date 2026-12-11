@@ -1,18 +1,27 @@
-//! The start-up gate and the one-time switch to version 2 of the first
-//! contact (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7).
+//! The start-up gate and the one-time switch to version 3
+//! (docs/PQ-REKEY-V3-DESIGN.md, section 10; owner's decision Р69 а), as
+//! version 2 was introduced (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7).
 //!
-//! A stored session does not say which version of the first contact made it
-//! (the session format did not change), so a store a version-1 build wrote
-//! could be read without complaint. The switch separates the two: it runs
-//! at start-up, when the core is made (`ArciumCore::new`), before the core
-//! accepts any call that syncs, sends or receives; until its marker
-//! ([`SWITCH_MARKER_KEY`]) exists, every such call runs it again first and
-//! fails while it fails ([`ArciumCore::require_switched`]). Adding a
-//! contact is held back too: the switch decides, for each contact it finds,
-//! which device starts the first session (step 2), and a contact added to a
-//! store not yet switched would be taken for one of version 1. Reading the
-//! identity and the pinned cards, and creating the identity, are not held
-//! back. On a new, empty store the switch only writes its marker.
+//! A version-3 build speaks only version 3, and a session never changes
+//! version, so every session an earlier build stored is retired once,
+//! before this build sends or receives anything. A session record of this
+//! build names its version (`core_protocol::checkpoint`), and one an earlier
+//! build wrote is refused when read; the switch is what removes those, with
+//! everything that existed for them. It runs at start-up, when the core is
+//! made (`ArciumCore::new`), before the core accepts any call that syncs,
+//! sends or receives; until its marker ([`SWITCH_MARKER_KEY`]) exists,
+//! every such call runs it again first and fails while it fails
+//! ([`ArciumCore::require_switched`]). Adding a contact is held back too:
+//! the switch decides, for each contact it finds, which device starts the
+//! first session (step 2), and a contact added to a store not yet switched
+//! would be taken for one of the earlier version. Reading the identity and
+//! the pinned cards, and creating the identity, are not held back. On a
+//! new, empty store the switch only writes its marker.
+//!
+//! The same switch serves a store a version-2 build wrote (which holds the
+//! marker of that build's own switch, [`SWITCH_V2_MARKER_KEY`]) and one a
+//! version-1 build wrote and no version-2 build ever opened: what it deletes
+//! and keeps does not depend on which.
 //!
 //! After it, a contact has its pinned card and the records that describe
 //! messages, not sessions, and nothing else. [`STORE_NAMESPACES`] names
@@ -23,29 +32,38 @@
 //! 1. Every session, every handshake record and every record that exists
 //!    for a session is deleted, and the texts this device committed that
 //!    nobody acknowledged are given up as a reset gives them up (owner's
-//!    decision Р57 а): their send-id records read abandoned, so `send_text`
-//!    and `chat_send` never encrypt them again and the history shows them
-//!    `NotDelivered` (its next refresh reads the abandonment); the user
-//!    sends them again with "Send again". `Messenger::retire_for_switch`,
-//!    with this crate's namespaces and the chat records' writes in the same
-//!    transaction.
+//!    decision Р71 а, as Р57 а for version 2): their send-id records read
+//!    abandoned, so `send_text` and `chat_send` never encrypt them again
+//!    and the history shows them `NotDelivered` (its next refresh reads the
+//!    abandonment); the user sends them again with "Send again".
+//!    `Messenger::retire_for_switch`, with this crate's namespaces and the
+//!    chat records' writes in the same transaction.
 //! 2. Each contact's chat record loses every session flag and its note, and
 //!    gets the flag that decides which device starts the first session
-//!    after the switch (owner's decision Р58 а; `chat::switch_meta_writes`).
-//!    The wait it gives the device with the smaller key expires a day after
-//!    that device first sees the contact updated (owner's decisions Р63 б
-//!    and Р64 б; `chat::switch_seen_key`), so a contact the other device
-//!    pins only after its own switch is not waited for forever.
+//!    after the switch: the one with the greater identity key (owner's
+//!    decision Р72 а, as Р58 а; `chat::switch_meta_writes`). The wait it
+//!    gives the device with the smaller key expires a day after that device
+//!    first sees the contact updated (owner's decision Р73 а, as Р63 б and
+//!    Р64 б; `chat::switch_seen_key`), so a contact the other device pins
+//!    only after its own switch is not waited for forever. A sighting the
+//!    version-2 switch's wait left is deleted with the rest of step 1: it
+//!    says when the contact was seen at version 2.
 //! 3. Last, the marker is written.
 //!
 //! The prekey record is deleted in step 1 and the first round's maintenance
 //! makes a new one, with a fresh signed prekey, PQ prekey and one-time
 //! prekey and no previous pair, before anything is published
-//! (`ArciumCore::maintain_prekeys`): the old signature covers a version-1
-//! object, and nothing fetched from a version-1 bundle can be answered any
-//! more. Queued refusals and every other in-memory state of the network
-//! layer need nothing: the gate keeps any round from running before the
-//! marker, so there are none.
+//! (`ArciumCore::maintain_prekeys`): the old signature covers an object of
+//! the earlier version, and nothing fetched from a bundle of that version
+//! can be answered any more. The counts of failed first messages go with
+//! it: they name its pairs. Queued refusals and every other in-memory state
+//! of the network layer need nothing: the gate keeps any round from running
+//! before the marker, so there are none.
+//!
+//! What it costs is what the version-2 switch cost: texts in flight at the
+//! update are lost (shown `NotDelivered`), messages of a contact not yet
+//! fetched cannot be read, both devices must update before they can talk,
+//! and each contact's chat starts a new session once.
 //!
 //! Every step is safe to repeat: a crash before the marker leaves the gate
 //! closed, and the next start runs the switch again; it finds nothing left
@@ -61,9 +79,14 @@
 use super::*;
 use core_protocol::messaging::SWITCH_DELETED_NAMESPACES;
 
-/// The marker of a store switched to version 2. Written last, in its own
+/// The marker of a store switched to version 3. Written last, in its own
 /// transaction; never deleted.
-pub(crate) const SWITCH_MARKER_KEY: &str = "switch/v2";
+pub(crate) const SWITCH_MARKER_KEY: &str = "switch/v3";
+
+/// The marker a version-2 build wrote when it switched its store to
+/// version 2. This build neither reads nor writes it: a store that holds it
+/// and not [`SWITCH_MARKER_KEY`] is switched like any other.
+pub(crate) const SWITCH_V2_MARKER_KEY: &str = "switch/v2";
 
 /// What the switch does with the records of a namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +97,8 @@ pub(crate) enum Fate {
     Rewritten,
     /// Every record is deleted.
     Deleted,
-    /// Written only by version 2: a version-1 store holds none.
+    /// Written only by this build: a store an earlier build wrote holds
+    /// none.
     New,
 }
 
@@ -117,21 +141,29 @@ pub(crate) const STORE_NAMESPACES: &[(&str, Fate)] = &[
     ("hsacc:", Fate::Deleted),
     // Far-skip waits: they name chains of sessions that no longer exist.
     ("farwait:", Fate::Deleted),
-    // The prekey record (a version-1 build's V2 or V3); the first round
-    // makes a V4 one under the same key.
+    // The prekey record (a version-1 build's V2 or V3, or a version-2
+    // build's V4, signed over a version-2 object); the first round makes a
+    // new one under the same key.
     (PREKEYS_KEY, Fate::Deleted),
     // The mark of option B's one-time-prekey replacement. Kept: once the
     // record is gone it only marks that nothing is left to replace
     // (`ArciumCore::replace_prekey_once`).
     (PREKEY_RENEWED_KEY, Fate::Kept),
-    // Version 2 only: the switch's marker, when this device first saw a
-    // contact it waits for updated (`chat::switch_seen_key`), the counts of
-    // failed first messages, and the time of the last early rotation
-    // (`failed_first`).
+    // What a version-2 build wrote for its own sessions and its own switch.
+    // The sighting of a contact it waited for after its switch
+    // (`chat::switch_seen_key`): it says when the contact was seen at
+    // version 2, and the wait this switch sets starts from a new one. The
+    // counts of failed first messages (`failed_first`): they name pairs of
+    // the prekey record deleted above.
+    (network::chat::SWITCH_SEEN_NAMESPACE, Fate::Deleted),
+    (failed_first::FAILED_FIRST_NAMESPACE, Fate::Deleted),
+    // The time of the last early rotation (`failed_first`): the limit it
+    // sets on the next one holds across the switch.
+    (failed_first::EARLY_ROTATION_KEY, Fate::Kept),
+    // The marker of the version-2 build's own switch: nothing reads it.
+    (SWITCH_V2_MARKER_KEY, Fate::Kept),
+    // This switch's marker.
     (SWITCH_MARKER_KEY, Fate::New),
-    (network::chat::SWITCH_SEEN_NAMESPACE, Fate::New),
-    (failed_first::FAILED_FIRST_NAMESPACE, Fate::New),
-    (failed_first::EARLY_ROTATION_KEY, Fate::New),
     // The per-contact version floor (`version_floor`): written only by a
     // build that knows two versions, never read or written by the switch.
     (crate::version_floor::VERSION_FLOOR_NAMESPACE, Fate::New),
@@ -150,7 +182,7 @@ fn deleted_here() -> Vec<&'static str> {
 }
 
 impl ArciumCore {
-    /// Opens the gate: `Ok` once the store has been switched to version 2,
+    /// Opens the gate: `Ok` once the store has been switched to version 3,
     /// running the switch first if it has not (in this process or another
     /// on the same file). Every call that syncs, sends or receives calls
     /// this before anything else, and fails with the switch's error while
@@ -159,7 +191,7 @@ impl ArciumCore {
         if self.switched.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.switch_to_v2()?;
+        self.switch_to_v3()?;
         self.switched.store(true, Ordering::Release);
         Ok(())
     }
@@ -167,7 +199,7 @@ impl ArciumCore {
     /// The switch itself (see the module). Holds the store and the
     /// messenger for its whole run, so a second call on this core waits and
     /// then finds the marker.
-    fn switch_to_v2(&self) -> Result<(), CoreError> {
+    fn switch_to_v3(&self) -> Result<(), CoreError> {
         let poisoned = |_| CoreError::Storage {
             msg: "mutex poisoned".into(),
         };

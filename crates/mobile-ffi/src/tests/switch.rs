@@ -1,7 +1,10 @@
-//! The switch to version 2 (`switch.rs`; docs/PQ-HANDSHAKE-V2-DESIGN.md,
-//! section 7) on stores written by the last build of version 1
-//! (`fixtures/v1-6fd7e5c`, by that build's own code: `generator.rs`, run by
-//! `generate.sh`) and by an older one (`fixtures/legacy-590c936e`).
+//! The switch to version 3 (`switch.rs`; docs/PQ-REKEY-V3-DESIGN.md,
+//! section 13, and docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7, whose rules
+//! it repeats) on stores written by the last build of version 2
+//! (`fixtures/v2-287eebe`), by the last build of version 1
+//! (`fixtures/v1-6fd7e5c`; a device that skipped the update to version 2),
+//! each by that build's own code (`generator.rs`, run by `generate.sh`),
+//! and by an older one (`fixtures/legacy-590c936e`).
 //!
 //! - every record of those stores is in a namespace the switch names, and
 //!   the names are those of the design;
@@ -10,8 +13,10 @@
 //!   send-id records of texts given up, and writes its marker last;
 //! - nothing that sends or receives runs before the marker;
 //! - a switch stopped before its marker runs again and ends the same;
-//! - texts committed and not delivered are given up (Р57 а), and the first
-//!   session after the switch is started by one device only (Р58 а).
+//! - texts committed and not delivered are given up (Р71 а, as Р57 а), and
+//!   the first session after the switch is started by one device only
+//!   (Р72 а, as Р58 а), the other waiting at most a day from the first
+//!   sighting of the contact at version 3 (Р73 а, as Р63 б and Р64 б).
 
 use std::collections::BTreeMap;
 
@@ -24,14 +29,28 @@ use crate::network::chat::{ChatEntryState as S, ChatSessionState};
 use crate::network::wire::{client_id, Payload};
 use crate::network::NetworkMessenger;
 use crate::network::chat::switch_seen_key;
-use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY};
+use crate::switch::{switch_hooks, Fate, STORE_NAMESPACES, SWITCH_MARKER_KEY, SWITCH_V2_MARKER_KEY};
 use core_protocol::messaging::{SWITCH_DELETED_NAMESPACES, SWITCH_KEPT_NAMESPACES};
 
+const V2: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v2-287eebe");
 const V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v1-6fd7e5c");
 const LEGACY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/legacy-590c936e");
 
+/// The two sets of "every record" stores: the version-2 build's and the
+/// version-1 build's (a device that skipped an update).
+const EVERY: [&str; 2] = [V2, V1];
+
+/// The byte of the master key of each "waiting" store (`generator.rs`: the
+/// key of the version-1 store it was made from; Alice's key is the greater).
+const WAITING_GREATER: u8 = 1;
+const WAITING_SMALLER: u8 = 2;
+
 /// Every store fixture, with the byte of its master key (`key32`).
-const STORES: [(&str, &str, u8); 8] = [
+const STORES: [(&str, &str, u8); 12] = [
+    (V2, "every-alice.db", 1),
+    (V2, "every-bob.db", 2),
+    (V2, "waiting-greater.db", WAITING_GREATER),
+    (V2, "waiting-smaller.db", WAITING_SMALLER),
     (V1, "every-alice.db", 1),
     (V1, "every-bob.db", 2),
     (V1, "queued-alice.db", 1),
@@ -144,18 +163,22 @@ fn switched(path: &str, byte: u8) {
 }
 
 #[test]
-fn the_fixtures_are_the_ones_the_old_build_wrote() {
-    let sums = std::fs::read_to_string(format!("{V1}/SHA256SUMS")).unwrap();
-    for line in sums.lines() {
-        let (sum, name) = line.split_once("  ").unwrap();
-        let bytes = std::fs::read(format!("{V1}/{name}")).unwrap();
-        assert_eq!(hex(&Sha256::digest(bytes)), sum, "{name}");
+fn the_fixtures_are_the_ones_the_old_builds_wrote() {
+    for dir in [V2, V1] {
+        let sums = std::fs::read_to_string(format!("{dir}/SHA256SUMS")).unwrap();
+        assert_eq!(sums.lines().count(), 4, "{dir}");
+        for line in sums.lines() {
+            let (sum, name) = line.split_once("  ").unwrap();
+            let bytes = std::fs::read(format!("{dir}/{name}")).unwrap();
+            assert_eq!(hex(&Sha256::digest(bytes)), sum, "{dir}/{name}");
+        }
     }
 }
 
-/// The table of every namespace of the store is the design's (section 7),
-/// written out here on its own, so that a change of either shows; and it
-/// agrees with `core-protocol`'s own lists.
+/// The table of every namespace of the store is the design's
+/// (docs/PQ-REKEY-V3-DESIGN.md, section 13), written out here on its own, so
+/// that a change of either shows; and it agrees with `core-protocol`'s own
+/// lists.
 #[test]
 fn the_namespace_table_is_the_designs() {
     use Fate::*;
@@ -180,10 +203,11 @@ fn the_namespace_table_is_the_designs() {
         ("farwait:", Deleted),
         ("prekeys/v2", Deleted),
         ("prekeys/renewed-b0", Kept),
-        ("switch/v2", New),
-        ("switchseen:", New),
-        ("hsfail:", New),
-        ("prekeys/early-rotation", New),
+        ("switchseen:", Deleted),
+        ("hsfail:", Deleted),
+        ("prekeys/early-rotation", Kept),
+        ("switch/v2", Kept),
+        ("switch/v3", New),
         ("vfloor:", New),
     ]
     .into_iter()
@@ -207,7 +231,8 @@ fn the_namespace_table_is_the_designs() {
         (PREKEYS_KEY.to_string(), "prekeys/v2"),
         (PREKEY_RENEWED_KEY.to_string(), "prekeys/renewed-b0"),
         (IDENTITY_KEY.to_string(), "identity/v1"),
-        (SWITCH_MARKER_KEY.to_string(), "switch/v2"),
+        (SWITCH_MARKER_KEY.to_string(), "switch/v3"),
+        (SWITCH_V2_MARKER_KEY.to_string(), "switch/v2"),
         (switch_seen_key(&peer), "switchseen:"),
         (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
         (crate::version_floor::version_floor_key(&peer), "vfloor:"),
@@ -217,44 +242,77 @@ fn the_namespace_table_is_the_designs() {
     }
 }
 
-/// Every row of every store a version-1 build wrote is in a namespace the
+/// The namespaces a version-2 build writes and a version-1 build does not.
+const SINCE_V2: [&str; 4] = ["switchseen:", "hsfail:", "prekeys/early-rotation", "switch/v2"];
+
+/// Every row of every store an earlier build wrote is in a namespace the
 /// switch names: a store holding a record in any other namespace fails
-/// here (its rows outnumber the records listed by name).
+/// here (its rows outnumber the records listed by name). None is in a
+/// namespace only this build writes, and a store of version 1 holds none
+/// of version 2's.
 #[test]
-fn every_record_of_a_version_1_store_is_in_a_named_namespace() {
+fn every_record_of_an_earlier_store_is_in_a_named_namespace() {
     for (dir, name, byte) in STORES {
         let path = copy_of(dir, name);
         let records = all_records(&path, byte);
-        assert_eq!(records.len(), row_count(&path), "{name}: a record outside the named namespaces");
+        assert_eq!(records.len(), row_count(&path), "{dir}/{name}: a record outside the named namespaces");
         for key in records.keys() {
-            assert_ne!(fate_of(key), Fate::New, "{name}: {key} is written by version 2 only");
+            assert_ne!(fate_of(key), Fate::New, "{dir}/{name}: {key} is written by version 3 only");
+            if dir != V2 {
+                assert!(!SINCE_V2.iter().any(|ns| key.starts_with(ns)), "{dir}/{name}: {key}");
+            }
         }
     }
 }
 
-/// The fixture of every record holds a record in every namespace a
-/// version-1 build writes, so the tests above and below see each kind.
+/// Each fixture of every record holds a record in every namespace its
+/// build writes (but the sighting of the switch's wait, which the
+/// "waiting" store holds), so the tests above and below see each kind.
 #[test]
-fn the_every_record_fixture_holds_every_kind_of_record() {
-    let records = all_records(&copy_of(V1, "every-alice.db"), 1);
-    for (ns, fate) in STORE_NAMESPACES {
-        if *fate != Fate::New {
-            assert!(records.keys().any(|k| k.starts_with(ns)), "a record in {ns}");
+fn the_every_record_fixtures_hold_every_kind_of_record() {
+    for (dir, all_flags) in [(V2, 0xff), (V1, 0x7f)] {
+        let records = all_records(&copy_of(dir, "every-alice.db"), 1);
+        for (ns, fate) in STORE_NAMESPACES {
+            let written = *fate != Fate::New && *ns != "switchseen:" && (dir == V2 || !SINCE_V2.contains(ns));
+            if written {
+                assert!(records.keys().any(|k| k.starts_with(ns)), "{dir}: a record in {ns}");
+            }
         }
-    }
-    let flags: Vec<u8> = records
-        .iter()
-        .filter(|(k, _)| k.starts_with("chat-meta:"))
-        .map(|(_, v)| meta_parts(v).0)
-        .collect();
-    assert!(flags.contains(&0x7f), "every flag bit set on one contact: {flags:?}");
-    assert!(
-        records
+        let flags: Vec<u8> = records
             .iter()
             .filter(|(k, _)| k.starts_with("chat-meta:"))
-            .any(|(_, v)| !meta_parts(v).2.is_empty()),
-        "a note"
-    );
+            .map(|(_, v)| meta_parts(v).0)
+            .collect();
+        assert!(flags.contains(&all_flags), "{dir}: every flag bit set on one contact: {flags:?}");
+        assert!(
+            records
+                .iter()
+                .filter(|(k, _)| k.starts_with("chat-meta:"))
+                .any(|(_, v)| !meta_parts(v).2.is_empty()),
+            "{dir}: a note"
+        );
+    }
+}
+
+/// The "waiting" stores are the two devices of the version-1 `queued`
+/// stores after the version-2 build's switch and before any session: the
+/// one with the smaller key holds the sighting of the other at version 2,
+/// its wait flags and its queued text; neither holds a session.
+#[test]
+fn the_waiting_fixtures_hold_a_wait_of_the_version_2_switch() {
+    let (g, s) = (copy_of(V2, "waiting-greater.db"), copy_of(V2, "waiting-smaller.db"));
+    let (g_pk, s_pk) = (identity_of(&g, WAITING_GREATER), identity_of(&s, WAITING_SMALLER));
+    assert!(g_pk > s_pk);
+    let (g_records, s_records) = (all_records(&g, WAITING_GREATER), all_records(&s, WAITING_SMALLER));
+    assert!(s_records.contains_key(&switch_seen_key(&g_pk)), "the sighting");
+    assert!(!g_records.keys().any(|k| k.starts_with("switchseen:")));
+    let flags = meta_parts(&s_records[&format!("chat-meta:v1/{}", hex(&g_pk))]).0;
+    assert_eq!(flags, FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+    for records in [&g_records, &s_records] {
+        assert!(!records.keys().any(|k| k.starts_with("session:")));
+        assert!(records.contains_key(SWITCH_V2_MARKER_KEY));
+        assert!(records.keys().any(|k| k.starts_with("chat-e.v1.")), "the queued text");
+    }
 }
 
 /// The switch deletes every record that exists for a session, keeps every
@@ -321,22 +379,28 @@ fn the_switch_deletes_what_exists_for_a_session_and_keeps_the_rest() {
 
 /// A send and a receive attempted before the marker are refused, and so
 /// is every round: while the switch fails, nothing is read from or written
-/// to the version-1 session, and nothing is sent or fetched. Once the
-/// switch has run, that session is gone, and the message made under it is
-/// not read.
+/// to the earlier version's session, and nothing is sent or fetched. Once
+/// the switch has run, that session is gone, and the message made under it
+/// is not read.
 #[test]
 fn send_and_receive_before_the_marker_are_refused() {
+    for dir in EVERY {
+        send_and_receive_before_the_marker(dir);
+    }
+}
+
+fn send_and_receive_before_the_marker(dir: &str) {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let path_a = copy_of(V1, "every-alice.db");
-    let path_b = copy_of(V1, "every-bob.db");
+    let path_a = copy_of(dir, "every-alice.db");
+    let path_b = copy_of(dir, "every-bob.db");
     let (alice_pk, bob_pk) = (identity_of(&path_a, 1), identity_of(&path_b, 2));
     let (to_bob, to_alice) = (
         core_crypto::session_handle::local_session_handle(&bob_pk),
         core_crypto::session_handle::local_session_handle(&alice_pk),
     );
-    // A message of Bob's version-1 session that Alice never fetched, read
-    // from his outbox without a core.
+    // A message of Bob's session of the earlier version that Alice never
+    // fetched, read from his outbox without a core.
     let wire = {
         let store = EncryptedStore::open(&path_b, [2; 32]).unwrap();
         core_protocol::messaging::Messenger::new()
@@ -377,8 +441,8 @@ fn send_and_receive_before_the_marker_are_refused() {
     refused(alice.pending_incoming(to_bob).map(|_| ()), "pending_incoming");
     refused(alice.export_prekey_bundle().map(|_| ()), "export");
     refused(alice.establish_prekeys(), "establish_prekeys");
-    // A contact added now would be taken for one of version 1 by the
-    // switch's choice of who starts the first session.
+    // A contact added now would be taken for one of the earlier version by
+    // the switch's choice of who starts the first session.
     refused(alice.add_contact(card.clone()).map(|_| ()), "add_contact");
     let net = NetworkMessenger::new(alice.clone(), addr.clone(), 0, 2000);
     for r in [net.sync(), net.sync_conversations()] {
@@ -397,7 +461,7 @@ fn send_and_receive_before_the_marker_are_refused() {
     assert!(relay.stored(&bob_pk).is_empty() && relay.stored(&alice_pk).is_empty());
 
     switch_hooks::set_failing(false);
-    assert!(!alice.has_session(to_bob).unwrap(), "switched: the version-1 session is gone");
+    assert!(!alice.has_session(to_bob).unwrap(), "{dir}: switched: the earlier session is gone");
     alice.add_contact(card).unwrap();
     assert!(matches!(
         alice.receive_message(to_bob, wire),
@@ -411,7 +475,13 @@ fn send_and_receive_before_the_marker_are_refused() {
 /// again, and the store ends as one switched in one go.
 #[test]
 fn a_switch_stopped_before_its_marker_runs_again_and_ends_the_same() {
-    let (once, twice) = (copy_of(V1, "every-alice.db"), copy_of(V1, "every-alice.db"));
+    for dir in EVERY {
+        a_switch_stopped_before_its_marker(dir);
+    }
+}
+
+fn a_switch_stopped_before_its_marker(dir: &str) {
+    let (once, twice) = (copy_of(dir, "every-alice.db"), copy_of(dir, "every-alice.db"));
     switched(&once, 1);
 
     switch_hooks::stop_next_before_marker();
@@ -437,7 +507,7 @@ fn a_switch_another_process_completed_meanwhile_is_not_undone() {
     let path = tempdir().unwrap().keep().join("db").to_str().unwrap().to_string();
     {
         let store = EncryptedStore::open(&path, [1; 32]).unwrap();
-        store.put(PREKEYS_KEY, b"a version-1 prekey record").unwrap();
+        store.put(PREKEYS_KEY, b"an earlier prekey record").unwrap();
     }
     let first = path.clone();
     let written = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -455,19 +525,30 @@ fn a_switch_another_process_completed_meanwhile_is_not_undone() {
     assert!(all_records(&path, 1).contains_key(SWITCH_MARKER_KEY));
 }
 
-/// The switch deletes the version-1 prekey record; the first round makes a
-/// new one (a fresh pair and one-time prekey, no previous pair) and
-/// publishes a version-2 bundle from it.
+/// The switch deletes the earlier build's prekey record (a version-2
+/// build's holds a previous pair, and its signature covers a version-2
+/// object); the first round makes a new one (a fresh pair, PQ prekey and
+/// one-time prekey, no previous pair) and publishes a version-3 bundle
+/// from it.
 #[test]
-fn the_first_round_after_the_switch_publishes_a_version_2_bundle_from_a_fresh_record() {
+fn the_first_round_after_the_switch_publishes_a_version_3_bundle_from_a_fresh_record() {
+    for (dir, len, first) in [(V2, PREKEY_RECORD_V4_LEN, 0x03), (V1, 186, 0x02)] {
+        first_round_after_the_switch(dir, len, first);
+    }
+}
+
+fn first_round_after_the_switch(dir: &str, old_len: usize, old_first: u8) {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let path = copy_of(V1, "every-alice.db");
+    let path = copy_of(dir, "every-alice.db");
     let old = {
         let store = EncryptedStore::open(&path, [1; 32]).unwrap();
         store.get(PREKEYS_KEY).unwrap()
     };
-    assert_eq!((old.len(), old[0]), (186, 0x02), "the version-1 build wrote V3");
+    assert_eq!((old.len(), old[0]), (old_len, old_first), "{dir}: the earlier build's record");
+    if dir == V2 {
+        assert!(unpack_prekeys(&old).unwrap().prev.is_some(), "with a previous pair");
+    }
     let alice = Device::reopen(&path, 1, &addr);
     alice.core.require_switched().unwrap();
     assert!(matches!(
@@ -477,6 +558,7 @@ fn the_first_round_after_the_switch_publishes_a_version_2_bundle_from_a_fresh_re
     alice.net.publish_prekeys().unwrap();
     let record = read_record(&alice.core);
     assert_eq!(record.len(), PREKEY_RECORD_V4_LEN);
+    assert_ne!(record, old, "{dir}: a new record");
     let record = unpack_prekeys(&record).unwrap();
     assert!(record.prev.is_none());
     assert_ne!(record.published_at, PUBLISHED_NOT_YET);
@@ -485,23 +567,31 @@ fn the_first_round_after_the_switch_publishes_a_version_2_bundle_from_a_fresh_re
         .get_bundle(key(&alice))
         .unwrap()
         .expect("a bundle on the relay");
-    assert_eq!((served.len(), served[0], served[1]), (PREKEY_BUNDLE_V2_LEN, 2, 2));
-    let served = unpack_prekey_bundle(&served).unwrap();
-    assert_eq!(prekey_id_v2(&served.signed_prekey_pk, &served.pq_prekey_pk), record.current.id());
+    assert_eq!((served.len(), served[0], served[1]), (PREKEY_BUNDLE_V2_LEN, 3, 3));
+    let served = unpack_prekey_bundle(&served).unwrap().bundle;
+    assert_eq!(prekey_id_for(WIRE_VERSION, &served.signed_prekey_pk, &served.pq_prekey_pk), record.current.id());
     relay.stop();
 }
 
-/// Р57 а: the texts this device committed and nobody acknowledged before
-/// the switch read `NotDelivered`, and a later send under their ids
-/// returns `Abandoned`; the user sends them again under a new id ("Send
-/// again"). The text still in the inbox at the switch is shown once the
-/// new session exists. Texts delivered before stay delivered.
+/// Р71 а (as Р57 а): the texts this device committed and nobody
+/// acknowledged before the switch read `NotDelivered`, and a later send
+/// under their ids returns `Abandoned`; the user sends them again under a
+/// new id ("Send again"). The text still in the inbox at the switch (stored
+/// there by the earlier build, in its own padding) is shown once the new
+/// session exists. Texts delivered before stay delivered. The new session
+/// is one of version 3, by its record.
 #[test]
 fn texts_not_delivered_at_the_switch_are_given_up() {
+    for dir in EVERY {
+        texts_not_delivered_at_the_switch(dir);
+    }
+}
+
+fn texts_not_delivered_at_the_switch(dir: &str) {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let alice = Device::reopen(&copy_of(V1, "every-alice.db"), 1, &addr);
-    let bob = Device::reopen(&copy_of(V1, "every-bob.db"), 2, &addr);
+    let alice = Device::reopen(&copy_of(dir, "every-alice.db"), 1, &addr);
+    let bob = Device::reopen(&copy_of(dir, "every-bob.db"), 2, &addr);
     let state = |d: &Device, peer: &Device, app_id: &str| -> S {
         d.net
             .chat_entries(peer.pk.clone())
@@ -524,6 +614,10 @@ fn texts_not_delivered_at_the_switch_are_given_up() {
     rounds(&[&alice, &bob], 4);
     assert_eq!(session(&alice, &bob), ChatSessionState::Established);
     assert_eq!(session(&bob, &alice), ChatSessionState::Established);
+    for (d, peer) in [(&alice, &bob), (&bob, &alice)] {
+        let status = d.core.rekey_status(local_session_handle(peer.pk.clone()).unwrap(), 0).unwrap();
+        assert_eq!(status.protocol_version, 3, "{dir}");
+    }
     let payload = Payload::Text(Zeroizing::new(b"again".to_vec())).encode().unwrap();
     assert!(matches!(
         alice.core.send_committed(local_session_handle(bob.pk.clone()).unwrap(), &a2, &payload).unwrap(),
@@ -569,18 +663,32 @@ fn queued(addr: &str) -> (Device, Device) {
     }
 }
 
-/// Р58 а: both devices hold a text queued for the other at the switch, so
-/// both would start a session at their next round, and the two sessions
-/// would conflict. Only the device with the greater identity key starts
-/// one (at once, text or not); the other waits for its handshake, starts
-/// nothing of its own, and sends its text on the session it accepts. One
-/// session, no conflict, both texts delivered, in either order of rounds.
+/// The two devices of the "waiting" fixtures (the same two after the
+/// version-2 build's switch, before any session), as this build opens
+/// them, the one whose identity key is the greater first.
+fn waiting(addr: &str) -> (Device, Device) {
+    (
+        Device::reopen(&copy_of(V2, "waiting-greater.db"), WAITING_GREATER, addr),
+        Device::reopen(&copy_of(V2, "waiting-smaller.db"), WAITING_SMALLER, addr),
+    )
+}
+
+/// Р72 а (as Р58 а): both devices hold a text queued for the other at the
+/// switch, so both would start a session at their next round, and the two
+/// sessions would conflict. Only the device with the greater identity key
+/// starts one (at once, text or not); the other waits for its handshake,
+/// starts nothing of its own, and sends its text on the session it
+/// accepts. One session, no conflict, both texts delivered, in either
+/// order of rounds; from stores of version 2 and of version 1.
 #[test]
 fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
-    for smaller_first in [true, false] {
+    let pairs: [fn(&str) -> (Device, Device); 2] = [waiting, queued];
+    for (pair, smaller_first) in pairs.into_iter().flat_map(|p| [(p, true), (p, false)]) {
         let relay = start_relay();
         let addr = relay.addr().to_string();
-        let (greater, smaller) = queued(&addr);
+        let (greater, smaller) = pair(&addr);
+        assert!(greater.pk > smaller.pk);
+        assert_eq!(seen_record(&smaller, &greater), None, "no sighting of an earlier wait");
         assert_eq!(session(&greater, &smaller), ChatSessionState::None);
         assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
         let order: [&Device; 2] = if smaller_first { [&smaller, &greater] } else { [&greater, &smaller] };
@@ -619,15 +727,22 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
     }
 }
 
-/// A version-1 bundle of `of`'s identity on the relay, as its build before
-/// the update published it.
-fn publish_v1_bundle(addr: &str, of: &Device) {
-    let mut v1 = vec![0u8; 204];
-    v1[..2].copy_from_slice(&[1, 1]);
-    v1[4..36].copy_from_slice(&key(of));
+/// A bundle of `version` (1 or 2) for `of`'s identity on the relay, as
+/// its build before the update published it: the length and the version
+/// bytes of that version, and the identity key; nothing else is read
+/// before the version is refused.
+fn publish_old_bundle(addr: &str, of: &Device, version: u8) {
+    let len = match version {
+        1 => 204,
+        2 => PREKEY_BUNDLE_V2_LEN,
+        _ => panic!("an earlier version"),
+    };
+    let mut old = vec![0u8; len];
+    old[..2].copy_from_slice(&[version, version]);
+    old[4..36].copy_from_slice(&key(of));
     relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
         .unwrap()
-        .put_bundle(key(of), v1)
+        .put_bundle(key(of), old)
         .unwrap();
 }
 
@@ -668,14 +783,14 @@ fn rounds_without_conflict(devices: &[&Device], pair: (&Device, &Device), n: usi
     }
 }
 
-/// Р64 б (review of round 4, finding F1): the device with the smaller key
+/// Р73 а (as Р64 б; review of round 4 of version 2, finding F1): the device with the smaller key
 /// updated first, more than a day before the device with the greater key,
 /// and has a text queued; until the greater one updates, the relay holds
-/// its version-1 bundle. Its wait counts from the first round in which it
+/// its bundle of the earlier version. Its wait counts from the first round in which it
 /// sees the contact updated, not from its own switch, so the greater one's
 /// first start reaches it first:
 /// - case A: a round of the smaller one runs between the greater one's
-///   publication of its version-2 bundle and its start;
+///   publication of its version-3 bundle and its start;
 /// - case B: the greater one starts, and its next round (which sends the
 ///   handshake and OPEN) comes only after rounds of the smaller one.
 ///
@@ -690,17 +805,17 @@ fn a_contact_that_updates_more_than_a_day_later_starts_the_only_session() {
         let addr = relay.addr().to_string();
         let (greater, smaller) = queued(&addr);
         // The smaller one's rounds just after its switch, while the greater
-        // one still runs version 1; the greater one updates two days later.
+        // one still runs version 2; the greater one updates two days later.
         let later = two_days_on();
         set_now(&[&greater, &smaller], later - 2 * DAY);
-        publish_v1_bundle(&addr, &greater);
+        publish_old_bundle(&addr, &greater, 2);
         rounds(&[&smaller], 2);
         assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
-        assert_eq!(seen_record(&smaller, &greater), None, "a version-1 bundle is not an update");
+        assert_eq!(seen_record(&smaller, &greater), None, "a version-2 bundle is not an update");
         set_now(&[&greater, &smaller], later);
 
         // The greater one's first round, in two parts.
-        greater.net.sync(); // publishes its version-2 bundle
+        greater.net.sync(); // publishes its version-3 bundle
         if case_b {
             greater.net.start_session(smaller.pk.clone()).unwrap(); // its round's start, not yet sent
             rounds(&[&smaller], 3);
@@ -724,11 +839,11 @@ fn a_contact_that_updates_more_than_a_day_later_starts_the_only_session() {
     }
 }
 
-/// Р63 б, Р64 б (Arcium 2 finding R309-1): the device with the greater key
+/// Р73 а (as Р63 б and Р64 б; Arcium 2 finding R309-1): the device with the greater key
 /// deletes the contact and pins it again after its switch, so it has no
 /// flag that makes it start the first session, and no text. The device
 /// with the smaller key, with its text queued, first sees the contact
-/// updated (its version-2 bundle) at T1 and waits until a day from then;
+/// updated (its version-3 bundle) at T1 and waits until a day from then;
 /// from exactly a day, in either direction of the clock, the usual rule
 /// applies: its text starts the session, one session, no conflict, the text
 /// delivered.
@@ -745,7 +860,7 @@ fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
             .unwrap();
         let t1 = two_days_on();
         set_now(&[&greater, &smaller], t1);
-        rounds(&[&greater], 1); // its version-2 bundle on the relay, nothing started
+        rounds(&[&greater], 1); // its version-3 bundle on the relay, nothing started
         let started = |d: &Device, peer: &Device| {
             d.core
                 .initiator_handshake(local_session_handle(peer.pk.clone()).unwrap())
@@ -778,7 +893,7 @@ fn the_switch_wait_expires_a_day_after_the_contact_is_seen_updated() {
     }
 }
 
-/// A version-2 bundle served for the contact's identity key but with
+/// A version-3 bundle served for the contact's identity key but with
 /// another signing key (a relay, or anyone on a relay without uploads
 /// bound to an account, can serve one before the contact updates) is not a
 /// sighting: both of the pinned card's keys must match, as `start_session`
@@ -789,13 +904,13 @@ fn a_bundle_with_another_signing_key_is_not_a_sighting() {
     let addr = relay.addr().to_string();
     let (greater, smaller) = queued(&addr);
     let carol = Device::new(&addr, 3);
-    round(&[&carol]); // its version-2 bundle on the relay
+    round(&[&carol]); // its version-3 bundle on the relay
     let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
     let mut forged = conn.get_bundle(key(&carol)).unwrap().expect("carol's bundle");
     forged[4..36].copy_from_slice(&key(&greater));
     // A bundle the parser takes, naming the contact's X25519 key and
     // another signing key: only the signing-key comparison refuses it.
-    let parsed = crate::unpack_prekey_bundle(&forged).expect("parses");
+    let parsed = crate::unpack_prekey_bundle(&forged).expect("parses").bundle;
     assert_eq!(parsed.identity_pk.to_bytes(), key(&greater));
     let card = crate::contacts::Card::decode(&greater.core.contact_card().unwrap()).unwrap();
     assert_ne!(parsed.signing_pk.to_bytes(), card.signing_pk);
@@ -879,7 +994,7 @@ fn with_no_text_queued_the_switch_wait_fetches_nothing() {
         .net
         .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
         .unwrap();
-    rounds(&[&greater], 1); // its version-2 bundle on the relay
+    rounds(&[&greater], 1); // its version-3 bundle on the relay
     proxy.arm(GET_BUNDLE, Cut::Refuse);
     set_now(&[&smaller], two_days_on());
     rounds(&[&smaller], 2);
@@ -934,7 +1049,7 @@ fn the_sighting_record_goes_with_the_contact_and_with_a_reset() {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (greater, smaller) = queued(&addr);
-        rounds(&[&greater], 1); // its version-2 bundle; it starts too, never sent here
+        rounds(&[&greater], 1); // its version-3 bundle; it starts too, never sent here
         rounds(&[&smaller], 1);
         assert!(seen_record(&smaller, &greater).is_some() || session(&smaller, &greater) == ChatSessionState::Established);
         let record = switch_seen_key(&key(&greater));
@@ -1001,7 +1116,7 @@ fn a_wait_a_conflict_resolution_set_does_not_expire() {
     relay.stop();
 }
 
-/// Р58 а when the device with the greater key dies inside its first start,
+/// Р72 а (as Р58 а) when the device with the greater key dies inside its first start,
 /// before its one commit (`start_before_commit`), with no text queued:
 /// nothing of the session is stored, the flag that makes it start stays,
 /// and after the restart the next round starts it again; the session
@@ -1014,7 +1129,7 @@ fn a_first_start_cut_before_its_commit_is_started_again() {
     let (greater, smaller) = queued(&addr);
     let g_app = greater.net.chat_entries(smaller.pk.clone()).unwrap()[0].app_id.clone();
     greater.net.cancel_text(smaller.pk.clone(), g_app).unwrap();
-    round(&[&smaller]); // its version-2 bundle on the relay
+    round(&[&smaller]); // its version-3 bundle on the relay
     super::network_crash::run_child(&greater, &addr, "chat_sync", Some("start_before_commit"), &smaller.pk);
 
     let greater = greater.restart(&addr);
@@ -1033,37 +1148,33 @@ fn a_first_start_cut_before_its_commit_is_started_again() {
     relay.stop();
 }
 
-/// The details of Р58 а: the device with the greater key retries its start
-/// every round while the contact's bundle is still of version 1 (the note
-/// says the contact has to update), and starts once a version-2 bundle is
+/// The details of Р72 а (as Р58 а): the device with the greater key retries its start
+/// every round while the contact's bundle is still of version 1 or 2 (the note
+/// says the contact has to update), and starts once a version-3 bundle is
 /// there; and the user's reset lifts the wait on the device with the
 /// smaller key, which then starts at its next round.
 #[test]
-fn the_first_start_waits_for_a_version_2_bundle_and_a_reset_lifts_the_wait() {
-    let relay = start_relay();
-    let addr = relay.addr().to_string();
-    let (greater, smaller) = queued(&addr);
-    // A bundle of version 1 for the smaller key's device, as its build
-    // before the update published it.
-    let mut v1 = vec![0u8; 204];
-    v1[..2].copy_from_slice(&[1, 1]);
-    v1[4..36].copy_from_slice(&key(&smaller));
-    relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
-        .unwrap()
-        .put_bundle(key(&smaller), v1)
-        .unwrap();
-    for _ in 0..2 {
-        greater.net.sync_conversations();
-        let c = greater.net.conversation(smaller.pk.clone()).unwrap();
-        assert!(c.note.contains("older version") && c.note.contains("they have to update"), "{}", c.note);
-        assert_eq!(c.session, ChatSessionState::None);
+fn the_first_start_waits_for_a_version_3_bundle_and_a_reset_lifts_the_wait() {
+    for old in [2, 1] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (greater, smaller) = queued(&addr);
+        // A bundle of the earlier version for the smaller key's device, as
+        // its build before the update published it.
+        publish_old_bundle(&addr, &smaller, old);
+        for _ in 0..2 {
+            greater.net.sync_conversations();
+            let c = greater.net.conversation(smaller.pk.clone()).unwrap();
+            assert!(c.note.contains("older version") && c.note.contains("they have to update"), "{}", c.note);
+            assert_eq!(c.session, ChatSessionState::None, "version {old}");
+        }
+        round(&[&smaller]); // publishes its version-3 bundle, starts nothing
+        assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+        rounds(&[&greater, &smaller], 3);
+        assert_eq!(session(&greater, &smaller), ChatSessionState::Established);
+        assert!(greater.net.conversation(smaller.pk.clone()).unwrap().note.is_empty());
+        relay.stop();
     }
-    round(&[&smaller]); // publishes its version-2 bundle, starts nothing
-    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
-    rounds(&[&greater, &smaller], 3);
-    assert_eq!(session(&greater, &smaller), ChatSessionState::Established);
-    assert!(greater.net.conversation(smaller.pk.clone()).unwrap().note.is_empty());
-    relay.stop();
 
     let relay = start_relay();
     let addr = relay.addr().to_string();
@@ -1081,10 +1192,10 @@ fn the_first_start_waits_for_a_version_2_bundle_and_a_reset_lifts_the_wait() {
     assert!(note.contains("not on the relay"), "it tried to start: {note}");
     relay.stop();
 }
-/// Р58 а when the first start is refused and the restart fails once: the
+/// Р72 а (as Р58 а) when the first start is refused and the restart fails once: the
 /// device with the smaller key refuses the greater one's first handshake
 /// (its prekeys changed meanwhile), and the greater one's restart cannot
-/// start at that moment (the relay serves a version-1 bundle once). The
+/// start at that moment (the relay serves a version-2 bundle once). The
 /// greater one keeps starting at every round until the contact holds a
 /// session, so once the relay is honest again one session is made, the
 /// smaller one's text goes out, and the note of the failed restart goes.
@@ -1103,13 +1214,7 @@ fn a_refused_first_start_whose_restart_fails_is_started_again() {
     smaller.core.establish_prekeys().unwrap();
     let r = smaller.net.sync_conversations();
     assert!(r.errors.iter().any(|e| e.contains("stale")), "refused: {:?}", r.errors);
-    let mut v1 = vec![0u8; 204];
-    v1[..2].copy_from_slice(&[1, 1]);
-    v1[4..36].copy_from_slice(&key(&smaller));
-    relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
-        .unwrap()
-        .put_bundle(key(&smaller), v1)
-        .unwrap();
+    publish_old_bundle(&addr, &smaller, 2);
     let r = greater.net.sync_conversations();
     assert!(r.errors.iter().any(|e| e.contains("restarting the session")), "{:?}", r.errors);
     assert_eq!(session(&greater, &smaller), ChatSessionState::None);
@@ -1129,4 +1234,71 @@ fn a_refused_first_start_whose_restart_fails_is_started_again() {
     assert!(chat(&smaller, &greater).iter().any(|(out, s, _)| *out && *s == S::Delivered));
     assert!(chat(&greater, &smaller).iter().any(|(out, s, _)| !*out && *s == S::Received));
     relay.stop();
+}
+
+/// The sighting the version-2 switch's wait left is deleted by this
+/// switch and not carried over: the device with the smaller key saw the
+/// contact at version 2 long ago, and waits anew for it at version 3, from
+/// the first round in which it sees a version-3 bundle. More than a day
+/// after the old sighting, with the contact's version-2 bundle still on the
+/// relay, it starts nothing; once the contact updates it accepts the
+/// contact's session, and both texts are delivered.
+#[test]
+fn a_sighting_of_the_version_2_wait_is_not_carried_over() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let old = {
+        let path = copy_of(V2, "waiting-smaller.db");
+        let greater = identity_of(&copy_of(V2, "waiting-greater.db"), WAITING_GREATER);
+        all_records(&path, WAITING_SMALLER)[&switch_seen_key(&greater)].clone()
+    };
+    let (greater, smaller) = waiting(&addr);
+    assert_eq!(seen_record(&smaller, &greater), None, "deleted by the switch");
+    assert_eq!(flags_of(&smaller, &greater), FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+
+    let seen_at_v2 = u64::from_be_bytes(old.as_slice().try_into().unwrap());
+    let later = two_days_on();
+    assert!(later > seen_at_v2 + DAY);
+    set_now(&[&greater, &smaller], later);
+    publish_old_bundle(&addr, &greater, 2);
+    rounds(&[&smaller], 2);
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+    assert_eq!(seen_record(&smaller, &greater), None, "a version-2 bundle is not an update");
+    assert!(
+        !smaller.core.has_session(local_session_handle(greater.pk.clone()).unwrap()).unwrap(),
+        "nothing started"
+    );
+
+    greater.net.sync(); // publishes its version-3 bundle
+    rounds(&[&smaller], 1);
+    assert_eq!(seen_record(&smaller, &greater), Some(later.to_be_bytes().to_vec()), "seen now");
+    rounds_without_conflict(&[&greater, &smaller], (&greater, &smaller), 4);
+    for (a, b) in [(&greater, &smaller), (&smaller, &greater)] {
+        assert_eq!(session(a, b), ChatSessionState::Established);
+        let entries = chat(a, b);
+        assert_eq!(entries.iter().filter(|(out, s, _)| *out && *s == S::Delivered).count(), 1);
+        assert_eq!(entries.iter().filter(|(out, s, _)| !*out && *s == S::Received).count(), 1);
+    }
+    relay.stop();
+}
+
+/// A session record a version-2 build stored is not loaded by this
+/// build's code, with or without the switch: its record format names
+/// version 2's ratchet state, which no rule of version 3 applies to. (The
+/// switch deletes it; this is what stands behind the gate if a record of
+/// it were ever left.)
+#[test]
+fn a_session_record_of_a_version_2_build_is_not_loaded() {
+    let path = copy_of(V2, "every-bob.db");
+    let alice = identity_of(&copy_of(V2, "every-alice.db"), 1);
+    let our = identity_of(&path, 2);
+    let to_alice = core_crypto::session_handle::local_session_handle(&alice);
+    let mut store = EncryptedStore::open(&path, [2; 32]).unwrap();
+    assert!(
+        !store.list_keys_with_prefix("session:").unwrap().is_empty(),
+        "the fixture holds his session"
+    );
+    let loaded = core_protocol::messaging::Messenger::new().rekey_status(&mut store, our, to_alice, 0);
+    let refused = format!("{:?}", loaded.err().expect("not loaded"));
+    assert!(refused.contains("UnsupportedVersion(1)"), "{refused}");
 }

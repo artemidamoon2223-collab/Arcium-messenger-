@@ -37,7 +37,7 @@ impl Card {
         out
     }
 
-    /// The card as version 2 of the first contact takes it: both keys enter
+    /// The card as the first contact takes it (since version 2): both keys enter
     /// the transcript (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5). A signing
     /// key that is not a valid Ed25519 point makes no session.
     pub(crate) fn pinned_identity(&self) -> Result<PinnedIdentity, CoreError> {
@@ -116,7 +116,7 @@ impl ArciumCore {
     /// changes nothing: a peer identity is never replaced silently. A card
     /// whose identity key has low order is refused with `InvalidContactCard`.
     /// Held back, like every call that sends or receives, until the store
-    /// has been switched to version 2 (`switch.rs`).
+    /// has been switched to version 3 (`switch.rs`).
     pub fn add_contact(&self, card: Vec<u8>) -> Result<Vec<u8>, CoreError> {
         self.require_switched()?;
         let parsed = Card::decode(&card)?;

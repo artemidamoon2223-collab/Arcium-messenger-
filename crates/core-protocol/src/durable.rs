@@ -4,7 +4,8 @@
 //! [`crate::messaging::Messenger`], which commits each transition together
 //! with its outbox or inbox record ([`DurableSession::commit_with`]).
 //!
-//! A transition (one encrypt or one decrypt) runs on an independent copy of
+//! A transition (one encrypt, with or without a rekey offer or answer, or
+//! one decrypt) runs on an independent copy of
 //! the ratchet. The copy's new state is encoded, and only once the store
 //! reports that record as committed is the copy installed and the operation's
 //! output (ciphertext or plaintext) handed out. Until then the installed state
@@ -793,6 +794,44 @@ impl DurableSession {
         self.session.ratchet.has_receiving_chain()
     }
 
+    /// The protocol version of the handshake that made this session, as its
+    /// record names it (`docs/PQ-REKEY-V3-DESIGN.md`, section 7).
+    pub fn protocol_version(&self) -> u8 {
+        self.session.protocol_version
+    }
+
+    /// Whether a rekey offer is due at `now` (seconds of this device's
+    /// clock; `DoubleRatchet::offer_due`). Only ever on the session's
+    /// initiator. Reads state only.
+    pub fn offer_due(&self, now: u64) -> bool {
+        self.session.ratchet.offer_due(now)
+    }
+
+    /// Whether this session owes an answer to a rekey offer
+    /// (`DoubleRatchet::answer_owed`). Reads state only.
+    pub fn answer_owed(&self) -> bool {
+        self.session.ratchet.answer_owed()
+    }
+
+    /// Whether this session made a rekey offer whose answer it has not
+    /// accepted (`DoubleRatchet::offer_outstanding`). Reads state only.
+    pub fn offer_outstanding(&self) -> bool {
+        self.session.ratchet.offer_outstanding()
+    }
+
+    /// Whether this session holds the secret of an answered offer that is
+    /// not mixed in yet (`DoubleRatchet::pending_secret_held`). Reads state
+    /// only.
+    pub fn pending_secret_held(&self) -> bool {
+        self.session.ratchet.pending_secret_held()
+    }
+
+    /// Whether this session's rekey is overdue (`DoubleRatchet::rekey_overdue`;
+    /// `docs/PQ-REKEY-V3-DESIGN.md`, section 8.5). Reads state only.
+    pub fn rekey_overdue(&self) -> bool {
+        self.session.ratchet.rekey_overdue()
+    }
+
     /// Whether this is a responder session exactly as a build before
     /// ARCIUM-SESSION-CONFIRMATION-001 stored it on receiving a handshake,
     /// with nothing having happened to it since: role responder, generation
@@ -811,6 +850,12 @@ impl DurableSession {
         self.role == SessionRole::Responder
             && self.generation == 0
             && self.session.ratchet.is_initial_responder_state()
+    }
+
+    /// Test aid: the number of mixing root steps the session has made.
+    #[cfg(test)]
+    pub(crate) fn pq_epoch(&self) -> u32 {
+        self.session.ratchet.pq_epoch().expect("a version-3 ratchet")
     }
 
     /// Whether `record` is the record this instance last loaded or committed.
@@ -842,7 +887,38 @@ impl DurableSession {
         self.stage(|r, ad| r.encrypt(plaintext, ad))
     }
 
+    /// Stages encrypting `payload` behind a rekey offer made now
+    /// (`DoubleRatchet::encrypt_offer`; `docs/PQ-REKEY-V3-DESIGN.md`,
+    /// sections 6 and 8.2): the staged state holds the new offer's seed and
+    /// time, so the offer and its message commit together or not at all.
+    /// Refused ([`StageError::Ratchet`], nothing staged) unless an offer is
+    /// due at `now` ([`offer_due`](Self::offer_due)), which it never is on
+    /// the session's responder. `now` is seconds of this device's clock.
+    pub fn stage_encrypt_offer(
+        &self,
+        payload: &[u8],
+        now: u64,
+    ) -> Result<StagedTransition<(Header, Vec<u8>)>, StageError> {
+        self.stage(|r, ad| r.encrypt_offer(payload, ad, now))
+    }
+
+    /// Stages encrypting `payload` behind the answer to the offer this
+    /// session owes one to (`DoubleRatchet::encrypt_answer`): the staged
+    /// state holds the pending secret, so the answer and its message commit
+    /// together or not at all. Refused ([`StageError::Ratchet`], nothing
+    /// staged) unless an answer is owed ([`answer_owed`](Self::answer_owed)).
+    pub fn stage_encrypt_answer(
+        &self,
+        payload: &[u8],
+    ) -> Result<StagedTransition<(Header, Vec<u8>)>, StageError> {
+        self.stage(|r, ad| r.encrypt_answer(payload, ad))
+    }
+
     /// Stages decrypting a message. Returns the plaintext on commit.
+    ///
+    /// A control block of the message (a rekey offer or answer) is applied
+    /// inside this decrypt, so the staged state holds its effect and it
+    /// commits with the message (`docs/PQ-REKEY-V3-DESIGN.md`, section 8.2).
     ///
     /// The plaintext is held in a wiping owner from the moment the AEAD returns
     /// it — the ratchet's own return type — and moved, never copied, into the
@@ -890,8 +966,7 @@ impl DurableSession {
         let output = op(&mut ratchet, &self.session.ad).map_err(StageError::Ratchet)?;
         let record = encode_parts(
             &ratchet,
-            &self.session.ad,
-            &self.session.peer_identity_pk,
+            &self.session,
             self.role,
             &self.our_identity_pk,
             generation,
@@ -1156,6 +1231,7 @@ mod golden;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkpoint::{SESSION_PROTOCOL_VERSION, SESSION_START};
     use core_crypto::rng::os_rng;
     use std::collections::HashMap;
     use std::path::Path;
@@ -1265,14 +1341,16 @@ mod tests {
         let root = [5u8; 32];
         Pair {
             alice: Session {
-                ratchet: DoubleRatchet::init_alice(&root, PublicKey::from(&spk)),
+                ratchet: DoubleRatchet::init_alice_v3(&root, PublicKey::from(&spk), SESSION_START),
                 ad: ad.clone(),
                 peer_identity_pk: bob_pk,
+                protocol_version: SESSION_PROTOCOL_VERSION,
             },
             bob: Session {
-                ratchet: DoubleRatchet::init_bob(&root, spk),
+                ratchet: DoubleRatchet::init_bob_v3(&root, spk),
                 ad,
                 peer_identity_pk: alice_pk,
+                protocol_version: SESSION_PROTOCOL_VERSION,
             },
             alice_pk,
             bob_pk,
@@ -1285,9 +1363,10 @@ mod tests {
         ad.extend_from_slice(&p.bob_pk);
         let spk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
         Session {
-            ratchet: DoubleRatchet::init_alice(&[6u8; 32], spk),
+            ratchet: DoubleRatchet::init_alice_v3(&[6u8; 32], spk, SESSION_START),
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         }
     }
 
@@ -1299,7 +1378,7 @@ mod tests {
     }
 
     fn installed(s: &DurableSession) -> Zeroizing<Vec<u8>> {
-        s.session.ratchet.to_checkpoint().unwrap()
+        s.session.ratchet.to_checkpoint_v3().unwrap()
     }
 
     fn stored<S: CheckpointStore>(store: &mut S, s: &DurableSession) -> Zeroizing<Vec<u8>> {
@@ -1599,12 +1678,14 @@ mod tests {
         let mut ad = other_us.to_vec();
         ad.extend_from_slice(&p.bob_pk);
         let foreign = Session {
-            ratchet: DoubleRatchet::init_alice(
+            ratchet: DoubleRatchet::init_alice_v3(
                 &[1; 32],
                 PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())),
+                SESSION_START,
             ),
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         };
         let rec =
             encode_session_checkpoint(&foreign, SessionRole::Initiator, &other_us, 0).unwrap();
@@ -1617,9 +1698,10 @@ mod tests {
         let mut ad = p.bob_pk.to_vec();
         ad.extend_from_slice(&p.alice_pk);
         let responder = Session {
-            ratchet: DoubleRatchet::init_bob(&[1; 32], StaticSecret::random_from_rng(&mut os_rng())),
+            ratchet: DoubleRatchet::init_bob_v3(&[1; 32], StaticSecret::random_from_rng(&mut os_rng())),
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         };
         let rec =
             encode_session_checkpoint(&responder, SessionRole::Responder, &p.alice_pk, 0).unwrap();
@@ -1637,6 +1719,7 @@ mod tests {
         let replacement = Session {
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
             ..replacement.alice
         };
         let rec = encode_session_checkpoint(&replacement, SessionRole::Initiator, &p.alice_pk, 0)
@@ -1908,6 +1991,7 @@ mod tests {
                 ratchet: p.bob.ratchet.staged_copy(),
                 ad: p.bob.ad.clone(),
                 peer_identity_pk: p.bob.peer_identity_pk,
+                protocol_version: SESSION_PROTOCOL_VERSION,
             },
             SessionRole::Responder,
             p.bob_pk,
@@ -2224,6 +2308,7 @@ mod tests {
                 ratchet: other.bob.ratchet,
                 ad: provisional.inner.session.ad.clone(),
                 peer_identity_pk: provisional.inner.session.peer_identity_pk,
+                protocol_version: SESSION_PROTOCOL_VERSION,
             },
             SessionRole::Responder,
             provisional.inner.our_identity_pk,
@@ -2272,9 +2357,9 @@ mod tests {
         bob_r.decrypt(&h, &c, &p.bob.ad).unwrap();
         // Move both counters, leaving the chain keys in step.
         let with_counter = |r: &DoubleRatchet, off: usize, v: u32| {
-            let mut rec = r.to_checkpoint().unwrap().to_vec();
+            let mut rec = r.to_checkpoint_v3().unwrap().to_vec();
             rec[off..off + 4].copy_from_slice(&v.to_be_bytes());
-            DoubleRatchet::from_checkpoint(&rec)
+            DoubleRatchet::from_checkpoint_v3(&rec)
         };
         let Ok(mut alice) = with_counter(&alice, 162, LIMIT) else {
             panic!("ns")
@@ -2292,6 +2377,7 @@ mod tests {
             ratchet: bob_r,
             ad: p.bob.ad.clone(),
             peer_identity_pk: p.alice_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         };
         let s = DurableSession::create(&mut s1(&mut db), bob, SessionRole::Responder, p.bob_pk)
             .unwrap();
@@ -2322,7 +2408,7 @@ mod tests {
 
         // Decode: a stored record past the limit is refused by load.
         let mut rec = disk.to_vec();
-        rec[149 + 166..149 + 170].copy_from_slice(&(LIMIT + 1).to_be_bytes());
+        rec[150 + 166..150 + 170].copy_from_slice(&(LIMIT + 1).to_be_bytes());
         db.put(&s.key, &rec).unwrap();
         assert!(matches!(
             DurableSession::load(&mut s1(&mut db), &binding(p.bob_pk, p.alice_pk)),

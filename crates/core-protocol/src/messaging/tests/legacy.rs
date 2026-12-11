@@ -128,14 +128,16 @@ fn second_pair(alice_pk: [u8; 32], bob_pk: [u8; 32]) -> (Session, Session) {
     let root = [0x5A; 32];
     (
         Session {
-            ratchet: DoubleRatchet::init_alice(&root, PublicKey::from(&spk)),
+            ratchet: DoubleRatchet::init_alice_v3(&root, PublicKey::from(&spk), SESSION_START),
             ad: ad.clone(),
             peer_identity_pk: bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         },
         Session {
-            ratchet: DoubleRatchet::init_bob(&root, spk),
+            ratchet: DoubleRatchet::init_bob_v3(&root, spk),
             ad,
             peer_identity_pk: alice_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         },
     )
 }
@@ -171,16 +173,12 @@ fn only_the_untouched_old_responder_shape_is_legacy_unconfirmed() {
 #[test]
 fn every_other_shape_keeps_its_session_and_changes_nothing() {
     type Craft = fn(&mut Peers);
-    let cases: [(&str, Craft); 6] = [
-        ("initiator role, generation 0", |p| {
-            let s = pair();
-            let session = Session {
-                ratchet: s.bob.ratchet,
-                ad: [p.bob_pk, p.alice_pk].concat(),
-                peer_identity_pk: p.alice_pk,
-            };
-            p.store_crafted(&session, SessionRole::Initiator, 0);
-        }),
+    // Two shapes the version-2 record could hold cannot be stored any more:
+    // a responder's ratchet under the initiator role, and an initiator's
+    // (a sending chain, no receiving chain) under the responder role. The
+    // session record refuses a ratchet of the other role, on encode and on
+    // decode (`checkpoint::tests::the_ratchet_role_must_equal_the_session_role`).
+    let cases: [(&str, Craft); 4] = [
         ("responder with a receiving chain", |p| {
             let m = p.alice_sends(b"hi");
             accepted(p.bob_receives(&m.wire).unwrap());
@@ -193,15 +191,6 @@ fn every_other_shape_keeps_its_session_and_changes_nothing() {
             let (h, c) = alice.ratchet.encrypt(b"x", &alice.ad).unwrap();
             bob.ratchet.decrypt(&h, &c, &bob.ad).unwrap();
             p.store_crafted(&bob, SessionRole::Responder, 0);
-        }),
-        ("responder with a sending chain but no receiving chain", |p| {
-            let (alice, _) = second_pair(p.alice_pk, p.bob_pk);
-            let session = Session {
-                ratchet: alice.ratchet,
-                ad: [p.alice_pk, p.bob_pk].concat(),
-                peer_identity_pk: p.alice_pk,
-            };
-            p.store_crafted(&session, SessionRole::Responder, 0);
         }),
         ("initial responder ratchet at generation 5", |p| {
             let (_, bob) = second_pair(p.alice_pk, p.bob_pk);

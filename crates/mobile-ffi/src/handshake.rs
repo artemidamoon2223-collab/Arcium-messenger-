@@ -1,33 +1,52 @@
-//! Version 2 of the first contact on the wire
-//! (`docs/PQ-HANDSHAKE-V2-DESIGN.md`, section 4): the prekey bundle, the
-//! initiator handshake, the low-order check and `HANDSHAKE_REFUSAL_V1`.
-//! This build parses no other version: a bundle or a handshake of version 1
-//! (or of a later version) is `UnsupportedProtocolVersion` whatever its
-//! length (design section 8, rule 2).
+//! Version 3 of the first contact on the wire
+//! (`docs/PQ-REKEY-V3-DESIGN.md`, section 4.1; the layouts are those of
+//! version 2, `docs/PQ-HANDSHAKE-V2-DESIGN.md`, section 4): the prekey
+//! bundle, the initiator handshake, the low-order check and
+//! `HANDSHAKE_REFUSAL_V1`. This build parses no other version: a bundle or a
+//! handshake of version 1 or 2 (or of a later version) is
+//! `UnsupportedProtocolVersion` whatever its length (version-2 design,
+//! section 8, rule 2).
 
 use super::*;
 
-// ── Version 2 ─────────────────────────────────────────────────────────────────
+// ── Version 3 ─────────────────────────────────────────────────────────────────
 //
-// Fixed-width structures, as in version 1: every structure has exactly one
-// length, and nothing in it is optional. Version 2 defines no flag bit, so
-// the flags byte must be zero, and the one-time prekey and the ML-KEM-1024
-// parts are always present (design section 8, rule 1). The first 204 bytes
-// of the bundle and the first 84 of the handshake keep the version-1
-// offsets.
+// Fixed-width structures: every structure has exactly one length, and
+// nothing in it is optional. No flag bit is defined, so the flags byte must
+// be zero, and the one-time prekey and the ML-KEM-1024 parts are always
+// present (version-2 design, section 8, rule 1). Version 3 keeps every
+// offset and length of version 2 and changes the first two bytes (and, in
+// `core-crypto`, the four labels they are bound with).
 //
 // Every multi-byte integer is big-endian.
 
-/// `PREKEY_BUNDLE_V2`, exactly 1773 bytes.
+/// The first contact this build speaks: version 3, and nothing else.
+///
+/// **The one mapping from wire bytes to a version.** A bundle's or a
+/// handshake's first two bytes are read in one place,
+/// [`check_version_and_suite`], which yields this for exactly the pair
+/// `(0x03, 0x03)` and refuses every other pair. Everything a parsed bundle
+/// or handshake is then used for takes the version from the parsed value
+/// ([`ParsedBundle::version`], [`InitiatorHandshakeV2::version`]): the
+/// signature check, the prekey id, the key derivation and the version byte
+/// of the session it makes. No later step reads a header byte again, so the
+/// version a session records is the one its root key was derived under
+/// (and so authenticated by the bundle's signature, on the initiator, and
+/// by the first message, on the responder), never a byte taken from an
+/// unauthenticated header beside it (note N2 of the review of PR #319).
+pub(crate) const WIRE_VERSION: HandshakeVersion = HandshakeVersion::V3;
+
+/// `PREKEY_BUNDLE_V3`, exactly 1773 bytes (the layout and length of
+/// `PREKEY_BUNDLE_V2`, whose name the constant keeps).
 ///
 /// ```text
-///    0     1  protocol_version = 0x02
-///    1     1  cipher_suite     = 0x02
+///    0     1  protocol_version = 0x03
+///    1     1  cipher_suite     = 0x03
 ///    2     1  flags            = 0x00 (no bit is defined)
 ///    3     1  reserved         = 0x00
 ///    4    32  identity_dh_pk          ┐
 ///   36    32  signing_pk              │ covered by prekey_signature
-///   68    32  signed_prekey_pk        │ (SIGNED_PREKEY_OBJECT_V2)
+///   68    32  signed_prekey_pk        │ (SIGNED_PREKEY_OBJECT_V3)
 ///  100    64  prekey_signature        │
 ///  164     8  opk_id                  │ ┐ always present, outside
 ///  172    32  opk_pk                  │ ┘ the signature
@@ -35,11 +54,12 @@ use super::*;
 ///  205  1568  pq_prekey_pk            ┘ ML-KEM-1024 encapsulation key
 /// ```
 pub const PREKEY_BUNDLE_V2_LEN: usize = 205 + PQ_PUBLIC_KEY_LEN;
-/// `INITIATOR_HANDSHAKE_V2`, exactly 1652 bytes.
+/// `INITIATOR_HANDSHAKE_V3`, exactly 1652 bytes (the layout and length of
+/// `INITIATOR_HANDSHAKE_V2`, whose name the constant keeps).
 ///
 /// ```text
-///    0     1  protocol_version = 0x02
-///    1     1  cipher_suite     = 0x02
+///    0     1  protocol_version = 0x03
+///    1     1  cipher_suite     = 0x03
 ///    2     1  flags            = 0x00 (no bit is defined)
 ///    3     1  reserved         = 0x00
 ///    4    32  initiator_identity_dh_pk
@@ -58,16 +78,19 @@ fn bytes_to_pubkey(b: &[u8]) -> Result<PublicKey, CoreError> {
     Ok(PublicKey::from(arr))
 }
 
-/// Checks the version/suite header shared by both wire structures: only
-/// version 2 with its one suite.
-pub(crate) fn check_version_and_suite(version: u8, suite: u8) -> Result<(), CoreError> {
-    if version != PROTOCOL_VERSION_V2 || suite != CIPHER_SUITE_V2 {
-        return Err(CoreError::UnsupportedProtocolVersion { version, suite });
+/// Reads the version/suite header shared by both wire structures: the
+/// version it names, which is version 3 with its one suite or nothing
+/// ([`WIRE_VERSION`]).
+pub(crate) fn check_version_and_suite(version: u8, suite: u8) -> Result<HandshakeVersion, CoreError> {
+    if version == WIRE_VERSION.protocol_version() && suite == WIRE_VERSION.cipher_suite() {
+        Ok(WIRE_VERSION)
+    } else {
+        Err(CoreError::UnsupportedProtocolVersion { version, suite })
     }
-    Ok(())
 }
 
-/// Serializes a `PREKEY_BUNDLE_V2`.
+/// Serializes a `PREKEY_BUNDLE_V3`: this device's own bundle, of the
+/// version this build speaks.
 pub(crate) fn pack_prekey_bundle(
     identity_dh_pk: &PublicKey,
     signing_pk: &VerifyingKey,
@@ -77,8 +100,8 @@ pub(crate) fn pack_prekey_bundle(
     pq_prekey_pk: &PqPublicKey,
 ) -> Vec<u8> {
     let mut out = vec![0u8; PREKEY_BUNDLE_V2_LEN];
-    out[0] = PROTOCOL_VERSION_V2;
-    out[1] = CIPHER_SUITE_V2;
+    out[0] = WIRE_VERSION.protocol_version();
+    out[1] = WIRE_VERSION.cipher_suite();
     // out[2] (flags) and out[3] (reserved) stay zero.
     out[4..36].copy_from_slice(identity_dh_pk.as_bytes());
     out[36..68].copy_from_slice(&signing_pk.to_bytes());
@@ -91,13 +114,22 @@ pub(crate) fn pack_prekey_bundle(
     out
 }
 
-/// Parses a `PREKEY_BUNDLE_V2`. The version and suite come first, whatever
+/// A parsed prekey bundle and the version its first two bytes named
+/// ([`check_version_and_suite`]). The version is what the bundle is then
+/// used with: its signature is checked over that version's signed object,
+/// and the session started from it is of that version.
+pub(crate) struct ParsedBundle {
+    pub(crate) version: HandshakeVersion,
+    pub(crate) bundle: PrekeyBundleV2,
+}
+
+/// Parses a `PREKEY_BUNDLE_V3`. The version and suite come first, whatever
 /// the length: a bundle of another version (an older contact's, or a later
 /// one's) is reported as one this build does not support, not as a
 /// malformed bundle. The ML-KEM-1024 key is checked as FIPS 203 requires
 /// (`PqPublicKey::from_bytes`); the signature is not checked here
-/// (`x3dh_initiate_v2` does, before any key is used).
-pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<PrekeyBundleV2, CoreError> {
+/// (`x3dh_initiate_for` does, before any key is used).
+pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<ParsedBundle, CoreError> {
     let invalid = |msg: String| CoreError::InvalidPrekeyBundle { msg };
     if bytes.len() < 2 {
         return Err(invalid(format!(
@@ -105,7 +137,7 @@ pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<PrekeyBundleV2, CoreE
             bytes.len()
         )));
     }
-    check_version_and_suite(bytes[0], bytes[1])?;
+    let version = check_version_and_suite(bytes[0], bytes[1])?;
     if bytes.len() != PREKEY_BUNDLE_V2_LEN {
         return Err(invalid(format!(
             "expected {PREKEY_BUNDLE_V2_LEN} bytes, got {}",
@@ -136,30 +168,42 @@ pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<PrekeyBundleV2, CoreE
     let pq_prekey_pk = PqPublicKey::from_bytes(&bytes[205..])
         .map_err(|_| invalid("invalid ML-KEM-1024 encapsulation key".into()))?;
 
-    Ok(PrekeyBundleV2 {
-        identity_pk,
-        signing_pk,
-        signed_prekey_pk,
-        signed_prekey_signature: Signature::from_bytes(&sig_bytes),
-        one_time_prekey_id,
-        one_time_prekey_pk,
-        pq_prekey_pk,
+    Ok(ParsedBundle {
+        version,
+        bundle: PrekeyBundleV2 {
+            identity_pk,
+            signing_pk,
+            signed_prekey_pk,
+            signed_prekey_signature: Signature::from_bytes(&sig_bytes),
+            one_time_prekey_id,
+            one_time_prekey_pk,
+            pq_prekey_pk,
+        },
     })
 }
 
-/// Parsed `INITIATOR_HANDSHAKE_V2`.
+/// Parsed `INITIATOR_HANDSHAKE_V3` (the fields of `INITIATOR_HANDSHAKE_V2`,
+/// whose name the type keeps).
 pub(crate) struct InitiatorHandshakeV2 {
+    /// The version the handshake's first two bytes named
+    /// ([`check_version_and_suite`]): what it is answered under, and the
+    /// version of the session its first message makes.
+    pub(crate) version: HandshakeVersion,
     pub(crate) identity_pk: PublicKey,
     pub(crate) ephemeral_pk: PublicKey,
     /// The pair (signed prekey, PQ prekey) the initiator used:
-    /// `prekey_id_v2` of the two. It selects; it does not authenticate.
+    /// `prekey_id_for` of the two under `version`. It selects; it does not
+    /// authenticate.
     pub(crate) prekey_id: [u8; PREKEY_ID_V2_LEN],
     /// The one-time prekey the initiator used.
     pub(crate) opk_id: u64,
     pub(crate) kem_ciphertext: [u8; PQ_CIPHERTEXT_LEN],
 }
 
+/// Serializes an `INITIATOR_HANDSHAKE_V3` of `version`: the version of the
+/// bundle it answers, as parsed.
 pub(crate) fn pack_initiator_handshake(
+    version: HandshakeVersion,
     identity_pk: &PublicKey,
     ephemeral_pk: &PublicKey,
     prekey_id: &[u8; PREKEY_ID_V2_LEN],
@@ -167,8 +211,8 @@ pub(crate) fn pack_initiator_handshake(
     kem_ciphertext: &[u8; PQ_CIPHERTEXT_LEN],
 ) -> Vec<u8> {
     let mut out = vec![0u8; INITIATOR_HANDSHAKE_V2_LEN];
-    out[0] = PROTOCOL_VERSION_V2;
-    out[1] = CIPHER_SUITE_V2;
+    out[0] = version.protocol_version();
+    out[1] = version.cipher_suite();
     // out[2] (flags) and out[3] (reserved) stay zero.
     out[4..36].copy_from_slice(identity_pk.as_bytes());
     out[36..68].copy_from_slice(ephemeral_pk.as_bytes());
@@ -178,7 +222,7 @@ pub(crate) fn pack_initiator_handshake(
     out
 }
 
-/// Parses an `INITIATOR_HANDSHAKE_V2`: as for the bundle, the version and
+/// Parses an `INITIATOR_HANDSHAKE_V3`: as for the bundle, the version and
 /// suite before the length.
 pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandshakeV2, CoreError> {
     let invalid = |msg: String| CoreError::InvalidHandshake { msg };
@@ -188,7 +232,7 @@ pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandsh
             bytes.len()
         )));
     }
-    check_version_and_suite(bytes[0], bytes[1])?;
+    let version = check_version_and_suite(bytes[0], bytes[1])?;
     if bytes.len() != INITIATOR_HANDSHAKE_V2_LEN {
         return Err(invalid(format!(
             "expected {INITIATOR_HANDSHAKE_V2_LEN} bytes, got {}",
@@ -214,6 +258,7 @@ pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandsh
     }
 
     Ok(InitiatorHandshakeV2 {
+        version,
         identity_pk,
         ephemeral_pk,
         prekey_id: bytes[68..76].try_into().expect("checked length"),
@@ -242,11 +287,11 @@ pub(crate) fn has_low_order(pk: &PublicKey) -> bool {
 // ```text
 //  0  32  refuser_identity_dh_pk
 // 32  32  initiator_identity_dh_pk
-// 64  32  sha256(INITIATOR_HANDSHAKE_V2 bytes); for reason 4,
+// 64  32  sha256(INITIATOR_HANDSHAKE_V3 bytes); for reason 4,
 //          sha256(the whole handshake envelope body after byte 37, fill
 //          included), since the refuser cannot parse it
 // 96   1  reason   1 = one-time prekey unavailable, 2 = one-time prekey
-//                  required (never sent for version 2, whose handshake
+//                  required (never sent since version 2, whose handshake
 //                  always names one), 3 = stale signed prekey, 4 =
 //                  unsupported version or suite
 // 97  32  tag      core_crypto::refusal_mac over bytes 0..97
@@ -283,9 +328,10 @@ impl RefusalReason {
     /// (`UnsupportedProtocolVersion` is not one: a handshake of another
     /// version or suite never gets here, `Envelope::decode` sets it apart as
     /// `UnsupportedHandshake`, refused with [`Self::UnsupportedVersion`].)
-    /// A handshake from a contact whose stored version floor is above this
-    /// build's own version is refused with [`Self::UnsupportedVersion`] too
-    /// (docs/PQ-VERSION-FLOOR-DESIGN.md, section 3.3).
+    /// A handshake below the contact's version floor, or from a contact
+    /// whose stored floor is above this build's own version, is refused with
+    /// [`Self::UnsupportedVersion`] too (docs/PQ-VERSION-FLOOR-DESIGN.md,
+    /// sections 3.3 and 4; `version_floor::check_answer`).
     pub(crate) fn of(e: &CoreError) -> Option<Self> {
         match e {
             CoreError::OneTimePrekeyUnavailable { .. } => Some(Self::OneTimePrekeyUnavailable),

@@ -31,22 +31,33 @@ pub(super) fn sent_records(
     client_id: &[u8],
     staged: &StagedTransition<(Header, Vec<u8>)>,
 ) -> Result<(OutgoingMessage, [SideWrite; 2]), MessagingError> {
+    sent_records_with(peer, staged, |_| client_id.to_vec())
+}
+
+/// [`sent_records`] with the client id made from the message's id, which
+/// exists only once the encryption is staged (`Messenger::send_carrier`).
+pub(super) fn sent_records_with(
+    peer: &[u8; 32],
+    staged: &StagedTransition<(Header, Vec<u8>)>,
+    client_id: impl FnOnce(&MessageId) -> Vec<u8>,
+) -> Result<(OutgoingMessage, [SideWrite; 2]), MessagingError> {
     let generation = staged.generation();
     let (header, ciphertext) = staged.output();
     let mut wire = Vec::with_capacity(HEADER_SIZE + ciphertext.len());
     wire.extend_from_slice(&header.to_bytes());
     wire.extend_from_slice(ciphertext);
     let id = message_id(&wire);
+    let client_id = client_id(&id);
     let side = [
-        SideWrite::insert(outbox_key(peer, &id), encode_outbox(generation, &id, client_id, &wire))
+        SideWrite::insert(outbox_key(peer, &id), encode_outbox(generation, &id, &client_id, &wire))
             .map_err(MessagingError::SideWrite)?,
-        SideWrite::insert(sendid_key(peer, client_id), encode_id_record(SENDID_MAGIC, &id))
+        SideWrite::insert(sendid_key(peer, &client_id), encode_id_record(SENDID_MAGIC, &id))
             .map_err(MessagingError::SideWrite)?,
     ];
     Ok((
         OutgoingMessage {
             message_id: id,
-            client_message_id: client_id.to_vec(),
+            client_message_id: client_id,
             generation,
             wire,
         },

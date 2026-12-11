@@ -44,7 +44,7 @@ fn a_pair_derives_its_public_key_and_id_once() {
     let id = record.current.id();
     assert_eq!(record.current.id(), id);
     let pk = record.current.pq_public_key();
-    assert_eq!(prekey_id_v2(&record.current.signed_prekey_pk(), &pk), id);
+    assert_eq!(prekey_id_for(WIRE_VERSION, &record.current.signed_prekey_pk(), &pk), id);
     assert_eq!(record.current.id(), id);
     let _ = record.current.pq_public_key();
     assert_eq!(crate::prekeys::derivations::count() - before, 1, "the seed was expanded once");
@@ -70,6 +70,7 @@ fn initiator(byte: u8) -> Arc<ArciumCore> {
 
 fn handshake_naming(prekey_id: [u8; PREKEY_ID_V2_LEN], opk_id: u64) -> InitiatorHandshakeV2 {
     InitiatorHandshakeV2 {
+        version: WIRE_VERSION,
         identity_pk: PublicKey::from([9u8; 32]),
         ephemeral_pk: PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),
         prekey_id,
@@ -122,7 +123,8 @@ fn prekey_record_v4_layout_is_frozen() {
     let back = unpack_prekeys(&bytes).unwrap();
     assert_eq!(pack_prekeys(&back), bytes, "it reads back to the same record");
     // The signature covers the pair as SIGNED_PREKEY_OBJECT_V2.
-    let object = signed_prekey_object_v2(
+    let object = signed_prekey_object_for(
+        WIRE_VERSION,
         &PublicKey::from(&identity.dh_key),
         &identity.signing_key.verifying_key(),
         &back.signed_prekey_pk(),

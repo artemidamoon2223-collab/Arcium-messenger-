@@ -330,17 +330,37 @@ fn the_mixing_step_depends_on_ss_epoch_and_th() {
 // ─── The control prefix ─────────────────────────────────────────────────────
 
 /// The three control types are none of the payload type bytes of either
-/// payload layout (1 to 4 and 5 to 8), and the bodies have the designed
-/// lengths.
+/// payload layout (1 to 4 and 5 to 9: 9 is the carrier's, REKEY), and the
+/// bodies have the designed lengths.
 #[test]
 fn control_types_and_lengths_are_as_designed() {
     assert_eq!((CTL_NONE, CTL_PQ_OFFER, CTL_PQ_ANSWER), (0x00, 0x11, 0x12));
     for ctl in [CTL_NONE, CTL_PQ_OFFER, CTL_PQ_ANSWER] {
-        assert!(!(1..=8).contains(&ctl));
+        assert!(!(1..=9).contains(&ctl));
     }
     assert_eq!((PQ_OFFER_BODY_LEN, PQ_ANSWER_BODY_LEN), (1573, 1572));
     assert_eq!((REKEY_AFTER_MESSAGES, REKEY_AFTER_SECS, REOFFER_AFTER_SECS), (50, 604_800, 86_400));
     assert_eq!(REKEY_OVERDUE_OFFERS, 3);
+}
+
+/// A ratchet says which side of its session it is: the one made by
+/// `init_alice_v3` the initiator, the one made by `init_bob_v3` the
+/// responder, before and after messages; a version-2 ratchet says nothing.
+#[test]
+fn a_ratchet_names_its_role() {
+    let (a, b) = pair();
+    assert_eq!(a.rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(b.rekey_role(), Some(RekeyRole::Responder));
+    let (a, b) = established();
+    assert_eq!(a.rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(b.rekey_role(), Some(RekeyRole::Responder));
+    let spk = StaticSecret::random_from_rng(&mut os_rng());
+    assert_eq!(DoubleRatchet::init_alice(&[7; 32], PublicKey::from(&spk)).rekey_role(), None);
+    assert_eq!(DoubleRatchet::init_bob(&[7; 32], spk).rekey_role(), None);
+    // The role is the record's too.
+    let restored = |r: &DoubleRatchet| DoubleRatchet::from_checkpoint_v3(&r.to_checkpoint_v3().unwrap()).unwrap();
+    assert_eq!(restored(&a).rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(restored(&b).rekey_role(), Some(RekeyRole::Responder));
 }
 
 #[test]

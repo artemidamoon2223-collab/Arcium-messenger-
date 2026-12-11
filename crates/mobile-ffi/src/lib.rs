@@ -1,9 +1,9 @@
 use core_crypto::ratchet::{DoubleRatchet, Header, RatchetError};
 use core_crypto::x3dh_v2::{
-    prekey_id_v2, signed_prekey_object_v2, x3dh_initiate_v2, x3dh_respond_v2, PinnedIdentity,
-    PqPrekeySecret, PqPublicKey, PrekeyBundleV2, ResponderPrekeysV2, X3dhV2Error, CIPHER_SUITE_V2,
+    prekey_id_for, signed_prekey_object_for, x3dh_initiate_for, x3dh_respond_for, HandshakeVersion,
+    PinnedIdentity, PqPrekeySecret, PqPublicKey, PrekeyBundleV2, ResponderPrekeysV2, X3dhV2Error,
     KEY_TYPE_ML_KEM_1024, PQ_CIPHERTEXT_LEN, PQ_PUBLIC_KEY_LEN, PQ_SEED_LEN, PREKEY_ID_V2_LEN,
-    PROTOCOL_VERSION_V2,
+    PROTOCOL_VERSION_V3,
 };
 use core_protocol::checkpoint::SessionRole;
 use core_protocol::durable::SideWrite;
@@ -75,8 +75,7 @@ fn install_crypto_provider() {
 /// sessions have an unresolved commit.
 ///
 /// Nothing that syncs, sends or receives, and no new contact, comes before
-/// the store has been switched to version 2 of the first contact
-/// (`switch.rs`): the switch runs when the core is made, and again before
+/// the store has been switched to version 3 (`switch.rs`): the switch runs when the core is made, and again before
 /// any such call while it has not completed; every such call fails while
 /// it fails.
 #[derive(uniffi::Object)]
@@ -124,8 +123,8 @@ impl ArciumCore {
             #[cfg(test)]
             versions: Mutex::new(None),
         });
-        // The start-up switch to version 2 (docs/PQ-HANDSHAKE-V2-DESIGN.md,
-        // section 7). If it fails, the gate stays closed: every call that
+        // The start-up switch to version 3 (docs/PQ-REKEY-V3-DESIGN.md,
+        // section 10). If it fails, the gate stays closed: every call that
         // syncs, sends or receives, or adds a contact, runs it again first,
         // and fails while it fails.
         let _ = core.require_switched();
@@ -182,7 +181,7 @@ impl ArciumCore {
 
     /// Generates this device's prekey pair (a signed prekey and an
     /// ML-KEM-1024 PQ prekey) and one one-time prekey, signs the pair over
-    /// `SIGNED_PREKEY_OBJECT_V2`, and persists everything.
+    /// `SIGNED_PREKEY_OBJECT_V3`, and persists everything.
     ///
     /// Calling this again replaces the pair and the one-time prekey, and
     /// drops a previous pair: a hard reset. Every bundle already handed out
@@ -215,7 +214,7 @@ impl ArciumCore {
     }
 
     /// Pure read of the already-persisted prekey material as a
-    /// `PREKEY_BUNDLE_V2` (D3) — generates nothing and consumes nothing, so two
+    /// `PREKEY_BUNDLE_V3` (D3) — generates nothing and consumes nothing, so two
     /// calls return identical bytes. Fails if no prekey record exists yet,
     /// or if it holds no one-time prekey (no writer leaves it without one).
     ///
@@ -263,9 +262,11 @@ impl ArciumCore {
     }
 
     /// Establishes a session as the X3DH initiator ("Alice") against a peer's
-    /// `PREKEY_BUNDLE_V2`. Returns the 1652-byte `INITIATOR_HANDSHAKE_V2` the
+    /// `PREKEY_BUNDLE_V3`. Returns the 1652-byte `INITIATOR_HANDSHAKE_V3` the
     /// peer needs for `establish_session_responder`. A bundle of another
-    /// version (version 1 included) is `UnsupportedProtocolVersion`.
+    /// version (versions 1 and 2 included) is `UnsupportedProtocolVersion`.
+    /// The session is of the bundle's version, and its rekey schedule
+    /// starts at this device's clock reading now.
     ///
     /// The bundle's identity must be a pinned contact (`UnknownContact`
     /// otherwise), and the bundle's signing key must equal that pinned
@@ -275,18 +276,18 @@ impl ArciumCore {
     /// the pair is checked before any Diffie-Hellman or encapsulation runs,
     /// so a bundle whose parts do not belong together never contributes key
     /// material. Both pinned cards, the peer's and this device's own, enter
-    /// the derivation's transcript (`x3dh_initiate_v2`).
+    /// the derivation's transcript (`x3dh_initiate_for`).
     pub fn establish_session_initiator(
         &self,
         session_id: u64,
         peer_bundle: Vec<u8>,
     ) -> Result<Vec<u8>, CoreError> {
-        self.initiate(session_id, &peer_bundle, None)
+        self.initiate(session_id, &peer_bundle, None, unix_now())
     }
 
-    /// Records the 1652-byte `INITIATOR_HANDSHAKE_V2` an initiator ("Alice")
+    /// Records the 1652-byte `INITIATOR_HANDSHAKE_V3` an initiator ("Alice")
     /// produced, as the X3DH responder ("Bob"). **This creates no session.**
-    /// A handshake of another version (version 1 included) is
+    /// A handshake of another version (versions 1 and 2 included) is
     /// `UnsupportedProtocolVersion` (the network layer answers it with a
     /// refusal of reason 4).
     ///
@@ -304,8 +305,8 @@ impl ArciumCore {
     /// # Prekey rules
     ///
     /// The handshake names which pair (signed prekey and PQ prekey) and which
-    /// one-time prekey it used; version 2 has no handshake without a
-    /// one-time prekey. This device answers from its own record, never from
+    /// one-time prekey it used; there is no handshake without a one-time
+    /// prekey. This device answers from its own record, never from
     /// what the handshake asserts:
     ///
     /// | stored state | named `opk_id` | outcome |
@@ -351,9 +352,8 @@ impl ArciumCore {
     /// after this handshake passed the prekey rules above and only while the
     /// prekey record is still the one it passed them against. The one-time
     /// prekey the old session consumed stays consumed. Any other session is
-    /// refused as above. (The switch to version 2 retires every session a
-    /// version-1 build stored, these included, so after it none is left:
-    /// `switch.rs`.)
+    /// refused as above. (The switch retires every session an earlier build
+    /// stored, these included, so after it none is left: `switch.rs`.)
     pub fn establish_session_responder(
         &self,
         session_id: u64,
@@ -371,7 +371,7 @@ impl ArciumCore {
         version_floor::check_answer(
             self.versions(),
             &StoredFloor::read(&store, &peer)?,
-            initiator_handshake[0],
+            handshake.version.protocol_version(),
         )?;
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
@@ -405,16 +405,21 @@ impl ArciumCore {
     /// transaction as the session (`Messenger::create_session_with_first`):
     /// no state exists in which the session is stored and that message is
     /// not, so it is the session's first (`pn` = 0, `n` = 0) whatever fails
-    /// or which thread commits on the session next.
+    /// or which thread commits on the session next. `now` is the time of the
+    /// session's start, seconds of this device's clock: the initiator's
+    /// rekey schedule counts from it (`DoubleRatchet::init_alice_v3`).
     fn initiate(
         &self,
         session_id: u64,
         peer_bundle: &[u8],
         first: Option<FirstMessage<'_>>,
+        now: u64,
     ) -> Result<Vec<u8>, CoreError> {
         self.require_switched()?;
         let identity = self.require_identity()?;
-        let bundle = unpack_prekey_bundle(peer_bundle)?;
+        // The version is read here, once, with the bundle; everything below
+        // takes it from `version` (`handshake::WIRE_VERSION`).
+        let ParsedBundle { version, bundle } = unpack_prekey_bundle(peer_bundle)?;
         let our_identity_pk = PublicKey::from(&identity.dh_key);
 
         // Held from the card check to the commit, so `delete_contact` on this
@@ -435,24 +440,32 @@ impl ArciumCore {
         // session the hold can work on.
         let peer = bundle.identity_pk.to_bytes();
         let versions = self.versions();
-        let (version, suite) = (peer_bundle[0], peer_bundle[1]);
         let floor = StoredFloor::read(&store, &peer)?;
-        version_floor::check_start(versions, &floor, version, suite, first.is_some())?;
-        // The bundle's signature verifies below (`x3dh_initiate_v2`) over its
-        // version byte, its keys equal the pinned card's (above), and a
-        // device publishes only its own version: the contact runs `version`.
-        let raise = floor.raise(versions, &peer, version)?;
+        version_floor::check_start(
+            versions,
+            &floor,
+            version.protocol_version(),
+            version.cipher_suite(),
+            first.is_some(),
+        )?;
+        // The bundle's signature verifies below (`x3dh_initiate_for`) over
+        // the signed object of `version`, its keys equal the pinned card's
+        // (above), and a device publishes only its own version: the contact
+        // runs `version`.
+        let raise = floor.raise(versions, &peer, version.protocol_version())?;
 
-        let alice_session = x3dh_initiate_v2(
+        let alice_session = x3dh_initiate_for(
+            version,
             &identity.dh_key,
             &own_card(&identity),
             &card.pinned_identity()?,
             &bundle,
         )?;
 
-        let ratchet = DoubleRatchet::init_alice(
+        let ratchet = DoubleRatchet::init_alice_v3(
             &alice_session.root_key,
             alice_session.their_signed_prekey_pk,
+            now,
         );
         // The root key's useful life ended with the ratchet; it is wiped here,
         // not at the end of the function, which commits to the store below.
@@ -460,15 +473,19 @@ impl ArciumCore {
         // The peer recorded as owner is the identity taken from the bundle —
         // the same key X3DH just ran against — so ownership cannot disagree
         // with the cryptography.
+        // The session's version is the one its root key was just derived
+        // under, and it never changes (Rule S).
         let session = Session {
             ratchet,
             ad: alice_session.ad.clone(),
             peer_identity_pk: bundle.identity_pk.to_bytes(),
+            protocol_version: version.protocol_version(),
         };
         let handshake = pack_initiator_handshake(
+            version,
             &our_identity_pk,
             &alice_session.ephemeral_pk,
-            &prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
+            &prekey_id_for(version, &bundle.signed_prekey_pk, &bundle.pq_prekey_pk),
             bundle.one_time_prekey_id,
             &alice_session.kem_ciphertext,
         );
@@ -511,13 +528,14 @@ impl ArciumCore {
         session_id: u64,
         peer_bundle: &[u8],
         first: FirstMessage<'_>,
+        now: u64,
     ) -> Result<Vec<u8>, CoreError> {
-        self.initiate(session_id, peer_bundle, Some(first))
+        self.initiate(session_id, peer_bundle, Some(first), now)
     }
 
     /// Locks the store, then the messenger (the only lock order used).
     /// Every messaging operation goes through here, so it is closed until
-    /// the store has been switched to version 2 (`require_switched`).
+    /// the store has been switched to version 3 (`require_switched`).
     #[allow(clippy::type_complexity)]
     fn lock(
         &self,
@@ -553,7 +571,7 @@ impl ArciumCore {
     /// Test aid: makes this core act as a build of `versions` (design
     /// section 9: the two-version rules are tested on a made-up second
     /// version). Only the floor and the hold read it; parsing and key
-    /// derivation stay version 2.
+    /// derivation stay version 3.
     #[cfg(test)]
     pub(crate) fn set_versions_for_test(&self, versions: Versions) {
         *self.versions.lock().expect("versions") = Some(versions);
@@ -600,7 +618,7 @@ impl ArciumCore {
         version_floor::check_answer(
             self.versions(),
             &StoredFloor::read(&store, &peer)?,
-            initiator_handshake[0],
+            handshake.version.protocol_version(),
         )?;
         let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
         check_answerable(&unpack_prekeys(&record_bytes)?, &handshake)?;
@@ -637,10 +655,10 @@ impl ArciumCore {
     /// With no prekey record yet, only the mark is written. A mark that
     /// cannot be read counts as written: it must not stop every round.
     ///
-    /// Since the switch to version 2 this replaces nothing on a store a
-    /// version-1 build wrote: the switch deletes that build's prekey record
-    /// (`switch.rs`), so the first round after it finds none here and only
-    /// writes the mark, before its maintenance makes the new record.
+    /// On a store an earlier build wrote this replaces nothing: the switch
+    /// deletes that build's prekey record (`switch.rs`), so the first round
+    /// after it finds none here and only writes the mark (if it is not
+    /// there yet), before its maintenance makes the new record.
     pub(crate) fn replace_prekey_once(&self) -> Result<(), CoreError> {
         self.require_switched()?;
         let mut store = self.store.lock().map_err(|_| CoreError::Storage {
@@ -985,6 +1003,17 @@ pub(crate) mod prekey_hooks {
     pub(super) fn fail_note() -> bool {
         FAIL_NOTE.with(|f| f.replace(false))
     }
+}
+
+/// Seconds since the Unix epoch by this device's clock, 0 before it: the
+/// start of a session made through the exported
+/// `establish_session_initiator` (the network layer passes its own reading,
+/// which tests set).
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// The first message of a session this device starts, committed with the

@@ -65,7 +65,7 @@ fn other_version_handshake(sender: &Device, version: u8, total: usize, fill: u8)
 
 /// The words the note of a contact on `version` holds.
 fn note_says(version: u8) -> &'static str {
-    if version < 2 {
+    if version < 3 {
         "older version"
     } else {
         "newer version"
@@ -157,7 +157,7 @@ fn refusal_reason_4_opens_and_0_and_5_do_not() {
 /// no note anywhere.
 #[test]
 fn a_pinned_contacts_handshake_of_another_version_gets_one_refusal_of_reason_4() {
-    for version in [1u8, 3] {
+    for version in [1u8, 2, 4] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (bob, carol, eve) = (Device::new(&addr, 2), Device::new(&addr, 3), Device::new(&addr, 4));
@@ -225,7 +225,7 @@ fn a_pinned_contacts_handshake_of_another_version_gets_one_refusal_of_reason_4()
 /// queued.
 #[test]
 fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once() {
-    for other_bundle in [None, Some(1u8), Some(3)] {
+    for other_bundle in [None, Some(1u8), Some(2), Some(4)] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (bob, carol) = (Device::new(&addr, 2), Device::new(&addr, 3));
@@ -290,7 +290,11 @@ fn the_initiator_acts_on_reason_4_only_for_its_own_handshake_and_restarts_once()
 /// the note goes, and the text is delivered.
 #[test]
 fn a_bundle_of_another_version_leaves_the_text_queued_with_a_note() {
-    for (version, says) in [(1u8, "they have to update it"), (3, "update this app")] {
+    for (version, says) in [
+        (1u8, "they have to update it"),
+        (2, "they have to update it"),
+        (4, "update this app"),
+    ] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (bob, alice) = (Device::new(&addr, 2), Device::new(&addr, 3));

@@ -59,7 +59,7 @@ const FLAG_CONFLICT_BEFORE_OPTION_A: u8 = 1;
 /// The peer's published bundle names keys other than its pinned card.
 const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// Do not start a session: wait for the peer's handshake (set when this
-/// device resolved a conflict, and by the switch to version 2 where this
+/// device resolved a conflict, and by the switch to version 3 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
 /// once a session the peer holds exists, and by `reset_session`; the wait
 /// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
@@ -76,7 +76,7 @@ const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 const FLAG_PEER_RESET: u8 = 32;
 /// Start a session with the contact at the next round even with no text
 /// queued: the user reset the session (`reset_session`), or the switch to
-/// version 2 found this device's identity key the greater
+/// version 3 found this device's identity key the greater
 /// ([`switch_meta_writes`]). Cleared only once a session the contact holds
 /// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
 /// then, a start that fails and a started session the contact refuses
@@ -86,14 +86,14 @@ const FLAG_PEER_RESET: u8 = 32;
 /// the next round starts again, or a session with its first message. So a
 /// crash or one failed fetch cannot end the attempts.
 const FLAG_RESTART: u8 = 64;
-/// The wait of [`FLAG_ACCEPT_ONLY`] was set by the switch to version 2
+/// The wait of [`FLAG_ACCEPT_ONLY`] was set by the switch to version 3
 /// ([`switch_meta_writes`]), not by a conflict resolution: it expires
-/// (owner's decisions Р63 б, Р64 б), so a contact the device with the
+/// (owner's decision Р73 а, as Р63 б and Р64 б for version 2), so a contact the device with the
 /// greater key pinned only after its switch (and so never got
 /// [`FLAG_RESTART`] for) is not waited for forever. It expires
 /// [`SWITCH_WAIT_SECS`] after the first round in which this device, with a
 /// text queued for the contact, saw that the contact has updated (its
-/// bundle on the relay is of version 2 and carries both keys of the pinned
+/// bundle on the relay is of version 3 and carries both keys of the pinned
 /// card: [`switch_seen_key`]); not after
 /// this device's own switch, since the contact, which starts in its first
 /// round after its update, would then race this device's own start.
@@ -109,7 +109,7 @@ pub(crate) const SWITCH_WAIT_SECS: u64 = 24 * 60 * 60;
 pub(crate) const SWITCH_SEEN_NAMESPACE: &str = "switchseen:";
 
 /// The record of when this device first saw that `peer` has updated to
-/// version 2 while waiting for it ([`FLAG_SWITCH_WAIT`]): 8 bytes,
+/// version 3 while waiting for it ([`FLAG_SWITCH_WAIT`]): 8 bytes,
 /// big-endian Unix seconds of this device's clock (`this_second`). Local,
 /// never sent. A record that is missing, short or cannot be decrypted
 /// counts as not seen yet and is written anew. It goes with the contact
@@ -119,7 +119,7 @@ pub(crate) fn switch_seen_key(peer: &[u8; 32]) -> String {
     format!("{SWITCH_SEEN_NAMESPACE}v1/{}", hex(peer))
 }
 /// Every flag above: each describes a session, or a bundle or handshake of
-/// one, and the switch to version 2 clears them all ([`switch_meta_writes`]).
+/// one, and the switch to version 3 clears them all ([`switch_meta_writes`]).
 const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
     | FLAG_IDENTITY_MISMATCH
     | FLAG_ACCEPT_ONLY
@@ -229,7 +229,7 @@ pub enum ChatSessionState {
     /// under it yet: this device started it and the peer has not answered.
     AwaitingPeer,
     /// This device waits for the peer's handshake and starts no session of
-    /// its own: it resolved a conflict, or the switch to version 2 left the
+    /// its own: it resolved a conflict, or the switch to version 3 left the
     /// first session to the peer (the device with the greater identity
     /// key). `reset_session` ends the wait; the switch's wait also ends by
     /// itself at a round with a text queued for the peer once this device's
@@ -268,8 +268,10 @@ pub struct Conversation {
     /// Why a session with the contact cannot be started now (its keys are
     /// not on the relay; its bundle is of an older or a newer version), or
     /// that its handshake is of an older or a newer version
-    /// (`NOTE_PEER_OLDER_RESPONDER`, `NOTE_PEER_NEWER_RESPONDER`), if known;
-    /// empty otherwise. Any of these can show with no text queued
+    /// (`NOTE_PEER_OLDER_RESPONDER`, `NOTE_PEER_NEWER_RESPONDER`), or, with
+    /// a session, that its keys have not been renewed for a while though
+    /// the contact was heard from (`NOTE_REKEY_OVERDUE`: the session can be
+    /// reset), if known; empty otherwise. Any of these can show with no text queued
     /// (after a reset, or after texts were given up), so the app heads it
     /// "Messages are queued:" only while a text is queued.
     pub note: String,
@@ -645,7 +647,7 @@ pub(super) fn set_flag(
 /// cannot be started now, the next queued text starts it, or the next round
 /// if [`FLAG_RESTART`] is set (it stays set until the contact holds a
 /// session: after a reset, and on the device that starts the first session
-/// after the switch to version 2).
+/// after the switch to version 3).
 pub(super) fn restart_after_refusal(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -694,6 +696,19 @@ pub(super) const NOTE_PEER_OLDER: &str =
 pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
     "this contact uses an older version of the app: they have to update it before you can talk to them";
 
+/// The note while the rekey of the session with the contact is overdue
+/// (docs/PQ-REKEY-V3-DESIGN.md, section 8.5): three or more offers of this
+/// device in a row stayed without an answer though the contact was heard
+/// from after the last of them. Whoever can drop or delay messages (the
+/// relay first of all) can cause that, and so can a contact that was
+/// offline for two days, until its answer arrives. The remedy is the
+/// user's: a reset starts the session again from a fresh first contact.
+/// Set and cleared at each round (`sync_conversations`) from the session's
+/// state; it shows on the session's initiator only, since only that device
+/// can know.
+pub(crate) const NOTE_REKEY_OVERDUE: &str =
+    "the keys of this chat have not been renewed for a while: if this note stays, reset the secure session";
+
 /// The note when the contact's bundle is of a version below the one this
 /// device already made a session with it at (its version floor,
 /// docs/PQ-VERSION-FLOOR-DESIGN.md, section 4): what a relay serving an old
@@ -730,21 +745,21 @@ pub(super) fn version_note(own: u8, version: u8, responder: bool) -> &'static st
     }
 }
 
-/// The chat records' part of the switch to version 2
-/// (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7), for the contacts `peers` of
+/// The chat records' part of the switch to version 3
+/// (docs/PQ-REKEY-V3-DESIGN.md, section 10; `switch.rs`), for the contacts `peers` of
 /// the device whose identity key is `our`: for each, the chat record with
 /// every session flag ([`SESSION_FLAGS`]) and the note cleared, since each
 /// describes a session, or a bundle or handshake of one, that is gone; and
 /// with the flag that decides who starts the first session after the switch
-/// (owner's decision Р58 а): [`FLAG_RESTART`] where `our` is the greater
+/// (owner's decision Р72 а, as Р58 а for version 2): [`FLAG_RESTART`] where `our` is the greater
 /// key (by the byte comparison `resolve_session_conflict` uses), so that
 /// device starts it at its next round, with no text needed;
 /// [`FLAG_ACCEPT_ONLY`] with [`FLAG_SWITCH_WAIT`] where it is the smaller,
 /// so that device waits for the contact's handshake (`AwaitingPeerSession`)
 /// and starts no session of its own, until a session exists, its user
 /// resets the session (`reset_session`), or [`SWITCH_WAIT_SECS`] have
-/// passed since it first saw the contact updated (owner's decisions Р63 б
-/// and Р64 б: the device with the greater key starts only for the contacts
+/// passed since it first saw the contact updated (owner's decision Р73 а,
+/// as Р63 б and Р64 б for version 2: the device with the greater key starts only for the contacts
 /// it had pinned at its switch, and one it pins later would otherwise wait
 /// for good). Two devices with texts queued at the switch so start one
 /// session: the device with the greater key starts in its first round after
@@ -752,7 +767,7 @@ pub(super) fn version_note(own: u8, version: u8, responder: bool) -> &'static st
 /// if it lifts its wait first: when that start does not reach it within a
 /// day of its sighting, as its clock reads it in either direction (so also
 /// after a clock step of a day), the sighting possibly made early from a
-/// version-2 bundle a relay served before the contact updated. After it the usual
+/// version-3 bundle a relay served before the contact updated. After it the usual
 /// rule applies again: the flags are cleared once a session the contact
 /// holds exists, or once the wait has expired.
 ///
@@ -1346,7 +1361,13 @@ impl NetworkMessenger {
                 // conflict, the wait for it and a requested start. Our own
                 // unconfirmed one does not: `resolve_session_conflict` may be
                 // removing it, and the contact may still refuse it.
-                let peers_session = self.confirmed(handle)?;
+                // One read of the session: whether the peer holds it, and
+                // whether its rekey is overdue (design section 8.5), which
+                // is the one note a session can have; any other note was
+                // about a session that could not be started.
+                let status = self.core.rekey_status(handle, self.this_second())?;
+                let peers_session = status.has_received;
+                let note = if status.overdue { NOTE_REKEY_OVERDUE } else { "" };
                 let mut waited = false;
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
@@ -1354,7 +1375,9 @@ impl NetworkMessenger {
                         waited = m.flags & FLAG_SWITCH_WAIT != 0;
                         m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
-                    m.note.clear();
+                    if m.note != note {
+                        m.note = note.into();
+                    }
                 })?;
                 if waited {
                     self.forget_switch_seen(peer)?;
@@ -1362,9 +1385,9 @@ impl NetworkMessenger {
                 continue;
             }
             let mut flags = self.meta(peer)?.flags;
-            // The wait the switch to version 2 left, with a text queued:
+            // The wait the switch to version 3 left, with a text queued:
             // it expires a day after this device first saw the contact
-            // updated (Р63 б, Р64 б); from then on the usual rule applies,
+            // updated (Р73 а); from then on the usual rule applies,
             // in this round. With no text nothing is fetched or recorded.
             if flags & FLAG_SWITCH_WAIT != 0 && refresh.waiting > 0 && self.switch_wait_over(peer, report)? {
                 #[cfg(test)]
@@ -1474,7 +1497,7 @@ impl NetworkMessenger {
         // only its send record (`refresh` reads it the same way).
         let pending: HashSet<Vec<u8>> = self
             .core
-            .pending_outgoing(handle)?
+            .pending_outgoing_all(handle)?
             .into_iter()
             .map(|m| m.message_id)
             .collect();
@@ -1501,7 +1524,7 @@ impl NetworkMessenger {
         #[cfg(test)]
         test_hooks::between_resolve_passes();
         crash_point(&format!("{stage}_after_mark"));
-        for m in self.core.pending_outgoing(handle)? {
+        for m in self.core.pending_outgoing_all(handle)? {
             self.core.abandon_outgoing(handle, m.message_id)?;
         }
         crash_point(&format!("{stage}_after_abandon"));
@@ -1850,7 +1873,7 @@ impl NetworkMessenger {
         }
         let pending: HashSet<Vec<u8>> = if has_session {
             self.core
-                .pending_outgoing(handle)?
+                .pending_outgoing_all(handle)?
                 .into_iter()
                 .map(|m| m.message_id)
                 .collect()
@@ -1920,13 +1943,13 @@ impl NetworkMessenger {
         Ok(result)
     }
 
-    /// Whether the wait the switch to version 2 left for `peer`
+    /// Whether the wait the switch to version 3 left for `peer`
     /// ([`FLAG_SWITCH_WAIT`]) is over: [`SWITCH_WAIT_SECS`] or more lie
     /// between the round in which this device first saw the contact
     /// updated ([`switch_seen_key`]) and now, in either direction of the
     /// clock (`this_second`, which tests set). Until a sighting is recorded,
     /// the contact's bundle is fetched (GET_BUNDLE, as a start does): one
-    /// of version 2 whose two identity keys are the pinned card's records
+    /// of version 3 whose two identity keys are the pinned card's records
     /// the sighting now, and the wait goes on; none, another version, a
     /// failed fetch (listed in `report`, as a failed start is) or a bundle
     /// whose signing key differs from the card's records nothing. In that
@@ -1956,6 +1979,7 @@ impl NetworkMessenger {
                 // it cannot sign, which only ends this wait early, as a
                 // relay holding the contact's handshake for a day can.
                 let updated = crate::unpack_prekey_bundle(&bundle).is_ok_and(|b| {
+                    let b = b.bundle;
                     b.identity_pk.to_bytes() == card.dh_pk && b.signing_pk.to_bytes() == card.signing_pk
                 });
                 if updated {

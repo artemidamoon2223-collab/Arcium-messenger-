@@ -20,10 +20,17 @@ pub type ContactId = u64;
 /// ratchet rather than in a separate map so that ownership cannot drift from the
 /// session it describes: there is exactly one record, and it either exists or it
 /// does not.
+///
+/// `protocol_version` is the protocol version of the handshake that made the
+/// session (the first byte of its bundle and handshake, bound into its root
+/// key). A session never changes version; the durable layer stores it with
+/// the session and processes only sessions of the version it implements
+/// ([`checkpoint::SESSION_PROTOCOL_VERSION`]).
 pub struct Session {
     pub ratchet: DoubleRatchet,
     pub ad: Vec<u8>,
     pub peer_identity_pk: [u8; 32],
+    pub protocol_version: u8,
 }
 
 pub type RatchetState = Session;
@@ -125,6 +132,7 @@ mod tests {
             ratchet: DoubleRatchet::init_alice(&root_key, PublicKey::from(&their_sk)),
             ad: b"test-ad".to_vec(),
             peer_identity_pk: [peer; 32],
+            protocol_version: checkpoint::SESSION_PROTOCOL_VERSION,
         }
     }
 

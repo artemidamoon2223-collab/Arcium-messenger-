@@ -6,9 +6,9 @@
 //! refuses a version-3 ratchet and [`DoubleRatchet::from_checkpoint`] a
 //! version-3 record; the functions here refuse a version-2 ratchet and a
 //! version-2 record. So a record of one version is never processed as the
-//! other. Nothing outside `core-crypto` calls these yet: the session record
-//! of `core-protocol` and its size bound are unchanged until the switch
-//! (step 4 of the design's section 15).
+//! other. `core-protocol` stores a session's ratchet only through these
+//! (its session record, `SESSION_CHECKPOINT_V2`, holds a `RATCHET_STATE_V3`
+//! and nothing else).
 //!
 //! Like a version-2 record it is not encrypted or authenticated here, and an
 //! older record decodes as well as a newer one (see the parent module).
@@ -57,7 +57,7 @@
 //!   received.
 //!
 //! The role is not compared with the session record's own role here; that
-//! is `core-protocol`'s to do when it stores version-3 records.
+//! is `core-protocol`'s to do ([`DoubleRatchet::rekey_role`]).
 
 use super::{
     read_32, read_u32, CheckpointError, CHAIN_LEN, ENTRY_LEN, FIXED_LEN, MAX_SKIPPED_KEYS,

@@ -114,6 +114,14 @@ fn crash_child() {
             p.bm.record_provisional_handshake(&mut p.b, p.bob_pk, BOB_HANDLE, &h, &validated)
                 .unwrap()
         }
+        // The rekey of version 3 (`rekey.rs`): the parent prepared the
+        // sessions so that an offer is due, or an answer owed.
+        "offer" => {
+            super::rekey::offer(&mut p, super::rekey::T0 + super::rekey::WEEK).unwrap();
+        }
+        "answer" => {
+            super::rekey::answer(&mut p).unwrap();
+        }
         other => panic!("unknown scenario {other}"),
     }
     // Died after the operation returned, before acknowledging anything.
@@ -123,7 +131,7 @@ fn crash_child() {
 /// Runs `scenario` in a child process that dies at `point`
 /// (`before_commit`, `after_commit`, or `after_return`).
 #[cfg(unix)]
-fn run_child(fx: &Fixture, scenario: &str, point: &str) {
+pub(super) fn run_child(fx: &Fixture, scenario: &str, point: &str) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args([
@@ -448,6 +456,7 @@ fn process_killed_around_a_removal_loses_no_obligation() {
         let s = Session {
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
             ..again.alice
         };
         p.am.create_session(

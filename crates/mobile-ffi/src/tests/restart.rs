@@ -333,7 +333,7 @@ fn a_forged_restart_replaces_nothing() {
         .unwrap()
         .unwrap();
     let forged = super::handshake_from_public(&key(&bob), &bundle);
-    let mut wire = vec![0u8; 40 + 48];
+    let mut wire = vec![0u8; 40 + FORGED_BODY];
     OsRng.fill_bytes(&mut wire);
     wire[32..40].fill(0);
     inject(
@@ -885,7 +885,7 @@ fn a_reset_clears_the_notes_of_forgotten_chains() {
         let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n: 0 };
         Envelope::Message {
             sender: key(&bob),
-            wire: [&header.to_bytes()[..], &[0u8; 40][..]].concat(),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
         }
         .encode()
     };

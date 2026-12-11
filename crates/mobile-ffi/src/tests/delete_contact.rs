@@ -405,7 +405,7 @@ fn deleting_a_contact_clears_the_notes_of_forgotten_chains() {
         let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n: 0 };
         Envelope::Message {
             sender: key(&bob),
-            wire: [&header.to_bytes()[..], &[0u8; 40][..]].concat(),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
         }
         .encode()
     };

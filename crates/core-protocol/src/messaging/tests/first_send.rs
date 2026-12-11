@@ -104,6 +104,7 @@ fn the_combined_creation_is_refused_as_creation_is_and_writes_nothing() {
         initiator(Session {
             ad,
             peer_identity_pk: p.bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
             ..other.alice
         }),
     )
@@ -135,6 +136,7 @@ fn a_failed_combined_creation_writes_nothing_and_is_repeated() {
     let retry = Session {
         ad,
         peer_identity_pk: p.bob_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
         ..staged.alice
     };
     assert!(matches!(

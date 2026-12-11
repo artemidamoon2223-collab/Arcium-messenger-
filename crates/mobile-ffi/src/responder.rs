@@ -1,4 +1,4 @@
-//! The responder side of a first contact (version 2): whether a handshake
+//! The responder side of a first contact (version 3): whether a handshake
 //! can be answered, the session it yields, and accepting its first message.
 
 use super::*;
@@ -13,12 +13,23 @@ use super::*;
 /// every bundle naming the previous pair was published with is then gone
 /// (every writer that replaces the one-time prekey drops the previous pair
 /// too, `PrekeyRecord::renew_one_time_prekey`; this check does not rely on
-/// it). A version-2 handshake always names a one-time prekey, and it must
-/// be the one held.
+/// it). A handshake always names a one-time prekey, and it must be the one
+/// held.
+///
+/// A device answers only its own version (version-2 design, section 8,
+/// rule 2): the pairs of `record` are signed, and their ids made, under
+/// [`WIRE_VERSION`]. The parser yields no other version, so the check on
+/// the handshake's version here is never the one that refuses.
 pub(crate) fn check_answerable(
     record: &PrekeyRecord,
     handshake: &InitiatorHandshakeV2,
 ) -> Result<Spk, CoreError> {
+    if handshake.version != WIRE_VERSION {
+        return Err(CoreError::UnsupportedProtocolVersion {
+            version: handshake.version.protocol_version(),
+            suite: handshake.version.cipher_suite(),
+        });
+    }
     let which = if record.current.id() == handshake.prekey_id {
         Spk::Current
     } else if record.prev.as_ref().is_some_and(|p| p.id() == handshake.prekey_id)
@@ -51,12 +62,17 @@ pub(crate) fn own_card(identity: &Identity) -> PinnedIdentity {
     }
 }
 
-/// The responder's session for `handshake`: X3DH version 2 with this
-/// device's identity, the pair `pair` (the current or the previous one, as
+/// The responder's session for `handshake`: X3DH of the handshake's
+/// version (as parsed: `InitiatorHandshakeV2::version`) with this device's
+/// identity, the pair `pair` (the current or the previous one, as
 /// `check_answerable` chose), the one-time prekey `opk_sk` the handshake
 /// names, and both pinned cards (`their_card` is the initiator's, looked up
 /// in the store by the caller); and the Double Ratchet initialised from the
-/// root key. Shared by the promotion (`accept_first_message`, which has
+/// root key, a version-3 ratchet on the responder's side
+/// (`DoubleRatchet::init_bob_v3`: it answers rekey offers). The session's
+/// protocol version is that same parsed version, the one its root key is
+/// derived under: if the first message authenticates under it, the
+/// initiator derived under that version too. Shared by the promotion (`accept_first_message`, which has
 /// taken the one-time prekey out of the prekey record) and the check beside
 /// an own session (`ArciumCore::beside_authenticates`, which only reads
 /// it), so both derive exactly the same keys. The ML-KEM decapsulation runs
@@ -79,7 +95,8 @@ pub(crate) fn responder_session(
         one_time_prekey_id: handshake.opk_id,
         one_time_prekey_sk: opk_sk,
     };
-    let bob_session = x3dh_respond_v2(
+    let bob_session = x3dh_respond_for(
+        handshake.version,
         &identity.dh_key,
         &our_card,
         &prekeys,
@@ -87,7 +104,7 @@ pub(crate) fn responder_session(
         handshake.ephemeral_pk,
         &handshake.kem_ciphertext,
     )?;
-    let ratchet = DoubleRatchet::init_bob(&bob_session.root_key, pair.signed_prekey_sk().clone());
+    let ratchet = DoubleRatchet::init_bob_v3(&bob_session.root_key, pair.signed_prekey_sk().clone());
     // This runs for every candidate first message, including ones that will
     // not authenticate. The ratchet holds its own copy and wipes it on drop;
     // this one is wiped now rather than after a store commit.
@@ -98,6 +115,7 @@ pub(crate) fn responder_session(
         ratchet,
         ad: bob_session.ad.clone(),
         peer_identity_pk: handshake.identity_pk.to_bytes(),
+        protocol_version: handshake.version.protocol_version(),
     })
 }
 
@@ -140,13 +158,18 @@ pub(crate) fn can_be_first(wire: &[u8]) -> bool {
 /// `plan_rotation`). Once that count has reached its bound for the
 /// initiator and the pair, nothing is decapsulated: `StaleSignedPrekey`.
 ///
-/// The session's version is that of its handshake. The contact's version
-/// floor is raised to it, if it is above the effective floor, in the same
-/// transaction (docs/PQ-VERSION-FLOOR-DESIGN.md, section 3.1): the first
-/// message authenticates under a root key bound to that version, and the
-/// raise commits only with it. If another instance changed the floor record
-/// since it was read here, nothing is written: a `Storage` error, and the
-/// message is tried again at the next round.
+/// The session's version is the one its root key was derived under
+/// (`responder_session`), read from the session, not from the stored
+/// handshake's header. A handshake of a version below the contact's version
+/// floor makes no session (`version_floor::check_answer`,
+/// `BelowVersionFloor`): the floor is read here, under the same lock as the
+/// commit, also when it rose since the handshake was recorded. The contact's
+/// floor is raised to the session's version, if that is above the effective
+/// floor, in the same transaction (docs/PQ-VERSION-FLOOR-DESIGN.md, section
+/// 3.1): the first message authenticates under a root key bound to that
+/// version, and the raise commits only with it. If another instance changed
+/// the floor record since it was read here, nothing is written: a `Storage`
+/// error, and the message is tried again at the next round.
 pub(crate) fn accept_first_message(
     identity: &Identity,
     versions: Versions,
@@ -170,6 +193,10 @@ pub(crate) fn accept_first_message(
         });
     }
     let card = pinned(store, &peer)?.ok_or(CoreError::UnknownContact)?;
+    // The accept path of the floor (design section 4): nothing is derived
+    // for a handshake below it.
+    let floor = StoredFloor::read(store, &peer)?;
+    version_floor::check_answer(versions, &floor, handshake.version.protocol_version())?;
     let record_bytes = Zeroizing::new(store.get(PREKEYS_KEY)?);
     let mut record = unpack_prekeys(&record_bytes)?;
     let live = failed_first::live_pairs(&record);
@@ -209,6 +236,7 @@ pub(crate) fn accept_first_message(
     };
 
     let session = responder_session(identity, &card, pair, &taken, &handshake)?;
+    let session_version = session.protocol_version;
     let mut extra = vec![
         SideWrite::replace(PREKEYS_KEY.into(), record_bytes, renewed).map_err(|_| CoreError::Storage {
             msg: "prekey record key is reserved".into(),
@@ -216,8 +244,8 @@ pub(crate) fn accept_first_message(
         accepted_handshake_write(store, &peer, &provisional.handshake)?,
     ];
     // The floor's raise, if any, last: its index tells its conflict apart.
-    let floor_raise = StoredFloor::read(store, &peer)?
-        .raise(versions, &peer, provisional.handshake[0])?
+    let floor_raise = floor
+        .raise(versions, &peer, session_version)?
         .map(|w| {
             extra.push(w);
             extra.len() - 1

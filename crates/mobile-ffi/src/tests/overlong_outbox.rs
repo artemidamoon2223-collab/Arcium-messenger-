@@ -83,9 +83,9 @@ fn a_stored_text_at_the_relay_limit_is_still_sent() {
     let addr = relay.addr().to_string();
     let (alice, bob) = connected(&addr);
     let to_bob = handle(&bob);
-    // 37 clear bytes, 40 of ratchet header, 24 of nonce, 16 of tag, and the
-    // type byte of a `PAYLOAD_V1`.
-    let fits = relay::protocol::MAX_ENVELOPE - 118;
+    // 37 clear bytes, 40 of ratchet header, 24 of nonce, 16 of tag, the
+    // control prefix byte of version 3, and the type byte of a `PAYLOAD_V1`.
+    let fits = relay::protocol::MAX_ENVELOPE - 119;
     alice.core.send_committed(to_bob, &client_id::text(b"edge"), &v1_text(fits)).unwrap();
     alice.core.send_committed(to_bob, &client_id::text(b"over"), &v1_text(fits + 1)).unwrap();
     let r = alice.sync();

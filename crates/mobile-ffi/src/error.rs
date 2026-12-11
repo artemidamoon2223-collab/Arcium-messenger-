@@ -23,18 +23,18 @@ pub enum CoreError {
     SessionIdCollision { session_id: u64 },
     #[error("ratchet error: {msg}")]
     Crypto { msg: String },
-    /// The bytes are not a well-formed `PREKEY_BUNDLE_V2`: wrong length, a
-    /// non-zero reserved byte, a flag bit set (version 2 defines none), a
+    /// The bytes are not a well-formed `PREKEY_BUNDLE_V3`: wrong length, a
+    /// non-zero reserved byte, a flag bit set (none is defined), a
     /// wrong key type byte, or an ML-KEM-1024 key that fails the check of
     /// FIPS 203.
     #[error("invalid prekey bundle: {msg}")]
     InvalidPrekeyBundle { msg: String },
-    /// The bytes are not a well-formed `INITIATOR_HANDSHAKE_V2`.
+    /// The bytes are not a well-formed `INITIATOR_HANDSHAKE_V3`.
     #[error("invalid handshake: {msg}")]
     InvalidHandshake { msg: String },
     /// The peer is speaking a protocol version or cipher suite this build does
-    /// not implement: this build speaks only version 2, so version 1 (a
-    /// contact that has not updated yet) is one too. Distinct from a
+    /// not implement: this build speaks only version 3, so versions 1 and 2
+    /// (a contact that has not updated yet) are such too. Distinct from a
     /// malformed structure: the bytes parsed far enough to name what they
     /// are.
     #[error("unsupported protocol version {version} / cipher suite {suite}")]
@@ -42,13 +42,13 @@ pub enum CoreError {
     /// A bundle (or handshake) of `version` is below this contact's version
     /// floor `floor` (docs/PQ-VERSION-FLOOR-DESIGN.md): this device already
     /// made a session with the contact at `floor`, so an older bundle is
-    /// what a relay replaying one serves; or the stored floor is above this
-    /// build's own version (an older build installed over a newer one).
-    /// Nothing was created. The network layer refuses such a handshake with
-    /// reason 4.
+    /// what a relay replaying one serves (and a handshake below it is not
+    /// answered); or the stored floor is above this build's own version (an
+    /// older build installed over a newer one). Nothing was created. The
+    /// network layer refuses such a handshake with reason 4.
     #[error("version {version} is below this contact's version floor {floor}")]
     BelowVersionFloor { version: u8, floor: u8 },
-    /// The prekey signature did not verify over `SIGNED_PREKEY_OBJECT_V2`
+    /// The prekey signature did not verify over `SIGNED_PREKEY_OBJECT_V3`
     /// (which covers the identity keys, the signed prekey and the PQ prekey).
     /// The bundle is not authentic — its parts do not belong together — so it
     /// must not be used, and refetching will not help.
@@ -61,7 +61,7 @@ pub enum CoreError {
     #[error("one-time prekey {opk_id} is not available")]
     OneTimePrekeyUnavailable { opk_id: u64 },
     /// A handshake that used no one-time prekey. Version 1 could build one and
-    /// refused it; a version-2 handshake always names one, so this build
+    /// refused it; a handshake always names one since version 2, so this build
     /// never returns this error (kept for the FFI surface and refusal
     /// reason 2, whose number stays).
     #[error("this handshake must use the currently published one-time prekey")]

@@ -29,9 +29,10 @@ fn stored_sizes(relay: &RelayHandle, to: &Device) -> Vec<(u8, usize)> {
 
 /// The envelope a text of `n` bytes should make, worked out apart from the
 /// code under test: 37 clear bytes, 40 of ratchet header, 24 of nonce, 16 of
-/// tag, 3 of `type || len`, then the next power of two from 256.
+/// tag, 1 of control prefix (version 3), 3 of `type || len`, then the next
+/// power of two from 256.
 fn want_text_envelope(n: usize) -> usize {
-    (120 + n).next_power_of_two().max(256)
+    (121 + n).next_power_of_two().max(256)
 }
 
 /// Alice starts a session with Bob and sends texts at both edges of every
@@ -52,7 +53,7 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
 
     let mut lens = vec![1, 2, 27, 1000, MAX_TEXT_LEN, MAX_CONTENT];
     for b in BUCKETS {
-        lens.extend([b - 120, b - 119].into_iter().filter(|n| (1..=MAX_CONTENT).contains(n)));
+        lens.extend([b - 121, b - 120].into_iter().filter(|n| (1..=MAX_CONTENT).contains(n)));
     }
     lens.sort_unstable();
     lens.dedup();
@@ -75,7 +76,7 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
     // One round of Alice's: her handshake, her OPEN and every text.
     alice.sync();
     let first = relay.stored(&key(&bob));
-    // The handshake (version 2, 1652 bytes) fills the 2048-byte bucket.
+    // The handshake (version 3, 1652 bytes) fills the 2048-byte bucket.
     let mut want: Vec<(u8, usize)> = vec![(1, 2048), (2, 256)];
     want.extend(lens.iter().map(|&n| (2, want_text_envelope(n))));
     let mut got = stored_sizes(&relay, &bob);
@@ -220,10 +221,13 @@ fn malformed_handshake_and_refusal_envelopes_are_dropped_and_deleted() {
     relay.stop();
 }
 
-/// Through the relay, with the real session keys: messages whose plaintext
-/// has a fill that is not zero, or is not a bucket long, are authenticated,
-/// then discarded as unknown payloads with no receipt (they stay pending at
-/// the sender), and an honest text after them still arrives.
+/// Through the relay, with the real session keys: a message whose plaintext
+/// has a fill that is not zero is authenticated, then discarded as an
+/// unknown payload; one whose plaintext is not a bucket long makes an
+/// envelope that is not a bucket long, which is deleted before any key
+/// touches it (version 3: the size is a rule of the envelope). Neither gets
+/// a receipt (they stay pending at the sender), and an honest text after
+/// them still arrives.
 #[test]
 fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
     let relay = start_relay();
@@ -243,8 +247,9 @@ fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
     }
     alice.sync();
     let r = bob.sync();
-    assert_eq!(r.accepted, 2, "{r:?}");
-    assert_eq!(r.errors, ["unknown payload type discarded"; 2]);
+    assert_eq!((r.fetched, r.accepted), (2, 1), "{r:?}");
+    assert_eq!(r.errors, ["unknown payload type discarded"]);
+    assert!(relay.stored(&key(&bob)).is_empty(), "both deleted from the mailbox");
 
     alice.send(&bob, "after", "honest");
     for _ in 0..3 {

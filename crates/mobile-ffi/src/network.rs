@@ -28,6 +28,7 @@ mod inbox;
 mod mailbox;
 mod outbox;
 mod refusals;
+mod rekey;
 pub(crate) mod tor;
 
 use std::collections::hash_map::Entry;
@@ -43,7 +44,6 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::contacts::{pinned, Card};
-use crate::version_floor;
 use core_protocol::messaging::{message_id, MessageId, Recall, Received};
 
 use crate::{
@@ -516,9 +516,9 @@ impl NetworkMessenger {
 
     /// Starts a session with the pinned contact `peer`: fetches its bundle,
     /// refuses it with `UnsupportedProtocolVersion` unless it is of version
-    /// 2 (a contact that has not updated yet publishes version 1) and with
-    /// `PeerIdentityMismatch` unless both identity keys equal the pinned
-    /// card, runs X3DH version 2, and commits the session and its OPEN
+    /// 3 (a contact that has not updated yet publishes an earlier one) and
+    /// with `PeerIdentityMismatch` unless both identity keys equal the
+    /// pinned card, runs X3DH version 3, and commits the session and its OPEN
     /// message in one transaction, so the OPEN is always the session's
     /// first message (`pn` = 0, `n` = 0), the only one the contact makes the
     /// session from: no crash, failure or other thread can commit anything
@@ -538,7 +538,7 @@ impl NetworkMessenger {
             .get_bundle(peer)
             .map_err(network)?
             .ok_or(CoreError::PeerBundleUnavailable)?;
-        let parsed = unpack_prekey_bundle(&bundle)?;
+        let parsed = unpack_prekey_bundle(&bundle)?.bundle;
         if parsed.identity_pk.to_bytes() != card.dh_pk
             || parsed.signing_pk.to_bytes() != card.signing_pk
         {
@@ -556,6 +556,7 @@ impl NetworkMessenger {
                 client_id: &|handshake| client_id::open(handshake),
                 plaintext: &open,
             },
+            self.this_second(),
         )?;
         Ok(())
     }
@@ -642,7 +643,7 @@ impl NetworkMessenger {
         let handle = handle_of(&peer_key(&peer)?);
         Ok(self
             .core
-            .pending_outgoing(handle)?
+            .pending_outgoing_all(handle)?
             .into_iter()
             .filter(|m| m.client_message_id.first() == Some(&client_id::TEXT))
             .map(|m| m.message_id)
@@ -650,11 +651,13 @@ impl NetworkMessenger {
     }
 
     /// One round with the relay: publish the bundle, (re)send whatever is
-    /// pending, fetch this device's mailbox and process it, send the receipts
-    /// that produced. Local state stays consistent whatever fails; the report
-    /// lists the failures. No round runs before the store has been switched
-    /// to version 2 (`ArciumCore::require_switched`): the report then holds
-    /// that error, and nothing was sent or fetched.
+    /// pending, fetch this device's mailbox and process it, make the rekey
+    /// offer or answer a session's state calls for (`rekey`), send those and
+    /// the receipts the round produced. Local state stays consistent
+    /// whatever fails; the report lists the failures. No round runs before
+    /// the store has been switched to version 3
+    /// (`ArciumCore::require_switched`): the report then holds that error,
+    /// and nothing was sent or fetched.
     pub fn sync(&self) -> SyncReport {
         let mut report = SyncReport::default();
         let mut relay_refusals = RelayRefusals::default();
@@ -867,10 +870,11 @@ impl NetworkMessenger {
         self.core.maintain_prekeys(now)?;
         crash_point("bundle_after_maintain");
         let bundle = self.core.export_prekey_bundle()?;
-        let parsed = unpack_prekey_bundle(&bundle).map_err(|_| CoreError::Storage {
-            msg: "exported bundle is malformed".into(),
-        })?;
-        let pair = crate::prekey_id_v2(&parsed.signed_prekey_pk, &parsed.pq_prekey_pk);
+        let crate::ParsedBundle { version, bundle: parsed } =
+            unpack_prekey_bundle(&bundle).map_err(|_| CoreError::Storage {
+                msg: "exported bundle is malformed".into(),
+            })?;
+        let pair = crate::prekey_id_for(version, &parsed.signed_prekey_pk, &parsed.pq_prekey_pk);
         conn.put_bundle(self.core.our_identity_pk()?, bundle)
             .map_err(network)?;
         crash_point("bundle_after_put");
@@ -958,9 +962,12 @@ impl NetworkMessenger {
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
         self.commit_gone(report);
-        // Receipts and GONE messages produced above, and the first messages
-        // of new sessions.
         let sessions = self.sessions()?;
+        // The rekey of version 3: after this round's messages, before the
+        // outbox is published (`rekey`).
+        self.rekey_pass(&sessions, handshakes.complete && messages.complete, report);
+        // Receipts, GONE messages and carriers produced above, and the first
+        // messages of new sessions.
         self.publish_pending(&mut conn, &sessions, &budget, relay_refusals, report)?;
         if budget.cut.get() {
             // What this round processed is committed and deleted; the rest
@@ -1007,8 +1014,9 @@ impl NetworkMessenger {
     }
 
     /// Seconds since the Unix epoch, 0 before it: the age of the signed
-    /// prekey (`ArciumCore::maintain_prekeys`), and of the switch's wait
-    /// for a contact (`chat::switch_seen_key`). Not monotonic: a rotation
+    /// prekey (`ArciumCore::maintain_prekeys`), of the switch's wait
+    /// for a contact (`chat::switch_seen_key`), and the clock of the rekey
+    /// schedule (a session's start and its offers; `rekey`). Not monotonic: a rotation
     /// is due when this clock reads the rotation period or more from the
     /// recorded time, in either direction (docs/NET-MESSAGING.md section 8,
     /// "Clocks"), and the switch's wait over when it reads a day or more

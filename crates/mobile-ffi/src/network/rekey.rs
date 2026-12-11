@@ -1,0 +1,95 @@
+//! The post-quantum rekey of version 3 in a round
+//! (docs/PQ-REKEY-V3-DESIGN.md, sections 4.3 and 8.3): the carriers.
+//!
+//! An offer or an answer travels in a message of its own, a carrier: the
+//! control block (which the ratchet writes, inside the AEAD) followed by a
+//! `REKEY` payload that holds nothing. Nothing the user does makes one:
+//! once per round, after the round's messages were processed and before the
+//! outbox is published, each session is asked what its state calls for
+//! ([`NetworkMessenger::rekey_pass`]).
+//!
+//! A carrier is an ordinary durable message: committed with the state
+//! change it carries, retransmitted with the usual waits, recognised as a
+//! duplicate by its id, answered with a receipt (`inbox::settle`) and gone
+//! from the outbox on that receipt. What is its own:
+//!
+//! - **At most one carrier of a kind is pending per session, and the newest
+//!   replaces**: the commit of a new offer gives up the carrier of the
+//!   earlier one, and the same for answers (`Messenger::send_carrier`). So
+//!   a contact that never acknowledges cannot fill the outbox.
+//! - **A carrier the state no longer needs leaves the outbox**, receipt or
+//!   not: an offer's once no offer is outstanding (its answer was
+//!   accepted), an answer's once this responder holds no pending secret
+//!   (the switch happened).
+//! - **GONE abandons a named carrier** as it abandons a text
+//!   (`inbox::settle`): its key is gone at the contact, so it would be sent
+//!   until it is replaced. An abandoned offer stays outstanding in the
+//!   state and is made again after a day; after an abandoned answer the
+//!   responder keeps its secret, which the answer to the next offer
+//!   replaces.
+//!
+//! A carrier is never made on a session that has not received (no offer is
+//! due there and no answer owed), so never on a session the version floor
+//! holds back.
+
+use super::*;
+use core_protocol::messaging::Carrier;
+use wire::Prefix;
+
+impl NetworkMessenger {
+    /// The rekey pass of a round, over `sessions`: for each, the carriers
+    /// its state no longer needs are given up, an answer is committed if
+    /// one is owed, and an offer if one is due. `read_to_end` is whether
+    /// this round read its mailbox to the end: an outstanding offer is not
+    /// made again in a round that was cut short, since its answer may be
+    /// waiting in the part not read.
+    ///
+    /// A failure is reported and leaves the round going, and the other
+    /// sessions with it: the state says the same at the next round. (A
+    /// commit whose outcome is unknown leaves its session unresolved; the
+    /// next round recovers it first, as for any send.)
+    pub(super) fn rekey_pass(&self, sessions: &[([u8; 32], u64)], read_to_end: bool, report: &mut SyncReport) {
+        let now = self.this_second();
+        for (_, handle) in sessions {
+            if let Err(e) = self.rekey_session(*handle, now, read_to_end) {
+                report.errors.push(format!("renewing a session's keys: {e}"));
+            }
+        }
+    }
+
+    fn rekey_session(&self, handle: u64, now: u64, read_to_end: bool) -> Result<(), CoreError> {
+        let status = self.core.rekey_status(handle, now)?;
+        for m in self.core.pending_outgoing_all(handle)? {
+            let unneeded = match carrier_kind(&m.client_message_id) {
+                Some(Prefix::Offer) => !status.offer_outstanding,
+                Some(Prefix::Answer) => !status.pending_secret_held,
+                _ => false,
+            };
+            if unneeded {
+                self.core.abandon_outgoing(handle, m.message_id)?;
+            }
+        }
+        if status.answer_owed {
+            let payload = Payload::Rekey.encode_behind(Prefix::Answer)?;
+            self.core.send_carrier(handle, Carrier::Answer, &payload)?;
+            crash_point("rekey_after_answer");
+        }
+        if status.offer_due && (read_to_end || !status.offer_outstanding) {
+            let payload = Payload::Rekey.encode_behind(Prefix::Offer)?;
+            self.core.send_carrier(handle, Carrier::Offer { now }, &payload)?;
+            crash_point("rekey_after_offer");
+        }
+        Ok(())
+    }
+}
+
+/// Which kind of carrier the client id `id` names, if any.
+pub(super) fn carrier_kind(id: &[u8]) -> Option<Prefix> {
+    if id.starts_with(client_id::OFFER_CARRIER) {
+        Some(Prefix::Offer)
+    } else if id.starts_with(client_id::ANSWER_CARRIER) {
+        Some(Prefix::Answer)
+    } else {
+        None
+    }
+}

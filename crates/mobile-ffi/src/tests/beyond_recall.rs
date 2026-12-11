@@ -22,7 +22,11 @@ fn lose_mailbox(addr: &str, of: &Device) -> usize {
 fn a_message_whose_key_is_gone_is_named_back_and_abandoned() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob) = connected(&addr);
+    // The device that starts the session is the one that offers new keys
+    // (version 3), and it offers them once it has sent 50 messages. The
+    // sender of the many texts here is therefore the one that accepted the
+    // session, so no rekey message joins the ones this test counts.
+    let (bob, alice) = connected(&addr);
     let to_bob = crate::local_session_handle(bob.pk.clone()).unwrap();
     let to_alice = crate::local_session_handle(alice.pk.clone()).unwrap();
 
@@ -492,7 +496,7 @@ fn an_unknown_header_draws_no_gone_before_the_session_is_confirmed() {
         };
         Envelope::Message {
             sender: bob.core.our_identity_pk().unwrap(),
-            wire: [&header.to_bytes()[..], &[0u8; 40][..]].concat(),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
         }
         .encode()
     };
@@ -537,7 +541,7 @@ fn messages_of_forgotten_chains_are_noted_and_bounded() {
         let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n };
         Envelope::Message {
             sender: bob.core.our_identity_pk().unwrap(),
-            wire: [&header.to_bytes()[..], &[0u8; 40][..]].concat(),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
         }
         .encode()
     };

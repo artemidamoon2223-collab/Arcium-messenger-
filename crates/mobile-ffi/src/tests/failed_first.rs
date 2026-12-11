@@ -18,7 +18,7 @@ const T0: u64 = 1_800_000_000;
 /// A "first message" anyone can make: a header with a random ratchet key
 /// and message number 0, and random ciphertext.
 fn forged_first() -> Vec<u8> {
-    let mut wire = vec![0u8; 40 + 48];
+    let mut wire = vec![0u8; 40 + FORGED_BODY];
     OsRng.fill_bytes(&mut wire);
     wire[32..40].fill(0);
     wire
@@ -285,8 +285,8 @@ fn a_mailbox_writer_forging_first_messages_gets_one_early_rotation_per_period() 
             .get_bundle(d.pk.as_slice().try_into().unwrap())
             .unwrap()
             .unwrap();
-        let b = unpack_prekey_bundle(&b).unwrap();
-        prekey_id_v2(&b.signed_prekey_pk, &b.pq_prekey_pk)
+        let b = unpack_prekey_bundle(&b).unwrap().bundle;
+        prekey_id_for(WIRE_VERSION, &b.signed_prekey_pk, &b.pq_prekey_pk)
     };
     let first_pair = served(&bob);
     alice.net.start_session(bob.pk.clone()).unwrap();

@@ -239,7 +239,11 @@ fn a_sender_killed_between_applying_a_receipt_and_acknowledging_it_applies_it_on
 fn a_sender_killed_between_applying_a_gone_message_and_acknowledging_it_settles_it_after_restart() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob) = connected(&addr);
+    // The device that starts the session is the one that offers new keys
+    // (version 3), and it offers them once it has sent 50 messages. The
+    // sender of the many texts here is therefore the one that accepted the
+    // session, so no rekey message joins the ones this test counts.
+    let (bob, alice) = connected(&addr);
     let to_bob = local_session_handle(bob.pk.clone()).unwrap();
     let to_alice = local_session_handle(alice.pk.clone()).unwrap();
 
@@ -626,8 +630,8 @@ fn a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle(
             .get_bundle(d.pk.as_slice().try_into().unwrap())
             .unwrap()
             .unwrap();
-        let bundle = unpack_prekey_bundle(&bundle).unwrap();
-        prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
+        let bundle = unpack_prekey_bundle(&bundle).unwrap().bundle;
+        prekey_id_for(WIRE_VERSION, &bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
     };
     for point in ["bundle_after_maintain", "bundle_after_put"] {
         let relay = start_relay();

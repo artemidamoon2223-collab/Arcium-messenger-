@@ -15,6 +15,12 @@ use relay::server::{serve, serve_v2, RelayConfig, RelayHandle};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+/// Ciphertext bytes that, after a 40-byte ratchet header, make a message
+/// envelope 256 bytes long: the smallest size the network layer takes for a
+/// message at all (`wire::Envelope::decode` drops one of any other length
+/// undecrypted). What a test's forged message holds after its header.
+pub const FORGED_BODY: usize = 256 - 37 - 40;
+
 /// Plaintext every test text contains; the relay alerts if it ever stores it.
 pub const CANARY: &[u8] = b"CANARY-PLAINTEXT-7f3a";
 

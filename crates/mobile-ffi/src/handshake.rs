@@ -27,7 +27,7 @@ use super::*;
 /// [`check_version_and_suite`], which yields this for exactly the pair
 /// `(0x03, 0x03)` and refuses every other pair. Everything a parsed bundle
 /// or handshake is then used for takes the version from the parsed value
-/// ([`ParsedBundle::version`], [`InitiatorHandshakeV2::version`]): the
+/// ([`ParsedBundle::version`], [`InitiatorHandshake::version`]): the
 /// signature check, the prekey id, the key derivation and the version byte
 /// of the session it makes. No later step reads a header byte again, so the
 /// version a session records is the one its root key was derived under
@@ -37,7 +37,7 @@ use super::*;
 pub(crate) const WIRE_VERSION: HandshakeVersion = HandshakeVersion::V3;
 
 /// `PREKEY_BUNDLE_V3`, exactly 1773 bytes (the layout and length of
-/// `PREKEY_BUNDLE_V2`, whose name the constant keeps).
+/// version 2's `PREKEY_BUNDLE_V2`).
 ///
 /// ```text
 ///    0     1  protocol_version = 0x03
@@ -53,9 +53,9 @@ pub(crate) const WIRE_VERSION: HandshakeVersion = HandshakeVersion::V3;
 ///  204     1  pq_key_type      = 0x03 │
 ///  205  1568  pq_prekey_pk            ┘ ML-KEM-1024 encapsulation key
 /// ```
-pub const PREKEY_BUNDLE_V2_LEN: usize = 205 + PQ_PUBLIC_KEY_LEN;
+pub const PREKEY_BUNDLE_LEN: usize = 205 + PQ_PUBLIC_KEY_LEN;
 /// `INITIATOR_HANDSHAKE_V3`, exactly 1652 bytes (the layout and length of
-/// `INITIATOR_HANDSHAKE_V2`, whose name the constant keeps).
+/// version 2's `INITIATOR_HANDSHAKE_V2`).
 ///
 /// ```text
 ///    0     1  protocol_version = 0x03
@@ -68,8 +68,8 @@ pub const PREKEY_BUNDLE_V2_LEN: usize = 205 + PQ_PUBLIC_KEY_LEN;
 ///   76     8  opk_id           the one-time prekey used, always present
 ///   84  1568  kem_ciphertext   ML-KEM-1024
 /// ```
-pub const INITIATOR_HANDSHAKE_V2_LEN: usize = 84 + PQ_CIPHERTEXT_LEN;
-const _: () = assert!(PREKEY_BUNDLE_V2_LEN == 1773 && INITIATOR_HANDSHAKE_V2_LEN == 1652);
+pub const INITIATOR_HANDSHAKE_LEN: usize = 84 + PQ_CIPHERTEXT_LEN;
+const _: () = assert!(PREKEY_BUNDLE_LEN == 1773 && INITIATOR_HANDSHAKE_LEN == 1652);
 
 fn bytes_to_pubkey(b: &[u8]) -> Result<PublicKey, CoreError> {
     let arr: [u8; 32] = b.try_into().map_err(|_| CoreError::Handshake {
@@ -99,7 +99,7 @@ pub(crate) fn pack_prekey_bundle(
     opk: (u64, PublicKey),
     pq_prekey_pk: &PqPublicKey,
 ) -> Vec<u8> {
-    let mut out = vec![0u8; PREKEY_BUNDLE_V2_LEN];
+    let mut out = vec![0u8; PREKEY_BUNDLE_LEN];
     out[0] = WIRE_VERSION.protocol_version();
     out[1] = WIRE_VERSION.cipher_suite();
     // out[2] (flags) and out[3] (reserved) stay zero.
@@ -133,14 +133,14 @@ pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<ParsedBundle, CoreErr
     let invalid = |msg: String| CoreError::InvalidPrekeyBundle { msg };
     if bytes.len() < 2 {
         return Err(invalid(format!(
-            "expected {PREKEY_BUNDLE_V2_LEN} bytes, got {}",
+            "expected {PREKEY_BUNDLE_LEN} bytes, got {}",
             bytes.len()
         )));
     }
     let version = check_version_and_suite(bytes[0], bytes[1])?;
-    if bytes.len() != PREKEY_BUNDLE_V2_LEN {
+    if bytes.len() != PREKEY_BUNDLE_LEN {
         return Err(invalid(format!(
-            "expected {PREKEY_BUNDLE_V2_LEN} bytes, got {}",
+            "expected {PREKEY_BUNDLE_LEN} bytes, got {}",
             bytes.len()
         )));
     }
@@ -182,9 +182,9 @@ pub(crate) fn unpack_prekey_bundle(bytes: &[u8]) -> Result<ParsedBundle, CoreErr
     })
 }
 
-/// Parsed `INITIATOR_HANDSHAKE_V3` (the fields of `INITIATOR_HANDSHAKE_V2`,
-/// whose name the type keeps).
-pub(crate) struct InitiatorHandshakeV2 {
+/// Parsed `INITIATOR_HANDSHAKE_V3` (the fields of version 2's
+/// `INITIATOR_HANDSHAKE_V2`).
+pub(crate) struct InitiatorHandshake {
     /// The version the handshake's first two bytes named
     /// ([`check_version_and_suite`]): what it is answered under, and the
     /// version of the session its first message makes.
@@ -210,7 +210,7 @@ pub(crate) fn pack_initiator_handshake(
     opk_id: u64,
     kem_ciphertext: &[u8; PQ_CIPHERTEXT_LEN],
 ) -> Vec<u8> {
-    let mut out = vec![0u8; INITIATOR_HANDSHAKE_V2_LEN];
+    let mut out = vec![0u8; INITIATOR_HANDSHAKE_LEN];
     out[0] = version.protocol_version();
     out[1] = version.cipher_suite();
     // out[2] (flags) and out[3] (reserved) stay zero.
@@ -224,18 +224,18 @@ pub(crate) fn pack_initiator_handshake(
 
 /// Parses an `INITIATOR_HANDSHAKE_V3`: as for the bundle, the version and
 /// suite before the length.
-pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandshakeV2, CoreError> {
+pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandshake, CoreError> {
     let invalid = |msg: String| CoreError::InvalidHandshake { msg };
     if bytes.len() < 2 {
         return Err(invalid(format!(
-            "expected {INITIATOR_HANDSHAKE_V2_LEN} bytes, got {}",
+            "expected {INITIATOR_HANDSHAKE_LEN} bytes, got {}",
             bytes.len()
         )));
     }
     let version = check_version_and_suite(bytes[0], bytes[1])?;
-    if bytes.len() != INITIATOR_HANDSHAKE_V2_LEN {
+    if bytes.len() != INITIATOR_HANDSHAKE_LEN {
         return Err(invalid(format!(
-            "expected {INITIATOR_HANDSHAKE_V2_LEN} bytes, got {}",
+            "expected {INITIATOR_HANDSHAKE_LEN} bytes, got {}",
             bytes.len()
         )));
     }
@@ -257,7 +257,7 @@ pub(crate) fn unpack_initiator_handshake(bytes: &[u8]) -> Result<InitiatorHandsh
         }
     }
 
-    Ok(InitiatorHandshakeV2 {
+    Ok(InitiatorHandshake {
         version,
         identity_pk,
         ephemeral_pk,

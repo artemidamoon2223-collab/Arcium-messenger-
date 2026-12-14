@@ -22,7 +22,7 @@ use super::*;
 /// the handshake's version here is never the one that refuses.
 pub(crate) fn check_answerable(
     record: &PrekeyRecord,
-    handshake: &InitiatorHandshakeV2,
+    handshake: &InitiatorHandshake,
 ) -> Result<Spk, CoreError> {
     if handshake.version != WIRE_VERSION {
         return Err(CoreError::UnsupportedProtocolVersion {
@@ -63,7 +63,7 @@ pub(crate) fn own_card(identity: &Identity) -> PinnedIdentity {
 }
 
 /// The responder's session for `handshake`: X3DH of the handshake's
-/// version (as parsed: `InitiatorHandshakeV2::version`) with this device's
+/// version (as parsed: `InitiatorHandshake::version`) with this device's
 /// identity, the pair `pair` (the current or the previous one, as
 /// `check_answerable` chose), the one-time prekey `opk_sk` the handshake
 /// names, and both pinned cards (`their_card` is the initiator's, looked up
@@ -83,7 +83,7 @@ pub(crate) fn responder_session(
     their_card: &Card,
     pair: &PrekeyPair,
     opk_sk: &StaticSecret,
-    handshake: &InitiatorHandshakeV2,
+    handshake: &InitiatorHandshake,
 ) -> Result<Session, CoreError> {
     let (our_card, their_card) = responder_cards(identity, their_card)?;
     #[cfg(test)]

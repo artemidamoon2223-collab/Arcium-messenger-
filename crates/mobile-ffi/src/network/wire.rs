@@ -248,7 +248,7 @@ impl Envelope {
             }
             KIND_HANDSHAKE => Some(Envelope::Handshake {
                 sender,
-                handshake: fixed_body(bytes, crate::INITIATOR_HANDSHAKE_V2_LEN)?,
+                handshake: fixed_body(bytes, crate::INITIATOR_HANDSHAKE_LEN)?,
             }),
             KIND_MESSAGE if !on_bucket(bytes.len()) => None,
             KIND_MESSAGE => Some(Envelope::Message {
@@ -552,7 +552,7 @@ mod tests {
     /// A handshake body of `fill` bytes with the supported version and
     /// suite first (`decode` sets any other header apart).
     fn v2_body(fill: u8) -> Vec<u8> {
-        let mut hs = vec![fill; crate::INITIATOR_HANDSHAKE_V2_LEN];
+        let mut hs = vec![fill; crate::INITIATOR_HANDSHAKE_LEN];
         (hs[0], hs[1]) = (crate::WIRE_VERSION.protocol_version(), crate::WIRE_VERSION.cipher_suite());
         hs
     }
@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(AROUND + Payload::Rekey.encode().unwrap().len(), 256);
         let handshake = Envelope::Handshake {
             sender: [1; 32],
-            handshake: vec![2; crate::INITIATOR_HANDSHAKE_V2_LEN],
+            handshake: vec![2; crate::INITIATOR_HANDSHAKE_LEN],
         };
         let refusal = Envelope::Refusal {
             sender: [1; 32],
@@ -792,7 +792,7 @@ mod tests {
         }
 
         for (kind, body_len, bucket) in [
-            (1u8, crate::INITIATOR_HANDSHAKE_V2_LEN, 2048),
+            (1u8, crate::INITIATOR_HANDSHAKE_LEN, 2048),
             (3, crate::HANDSHAKE_REFUSAL_V1_LEN, 256),
         ] {
             let body = if kind == 1 { v2_body(6) } else { vec![6; body_len] };
@@ -857,7 +857,7 @@ mod tests {
             assert_eq!(Envelope::decode(&v2(total, fill)), None, "v2 in {total} bytes, fill {fill}");
         }
         // What this build sends for a handshake is what a refusal of reason 4 names.
-        let hs = vec![7u8; crate::INITIATOR_HANDSHAKE_V2_LEN];
+        let hs = vec![7u8; crate::INITIATOR_HANDSHAKE_LEN];
         let sent = Envelope::Handshake { sender: [5; 32], handshake: hs.clone() }.encode();
         assert_eq!(padded_handshake_body(&hs), sent[37..].to_vec());
     }

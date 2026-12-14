@@ -569,7 +569,7 @@ fn first_round_after_the_switch(dir: &str, old_len: usize, old_first: u8) {
         .get_bundle(key(&alice))
         .unwrap()
         .expect("a bundle on the relay");
-    assert_eq!((served.len(), served[0], served[1]), (PREKEY_BUNDLE_V2_LEN, 3, 3));
+    assert_eq!((served.len(), served[0], served[1]), (PREKEY_BUNDLE_LEN, 3, 3));
     let served = unpack_prekey_bundle(&served).unwrap().bundle;
     assert_eq!(prekey_id_for(WIRE_VERSION, &served.signed_prekey_pk, &served.pq_prekey_pk), record.current.id());
     relay.stop();
@@ -737,7 +737,7 @@ fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
 fn publish_old_bundle(addr: &str, of: &Device, version: u8) {
     let len = match version {
         1 => 204,
-        2 => PREKEY_BUNDLE_V2_LEN,
+        2 => PREKEY_BUNDLE_LEN,
         _ => panic!("an earlier version"),
     };
     let mut old = vec![0u8; len];

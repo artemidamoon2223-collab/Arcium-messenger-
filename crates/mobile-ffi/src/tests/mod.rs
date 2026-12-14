@@ -172,7 +172,7 @@ fn load_identity_returns_err_on_poisoned_mutex() {
 /// pass so a *later* stage is what fails; the identity is real, the
 /// ephemeral key and the ciphertext are arbitrary.
 fn synthetic_handshake(identity_pk: &[u8]) -> Vec<u8> {
-    let mut hs = vec![0u8; INITIATOR_HANDSHAKE_V2_LEN];
+    let mut hs = vec![0u8; INITIATOR_HANDSHAKE_LEN];
     hs[0] = WIRE_VERSION.protocol_version();
     hs[1] = WIRE_VERSION.cipher_suite();
     hs[4..36].copy_from_slice(identity_pk);
@@ -247,8 +247,8 @@ fn establish_prekeys_then_export_bundle_round_trips_stably() {
     assert_eq!(bundle1, bundle2, "export_prekey_bundle must be a pure read (D3), not regenerate");
     assert_eq!(
         bundle1.len(),
-        PREKEY_BUNDLE_V2_LEN,
-        "v2 bundles are always {PREKEY_BUNDLE_V2_LEN} bytes"
+        PREKEY_BUNDLE_LEN,
+        "bundles are always {PREKEY_BUNDLE_LEN} bytes"
     );
 }
 
@@ -273,7 +273,7 @@ fn alice_to_bob_full_round_trip_recovers_exact_plaintext() {
     pin_both(&alice, &bob);
 
     let alice_handshake_bytes = alice.establish_session_initiator(session_id, bob_bundle).unwrap();
-    assert_eq!(alice_handshake_bytes.len(), INITIATOR_HANDSHAKE_V2_LEN);
+    assert_eq!(alice_handshake_bytes.len(), INITIATOR_HANDSHAKE_LEN);
 
     bob.establish_session_responder(session_id, alice_handshake_bytes.clone())
         .unwrap();
@@ -744,8 +744,8 @@ fn has_provisional(core: &ArciumCore, handle: u64) -> bool {
 
 #[test]
 fn v2_lengths_are_exactly_as_designed() {
-    assert_eq!(PREKEY_BUNDLE_V2_LEN, 1773);
-    assert_eq!(INITIATOR_HANDSHAKE_V2_LEN, 1652);
+    assert_eq!(PREKEY_BUNDLE_LEN, 1773);
+    assert_eq!(INITIATOR_HANDSHAKE_LEN, 1652);
     assert_eq!(PREKEY_RECORD_V4_LEN, 314);
     assert_eq!((WIRE_VERSION.protocol_version(), WIRE_VERSION.cipher_suite(), KEY_TYPE_ML_KEM_1024), (3, 3, 3));
     assert_eq!(PREKEYS_KEY, "prekeys/v2");
@@ -894,13 +894,13 @@ fn version_is_checked_before_length() {
         let err = bob.establish_session_responder(1, b.clone()).expect_err("refused");
         assert!(matches!(err, CoreError::InvalidHandshake { .. }), "handshake {b:?}: {err:?}");
     }
-    for len in (2..=1800usize).filter(|&l| l != PREKEY_BUNDLE_V2_LEN) {
+    for len in (2..=1800usize).filter(|&l| l != PREKEY_BUNDLE_LEN) {
         let mut b = bundle.clone();
         b.resize(len, 0);
         let err = alice.establish_session_initiator(1, b).expect_err("refused");
         assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "v2 bundle of {len} bytes: {err:?}");
     }
-    for len in (2..=1700usize).filter(|&l| l != INITIATOR_HANDSHAKE_V2_LEN) {
+    for len in (2..=1700usize).filter(|&l| l != INITIATOR_HANDSHAKE_LEN) {
         let err = bob.establish_session_responder(1, v2_handshake_of(len)).expect_err("refused");
         assert!(matches!(err, CoreError::InvalidHandshake { .. }), "v2 handshake of {len} bytes: {err:?}");
     }
@@ -985,7 +985,7 @@ fn handshake_with_a_low_order_key_is_rejected() {
     let mut low = [0u8; 32];
     low[0] = 1; // u = 1, order 4
     for (identity, ephemeral) in [(low, good.to_bytes()), (good.to_bytes(), low), ([0u8; 32], good.to_bytes())] {
-        let mut hs = v2_handshake_of(INITIATOR_HANDSHAKE_V2_LEN);
+        let mut hs = v2_handshake_of(INITIATOR_HANDSHAKE_LEN);
         hs[4..36].copy_from_slice(&identity);
         hs[36..68].copy_from_slice(&ephemeral);
         let err = bob

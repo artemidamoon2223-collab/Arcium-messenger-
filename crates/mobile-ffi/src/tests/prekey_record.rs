@@ -68,8 +68,8 @@ fn initiator(byte: u8) -> Arc<ArciumCore> {
     core
 }
 
-fn handshake_naming(prekey_id: [u8; PREKEY_ID_V2_LEN], opk_id: u64) -> InitiatorHandshakeV2 {
-    InitiatorHandshakeV2 {
+fn handshake_naming(prekey_id: [u8; PREKEY_ID_V2_LEN], opk_id: u64) -> InitiatorHandshake {
+    InitiatorHandshake {
         version: WIRE_VERSION,
         identity_pk: PublicKey::from([9u8; 32]),
         ephemeral_pk: PublicKey::from(&StaticSecret::random_from_rng(&mut core_crypto::rng::os_rng())),

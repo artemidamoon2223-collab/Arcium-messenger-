@@ -345,7 +345,7 @@ impl Payload {
         let before = MESSAGE_OVERHEAD + prefix.len();
         let envelope = bucket(before + PAYLOAD_HEADER + content.len()).ok_or_else(|| {
             CoreError::InvalidArgument {
-                msg: format!("a message holds at most {MAX_CONTENT} bytes"),
+                msg: format!("a message holds at most {} bytes", LARGEST - before - PAYLOAD_HEADER),
             }
         })?;
         let total = envelope - before;

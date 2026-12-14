@@ -1905,7 +1905,18 @@ impl NetworkMessenger {
                     self.advance(peer, e.seq, state, Some(&sent.message_id))?;
                     result.committed += 1;
                 }
-                ChatEntryState::Queued => result.waiting += 1,
+                // No session that can send it. A text committed before a
+                // crash left its entry queued (between the commit and the
+                // `advance` above, `chat_after_outbox`) and then given up
+                // with its session (the switch, a reset) has a send record
+                // that says so: shown NotDelivered now, not only once a new
+                // session exists (Р71 а). Any other waits.
+                ChatEntryState::Queued => match self.core.prior_send(peer, &client_id::text(&e.app_id))? {
+                    Some(SendResult::Abandoned { message_id }) => {
+                        self.advance(peer, e.seq, ChatEntryState::NotDelivered, Some(&message_id))?;
+                    }
+                    _ => result.waiting += 1,
+                },
                 // Out of the outbox: the send record says why. Acknowledged
                 // (the peer's receipt) is Delivered, abandoned NotDelivered;
                 // anything else, including a record for another message,

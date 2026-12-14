@@ -466,3 +466,34 @@ fn names_texts_and_ids_are_checked_and_unknown_contacts_refused() {
     assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap(), vec![]);
     relay.stop();
 }
+
+/// A text `chat_send` committed whose process died before its history
+/// entry moved on (`chat_after_outbox`) is still `Queued`. Given up with
+/// its session (here by a reset; the switch to version 3 gives it up the
+/// same way: its send record abandoned, the session deleted, Р71 а), it
+/// shows `NotDelivered` at once, with no session, not only once a new
+/// session is made (review finding S-2).
+#[cfg(unix)]
+#[test]
+fn a_committed_text_still_queued_shows_not_delivered_once_its_session_is_given_up() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = super::restart::talking(&addr);
+    super::network_crash::run_child(&alice, &addr, "chat_send", Some("chat_after_outbox"), &bob.pk);
+    let alice = alice.restart(&addr);
+    let last = alice.net.conversation(bob.pk.clone()).unwrap().last.unwrap();
+    assert_eq!((last.app_id.as_slice(), last.state), (&b"crash"[..], S::Queued));
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    let to_bob = crate::local_session_handle(bob.pk.clone()).unwrap();
+    assert!(!alice.core.has_session(to_bob).unwrap());
+    let entry = alice
+        .net
+        .chat_entries(bob.pk.clone())
+        .unwrap()
+        .into_iter()
+        .find(|e| e.app_id == b"crash")
+        .unwrap();
+    assert_eq!(entry.state, S::NotDelivered);
+    assert!(!alice.core.has_session(to_bob).unwrap(), "no session was needed for it");
+    relay.stop();
+}

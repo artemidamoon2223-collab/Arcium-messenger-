@@ -235,6 +235,15 @@ version, and a floor raised by this build never exceeds it (3.1). The one
 new check is for a stored floor above the build's own version (3.3): such a
 handshake is refused with reason 4.
 
+*Added with the switch to version 3* (`docs/PQ-REKEY-V3-DESIGN.md`, step 4
+of section 15; a point PR #318's review made mandatory for it): a handshake
+of a version below the contact's effective floor is refused the same way,
+with reason 4, on every path that accepts one: on its arrival, beside an
+established session, and at the first message that makes the session
+(`crates/mobile-ffi/src/version_floor.rs`, `check_answer`). In a build that
+knows one version it can only matter for a made-up second version, as
+the status above says of the whole design; the tests use one.
+
 **An existing session below the stored floor** should not arise within
 one build. The stored floor rises only when a session is made (3.1), and
 that session is then the contact's session: a start needs no session to exist (`network.rs:531-533`), and a

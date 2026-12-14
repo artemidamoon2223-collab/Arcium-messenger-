@@ -348,7 +348,13 @@ pub(crate) fn decode_session_checkpoint(
         return Err(SessionCheckpointError::AdMismatch);
     }
     let inner_len = u32::from_be_bytes(record[146..150].try_into().expect("4 bytes")) as usize;
-    let expected_len = HEADER_LEN + inner_len;
+    // Checked: on a 32-bit target a length near `u32::MAX` would wrap.
+    let Some(expected_len) = HEADER_LEN.checked_add(inner_len) else {
+        return Err(SessionCheckpointError::LengthMismatch {
+            expected: usize::MAX,
+            actual: record.len(),
+        });
+    };
     if record.len() != expected_len {
         return Err(SessionCheckpointError::LengthMismatch {
             expected: expected_len,

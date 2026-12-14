@@ -58,8 +58,15 @@ impl NetworkMessenger {
     }
 
     fn rekey_session(&self, handle: u64, now: u64, read_to_end: bool) -> Result<(), CoreError> {
+        // The outbox is listed before the state is read. Rounds are not
+        // serialized: a carrier another round commits after the listing is
+        // not in it, so it is never given up here as unneeded; one it
+        // commits before the listing is in the state read after it. A
+        // second offer of a concurrent round is refused by the ratchet (not
+        // due once one is outstanding) and reported.
+        let pending = self.core.pending_outgoing_all(handle)?;
         let status = self.core.rekey_status(handle, now)?;
-        for m in self.core.pending_outgoing_all(handle)? {
+        for m in pending {
             let unneeded = match carrier_kind(&m.client_message_id) {
                 Some(Prefix::Offer) => !status.offer_outstanding,
                 Some(Prefix::Answer) => !status.pending_secret_held,

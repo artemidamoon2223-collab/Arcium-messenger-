@@ -1,5 +1,5 @@
 //! The switch to version 3 (`switch.rs`; docs/PQ-REKEY-V3-DESIGN.md,
-//! section 13, and docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7, whose rules
+//! section 10, and docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7, whose rules
 //! it repeats) on stores written by the last build of version 2
 //! (`fixtures/v2-287eebe`), by the last build of version 1
 //! (`fixtures/v1-6fd7e5c`; a device that skipped the update to version 2),
@@ -68,8 +68,9 @@ const FLAG_RESTART: u8 = 64;
 const FLAG_SWITCH_WAIT: u8 = 128;
 const SESSION_FLAGS: u8 = 0xff;
 
-/// How long the switch's wait lasts after the contact is seen updated.
-const DAY: u64 = crate::network::chat::SWITCH_WAIT_SECS;
+/// How long the switch's wait lasts after the contact is seen updated: a
+/// day (Р73 а), written out, so that a change of the code's constant shows.
+const DAY: u64 = 86_400;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -176,7 +177,8 @@ fn the_fixtures_are_the_ones_the_old_builds_wrote() {
 }
 
 /// The table of every namespace of the store is the design's
-/// (docs/PQ-REKEY-V3-DESIGN.md, section 13), written out here on its own, so
+/// (docs/PQ-REKEY-V3-DESIGN.md, section 10, which takes the table of
+/// docs/PQ-HANDSHAKE-V2-DESIGN.md, section 7), written out here on its own, so
 /// that a change of either shows; and it agrees with `core-protocol`'s own
 /// lists.
 #[test]
@@ -1302,4 +1304,23 @@ fn a_session_record_of_a_version_2_build_is_not_loaded() {
     let loaded = core_protocol::messaging::Messenger::new().rekey_status(&mut store, our, to_alice, 0);
     let refused = format!("{:?}", loaded.expect_err("not loaded"));
     assert!(refused.contains("UnsupportedVersion(1)"), "{refused}");
+}
+
+/// Р72 а decides for every contact, once: a read of a card that fails (a
+/// fault of the store, not a damaged record) ends the switch before it
+/// changes anything (no marker, nothing deleted), and the next start runs
+/// it again and ends as a switch in one go, every contact with its role
+/// (review finding S-1).
+#[test]
+fn a_failed_read_of_a_card_stops_the_switch_before_it_changes_anything() {
+    let (once, twice) = (copy_of(V2, "every-alice.db"), copy_of(V2, "every-alice.db"));
+    switched(&once, 1);
+    let before = all_records(&twice, 1);
+    switch_hooks::fail_next_card_read();
+    let core = ArciumCore::new(twice.clone(), key32(1)).unwrap();
+    assert!(!core.switched.load(std::sync::atomic::Ordering::Acquire), "the gate is closed");
+    drop(core);
+    assert_eq!(all_records(&twice, 1), before, "nothing changed");
+    switched(&twice, 1);
+    assert_eq!(all_records(&twice, 1), all_records(&once, 1));
 }

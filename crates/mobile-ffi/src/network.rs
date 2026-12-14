@@ -71,7 +71,8 @@ pub struct SyncReport {
     /// Sessions created as responder: a recorded handshake whose first
     /// message authenticated in this round. A handshake alone creates none.
     pub sessions_accepted: u32,
-    /// Own texts confirmed by the peer's receipt in this round.
+    /// Own messages confirmed by the peer's receipt in this round: texts,
+    /// and also an OPEN and the carriers of a rekey (version 3).
     pub delivered: u32,
     /// Envelopes discarded: malformed, from an unknown sender, or not
     /// decryptable.

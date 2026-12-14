@@ -166,6 +166,8 @@ pub(crate) const STORE_NAMESPACES: &[(&str, Fate)] = &[
     (SWITCH_MARKER_KEY, Fate::New),
     // The per-contact version floor (`version_floor`): written only by a
     // build that knows two versions, never read or written by the switch.
+    // New in the sense of this table: the version-2 build carried the code
+    // but, knowing one version only, wrote no such record.
     (crate::version_floor::VERSION_FLOOR_NAMESPACE, Fate::New),
 ];
 
@@ -220,7 +222,22 @@ impl ArciumCore {
         // Steps 1 and 2.
         let mut peers = Vec::new();
         for key in store.list_keys_with_prefix("contact:")? {
-            let Ok(card) = store.get(&key).map_err(CoreError::from).and_then(|b| Card::decode(&b)) else {
+            let read = store.get(&key);
+            #[cfg(test)]
+            let read = switch_hooks::card_read(read);
+            // Who starts the first session is decided for every contact
+            // here, once (Р72 а): a fault of the store ends the switch
+            // before it changes anything, and the next start runs it again.
+            // A card that is gone (deleted since the listing), damaged
+            // beyond decryption, or that does not decode names no contact
+            // this build can write to; it gets no role, and nothing waits
+            // for it.
+            let bytes = match read {
+                Ok(bytes) => bytes,
+                Err(StorageError::NotFound | StorageError::Decryption) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let Ok(card) = Card::decode(&bytes) else {
                 continue;
             };
             peers.push(card.dh_pk);
@@ -293,6 +310,22 @@ pub(crate) mod switch_hooks {
         static FAILING: Cell<bool> = const { Cell::new(false) };
         static STOP_BEFORE_MARKER: Cell<bool> = const { Cell::new(false) };
         static BEFORE_RETIREMENT: RefCell<Option<Hook>> = RefCell::new(None);
+        static FAIL_CARD_READ: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The next read of a contact card in a switch fails, once, as a fault
+    /// of the store would (not a damaged record).
+    pub(crate) fn fail_next_card_read() {
+        FAIL_CARD_READ.with(|f| f.set(true));
+    }
+
+    pub(super) fn card_read(
+        read: Result<Vec<u8>, core_storage::StorageError>,
+    ) -> Result<Vec<u8>, core_storage::StorageError> {
+        if FAIL_CARD_READ.with(|f| f.replace(false)) {
+            return Err(core_storage::StorageError::TransactionStateInvalid("test: a card read fails"));
+        }
+        read
     }
 
     /// Runs `f` once, in the next switch, after it read the marker absent

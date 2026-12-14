@@ -565,11 +565,13 @@ impl ArciumCore {
     /// session the contact may never take. Never in a build that knows one
     /// version.
     ///
-    /// What this commits is the caller's bytes, with no fill: its envelope
-    /// is not one of the sizes the network layer sends, and a contact's
-    /// network layer deletes such an envelope without decrypting it
-    /// (`wire::Envelope::decode`). It is for a caller that carries the
-    /// `wire` itself and hands it to the contact's `receive_message`.
+    /// What this commits is the caller's bytes, with no fill added: unless
+    /// the caller filled them as the network layer does (a `PAYLOAD_V2` of
+    /// a bucket's length), the envelope is not one of the sizes the
+    /// network layer sends, and a contact's network layer deletes such an
+    /// envelope without decrypting it (`wire::Envelope::decode`). An
+    /// unfilled message is for a caller that carries the `wire` itself and
+    /// hands it to the contact's `receive_message`.
     pub fn send_message(
         &self,
         session_id: u64,

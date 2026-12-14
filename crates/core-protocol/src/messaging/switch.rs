@@ -1,12 +1,15 @@
-//! The one-time switch to version 2 of the first contact
-//! (`docs/PQ-HANDSHAKE-V2-DESIGN.md`, section 7), for the records of this
-//! module: [`Messenger::retire_for_switch`].
+//! The one-time switch to a new protocol version, for the records of this
+//! module: [`Messenger::retire_for_switch`]. Written for the switch to
+//! version 2 of the first contact (`docs/PQ-HANDSHAKE-V2-DESIGN.md`,
+//! section 7) and used again, unchanged, for the switch to version 3
+//! (`docs/PQ-REKEY-V3-DESIGN.md`, section 10).
 //!
-//! A stored session does not say which version of the first contact made
-//! it (the session format did not change), so the build that speaks
-//! version 2 retires every session once, before it sends or receives
-//! anything. Afterwards this module holds, per contact, only the records
-//! that describe messages, not sessions.
+//! A build speaks one version, and a session of an earlier one is of no use
+//! to it (a version-2 session record is not even loaded:
+//! `checkpoint::SessionCheckpointError::UnsupportedVersion`), so the build
+//! retires every session once, before it sends or receives anything.
+//! Afterwards this module holds, per contact, only the records that
+//! describe messages, not sessions.
 
 use core_storage::{EncryptedStore, StorageError};
 use zeroize::Zeroizing;

@@ -65,7 +65,7 @@ fn note(d: &Device, with: &Device) -> String {
 }
 
 fn entry_state(d: &Device, with: &Device) -> S {
-    d.net.chat_entries(with.pk.clone()).unwrap()[0].state.clone()
+    d.net.chat_entries(with.pk.clone()).unwrap()[0].state
 }
 
 fn session(d: &Device, with: &Device) -> ChatSessionState {

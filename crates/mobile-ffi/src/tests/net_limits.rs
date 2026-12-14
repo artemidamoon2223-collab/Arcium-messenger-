@@ -39,7 +39,7 @@ fn trickle_relay() -> String {
 }
 
 /// A transparent proxy to `relay` that holds every response for `delay`.
-fn slow_relay(relay: &str, delay: Duration) -> String {
+pub(super) fn slow_relay(relay: &str, delay: Duration) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let target = relay.to_string();

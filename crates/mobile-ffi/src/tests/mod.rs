@@ -1652,3 +1652,4 @@ mod pinned_card;
 mod switch;
 mod failed_first;
 mod version_floor;
+mod rekey;

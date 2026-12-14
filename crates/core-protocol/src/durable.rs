@@ -852,10 +852,11 @@ impl DurableSession {
             && self.session.ratchet.is_initial_responder_state()
     }
 
-    /// Test aid: the number of mixing root steps the session has made.
-    #[cfg(test)]
-    pub(crate) fn pq_epoch(&self) -> u32 {
-        self.session.ratchet.pq_epoch().expect("a version-3 ratchet")
+    /// The number of mixing root steps the session has made (its
+    /// `pq_epoch`). Every session this build loads is of version 3 (its
+    /// record holds a version-3 ratchet), so it has one.
+    pub fn pq_epoch(&self) -> u32 {
+        self.session.ratchet.pq_epoch().unwrap_or(0)
     }
 
     /// Whether `record` is the record this instance last loaded or committed.

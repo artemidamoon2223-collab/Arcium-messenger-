@@ -301,3 +301,94 @@ fn a_refused_over_long_send_text_takes_no_id() {
     alice.net.chat_send(bob.pk.clone(), b"big".to_vec(), "fits".into()).unwrap();
     relay.stop();
 }
+
+/// A text payload of 134 bytes with no fill: 137 bytes of plaintext, so its
+/// message envelope is 118 + 137 = 255 bytes, one short of a bucket.
+fn unpadded_text() -> (Vec<u8>, Vec<u8>) {
+    let content: Vec<u8> = CANARY.iter().copied().cycle().take(134).collect();
+    let plaintext = [&[5u8, 0, 134][..], &content].concat();
+    (content, plaintext)
+}
+
+/// Version 3's size rule is the envelope's (design section 4.3): a message
+/// envelope that is not one of the eight sizes is deleted before any key
+/// touches it. A real message of the session, 255 bytes long (sent by the
+/// exported `send_message`, which pads nothing), is dropped: no receipt,
+/// the session's state (its generation and its rekey state) unchanged. The
+/// gap it leaves is skipped by the next message, which is read.
+#[test]
+fn an_envelope_that_is_not_a_bucket_long_is_dropped_before_decryption() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let (_, plaintext) = unpadded_text();
+    match alice.core.send_message(handle(&bob), b"app-h".to_vec(), plaintext).unwrap() {
+        SendResult::Sent { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    alice.sync();
+    assert_eq!(stored_sizes(&relay, &bob), [(2, 255)]);
+    let generation = bob.generation_with(&alice);
+    let rekey = bob.core.rekey_status(handle(&alice), 0).unwrap();
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.fetched, r.dropped, r.accepted, r.published), (1, 1, 0, 0), "{r:?}");
+    assert!(relay.stored(&key(&bob)).is_empty(), "deleted");
+    assert!(relay.stored(&key(&alice)).is_empty(), "no receipt");
+    assert_eq!(bob.generation_with(&alice), generation, "no key was used");
+    assert_eq!(bob.core.rekey_status(handle(&alice), 0).unwrap(), rekey);
+
+    // Not `settle`: the dropped message stays in Alice's outbox (no
+    // receipt) and goes out again in each of her rounds.
+    alice.send(&bob, "after", "honest");
+    for _ in 0..2 {
+        alice.sync();
+        bob.sync();
+    }
+    assert_eq!(bob.texts(&alice), ["honest"]);
+    relay.stop();
+}
+
+/// A message that enters the inbox through the exported `receive_message`
+/// has no envelope, so no size rule (design section 4.3): the 255-byte
+/// message of the test above, which the network layer dropped, is
+/// accepted that way under the key its gap left, read as a text, and a
+/// second call is a duplicate that uses no key.
+#[test]
+fn a_message_given_to_receive_message_has_no_size_rule() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let (content, plaintext) = unpadded_text();
+    let wire = match alice.core.send_message(handle(&bob), b"app-i".to_vec(), plaintext.clone()).unwrap() {
+        SendResult::Sent { message } => message.wire,
+        other => panic!("{other:?}"),
+    };
+    alice.sync();
+    bob.sync(); // drops the 255-byte envelope
+    // Not `settle`: the dropped message stays in Alice's outbox (no
+    // receipt) and goes out again in each of her rounds.
+    alice.send(&bob, "after", "honest");
+    for _ in 0..2 {
+        alice.sync();
+        bob.sync();
+    }
+
+    let id = match bob.core.receive_message(handle(&alice), wire.clone()).unwrap() {
+        ReceiveResult::Accepted { message } => {
+            assert_eq!(message.plaintext.0, plaintext);
+            message.message_id
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(id, core_protocol::messaging::message_id(&wire).to_vec());
+    let texts = bob.net.received_texts(alice.pk.clone()).unwrap();
+    assert!(texts.iter().any(|t| t.message_id == id && t.text.0 == content), "read as a text");
+    let generation = bob.generation_with(&alice);
+    assert!(matches!(
+        bob.core.receive_message(handle(&alice), wire).unwrap(),
+        ReceiveResult::Duplicate { .. }
+    ));
+    assert_eq!(bob.generation_with(&alice), generation, "a duplicate uses no key");
+    relay.stop();
+}

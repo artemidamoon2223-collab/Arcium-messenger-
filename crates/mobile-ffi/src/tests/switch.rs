@@ -682,7 +682,8 @@ fn waiting(addr: &str) -> (Device, Device) {
 /// order of rounds; from stores of version 2 and of version 1.
 #[test]
 fn after_the_switch_one_device_starts_one_session_and_nothing_conflicts() {
-    let pairs: [fn(&str) -> (Device, Device); 2] = [waiting, queued];
+    type Pair = fn(&str) -> (Device, Device);
+    let pairs: [Pair; 2] = [waiting, queued];
     for (pair, smaller_first) in pairs.into_iter().flat_map(|p| [(p, true), (p, false)]) {
         let relay = start_relay();
         let addr = relay.addr().to_string();
@@ -1299,6 +1300,6 @@ fn a_session_record_of_a_version_2_build_is_not_loaded() {
         "the fixture holds his session"
     );
     let loaded = core_protocol::messaging::Messenger::new().rekey_status(&mut store, our, to_alice, 0);
-    let refused = format!("{:?}", loaded.err().expect("not loaded"));
+    let refused = format!("{:?}", loaded.expect_err("not loaded"));
     assert!(refused.contains("UnsupportedVersion(1)"), "{refused}");
 }

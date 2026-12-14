@@ -129,7 +129,7 @@ mod tests {
         let root_key = [0u8; 32];
         let their_sk = StaticSecret::random_from_rng(&mut os_rng());
         Session {
-            ratchet: DoubleRatchet::init_alice(&root_key, PublicKey::from(&their_sk)),
+            ratchet: DoubleRatchet::init_alice_v3(&root_key, PublicKey::from(&their_sk), 0),
             ad: b"test-ad".to_vec(),
             peer_identity_pk: [peer; 32],
             protocol_version: checkpoint::SESSION_PROTOCOL_VERSION,

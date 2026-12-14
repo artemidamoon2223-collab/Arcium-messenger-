@@ -1,22 +1,22 @@
-//! `RATCHET_STATE_V3`: the record of a version-3 ratchet, which is the
-//! `RATCHET_STATE_V2` layout followed by the rekey state
+//! `RATCHET_STATE_V3`: the record of a ratchet, which is the layout
+//! `RATCHET_STATE_V2` had followed by the rekey state
 //! (`docs/PQ-REKEY-V3-DESIGN.md`, section 7).
 //!
-//! It has its own encoder, decoder and size bound. [`DoubleRatchet::to_checkpoint`]
-//! refuses a version-3 ratchet and [`DoubleRatchet::from_checkpoint`] a
-//! version-3 record; the functions here refuse a version-2 ratchet and a
-//! version-2 record. So a record of one version is never processed as the
-//! other. `core-protocol` stores a session's ratchet only through these
-//! (its session record, `SESSION_CHECKPOINT_V2`, holds a `RATCHET_STATE_V3`
-//! and nothing else).
+//! It is the only ratchet record written or read: the encoder and decoder of
+//! `RATCHET_STATE_V2` and of `RATCHET_STATE_V1` were removed with the
+//! version-2 ratchet (owner's decision Р75 а), and the functions here refuse
+//! a record of any other version, a version-2 one included. `core-protocol`
+//! stores a session's ratchet only through these (its session record,
+//! `SESSION_CHECKPOINT_V2`, holds a `RATCHET_STATE_V3` and nothing else).
 //!
-//! Like a version-2 record it is not encrypted or authenticated here, and an
-//! older record decodes as well as a newer one (see the parent module).
+//! It is not encrypted or authenticated here, and an older record decodes
+//! as well as a newer one (see the parent module).
 //!
 //! # Layout (all integers big-endian)
 //!
-//! The first `L2 = 183 + 68·count + 36·h` bytes are a `RATCHET_STATE_V2`
-//! record with the version byte `3`. Then:
+//! The first `L2 = 183 + 68·count + 36·h` bytes are the part the parent
+//! module describes (the layout of `RATCHET_STATE_V2`), with the version
+//! byte `3`. Then:
 //!
 //! | offset | size | field                                                       |
 //! |-------:|-----:|-------------------------------------------------------------|
@@ -143,13 +143,14 @@ fn check_rekey(has_dhr: bool, has_ckr: bool, rekey: &Rekey) -> Result<(), Checkp
 }
 
 impl DoubleRatchet {
-    /// Encodes a version-3 ratchet as a `RATCHET_STATE_V3` record. Refuses a
-    /// version-2 ratchet (`UnsupportedVersion(2)`): its record is
-    /// [`to_checkpoint`](Self::to_checkpoint)'s.
+    /// Encodes the complete ratchet state as a `RATCHET_STATE_V3` record.
+    /// Refuses a ratchet without a rekey state (`UnsupportedVersion(2)`),
+    /// which no constructor or decoder hands out.
     ///
-    /// Internal interface, as `to_checkpoint` is (parent module). The buffer
-    /// holds secret keys, is allocated at its final size and wiped when
-    /// dropped. A state [`from_checkpoint_v3`](Self::from_checkpoint_v3)
+    /// Internal interface for `core-protocol`'s durable sessions; see the
+    /// parent module's documentation for what calling it outside them
+    /// allows. The buffer holds secret keys, is allocated at its final size
+    /// and wiped when dropped. A state [`from_checkpoint_v3`](Self::from_checkpoint_v3)
     /// would refuse is refused here too.
     pub fn to_checkpoint_v3(&self) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
         let Some(rekey) = &self.rekey else {
@@ -208,14 +209,17 @@ impl DoubleRatchet {
         Ok(out)
     }
 
-    /// Rebuilds a version-3 ratchet from a `RATCHET_STATE_V3` record.
-    /// Refuses a record of any other version, a version-2 one included
-    /// (`UnsupportedVersion`): that is
-    /// [`from_checkpoint`](Self::from_checkpoint)'s.
+    /// Rebuilds a ratchet from a `RATCHET_STATE_V3` record. Refuses a record
+    /// of any other version, a version-2 one included
+    /// (`UnsupportedVersion`).
     ///
-    /// Internal interface, as `from_checkpoint` is. Every field is taken as
-    /// stored and a record that fails any check is refused as a whole; what
-    /// success does and does not mean is as for `from_checkpoint`.
+    /// Internal interface for `core-protocol`'s durable sessions, as
+    /// `to_checkpoint_v3` is. Every field is taken as stored: nothing is
+    /// regenerated, defaulted or corrected, and a record that fails any
+    /// check is refused as a whole. Success means the bytes pass the
+    /// structural rules in the module docs. It does not mean the state was
+    /// reached legitimately, is current, belongs to the session the caller
+    /// expects, or was not rolled back.
     pub fn from_checkpoint_v3(record: &[u8]) -> Result<Self, CheckpointError> {
         if record.len() > RATCHET_CHECKPOINT_V3_MAX_LEN {
             return Err(CheckpointError::OversizedV3 { actual: record.len() });
@@ -275,7 +279,7 @@ impl DoubleRatchet {
         let mut v2 = Zeroizing::new(Vec::with_capacity(v2_len));
         v2.push(RATCHET_CHECKPOINT_VERSION);
         v2.extend_from_slice(&record[1..v2_len]);
-        let mut ratchet = Self::from_checkpoint(&v2)?;
+        let mut ratchet = Self::decode_v2(&v2)?;
 
         let mut at = v2_len + TAIL_HEAD_LEN;
         let mut take = |len: usize| {

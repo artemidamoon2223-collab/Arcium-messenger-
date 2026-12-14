@@ -349,7 +349,7 @@ fn a_failed_round_keeps_no_messages_to_name() {
 /// up to 32 (four were remembered before), and from the 33rd on as a
 /// message of a chain Bob no longer knows (Owner, 2026-11-20): no turn
 /// misses it. Bob's session is written to the store and read back at every
-/// message, so the chains survive `RATCHET_STATE_V2` each time.
+/// message, so the chains survive `RATCHET_STATE_V3` each time.
 #[test]
 fn a_late_message_is_recognised_for_32_turns_through_the_stored_session() {
     // The number decided, not the constant: a test counting turns by

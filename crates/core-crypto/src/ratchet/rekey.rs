@@ -1,14 +1,12 @@
 //! The post-quantum rekey inside the ratchet, version 3
 //! (`docs/PQ-REKEY-V3-DESIGN.md`, sections 4.2, 5, 5.1, 6, 7, 8.1 and 8.5).
 //!
-//! A ratchet made by [`DoubleRatchet::init_alice_v3`] or
-//! [`DoubleRatchet::init_bob_v3`] holds a rekey state; one made by
-//! `init_alice` or `init_bob` holds none and behaves exactly as before
-//! (version 2). The application makes only version-3 ratchets (`mobile-ffi`,
-//! step 4 of the design's section 15), and `core-protocol` stores only
-//! their records.
+//! Every ratchet is made by [`DoubleRatchet::init_alice_v3`] or
+//! [`DoubleRatchet::init_bob_v3`] and holds a rekey state. The version-2
+//! ratchet, which held none, is removed (owner's decision Р75 а; the
+//! design's sections 10 and 15).
 //!
-//! What a version-3 ratchet does differently:
+//! What a version-3 ratchet does that a version-2 ratchet did not:
 //!
 //! - every plaintext starts with a control prefix, inside the AEAD: none, a
 //!   PQ_OFFER (a fresh ML-KEM-1024 encapsulation key, from the session's
@@ -226,12 +224,12 @@ fn public_key_of_seed(seed: &[u8; PQ_SEED_LEN]) -> PqPublicKey {
 }
 
 impl DoubleRatchet {
-    /// [`init_alice`](Self::init_alice) for a version-3 session: the
-    /// initiator's ratchet, which makes the offers. `now` is the time of the
+    /// The initiator's ratchet of a version-3 session, which makes the
+    /// offers. `now` is the time of the
     /// session's start in seconds by this device's clock; the 7-day rule
     /// counts from it until the first offer.
     pub fn init_alice_v3(sk: &[u8; 32], their_initial_dh: PublicKey, now: u64) -> Self {
-        let mut ratchet = Self::init_alice(sk, their_initial_dh);
+        let mut ratchet = Self::initiator_without_rekey(sk, their_initial_dh);
         ratchet.rekey = Some(Rekey {
             pq_epoch: 0,
             pending: None,
@@ -247,10 +245,10 @@ impl DoubleRatchet {
         ratchet
     }
 
-    /// [`init_bob`](Self::init_bob) for a version-3 session: the responder's
-    /// ratchet, which answers offers. It stores no time.
+    /// The responder's ratchet of a version-3 session, which answers
+    /// offers. It stores no time.
     pub fn init_bob_v3(sk: &[u8; 32], our_initial_dh: StaticSecret) -> Self {
-        let mut ratchet = Self::init_bob(sk, our_initial_dh);
+        let mut ratchet = Self::responder_without_rekey(sk, our_initial_dh);
         ratchet.rekey = Some(Rekey {
             pq_epoch: 0,
             pending: None,
@@ -262,13 +260,8 @@ impl DoubleRatchet {
         ratchet
     }
 
-    /// Whether this is a version-3 ratchet (it holds a rekey state).
-    pub fn is_v3(&self) -> bool {
-        self.rekey.is_some()
-    }
-
-    /// Which side of its session a version-3 ratchet is; `None` for a
-    /// version-2 ratchet. Read by `core-protocol`, which refuses a session
+    /// Which side of its session this ratchet is (`None` only without a
+    /// rekey state, which no ratchet handed out is). Read by `core-protocol`, which refuses a session
     /// record whose own role differs (design section 7).
     pub fn rekey_role(&self) -> Option<RekeyRole> {
         self.rekey.as_ref().map(|r| match r.side {
@@ -277,8 +270,9 @@ impl DoubleRatchet {
         })
     }
 
-    /// The number of mixing root steps this session has made; `None` for a
-    /// version-2 ratchet. Local state, never sent.
+    /// The number of mixing root steps this session has made (`None` only
+    /// without a rekey state, which no ratchet handed out is). Local state,
+    /// never sent.
     pub fn pq_epoch(&self) -> Option<u32> {
         self.rekey.as_ref().map(|r| r.pq_epoch)
     }
@@ -508,9 +502,11 @@ impl DoubleRatchet {
         Some(mixing)
     }
 
-    /// `decrypt` of a version-3 ratchet: the trial of design section 5 and
-    /// the control block of 4.2, with the commit-on-success of version 2.
-    /// Every rekey field is part of the copy that is put back on failure.
+    /// `decrypt` and `decrypt_far`: the trial of design section 5 and the
+    /// control block of 4.2, with commit-on-success. Every field, the rekey
+    /// state included, is part of the copy that is put back on failure; the
+    /// unused copy's key fields wipe themselves as it is dropped, on return
+    /// and on unwinding alike.
     pub(super) fn decrypt_reaching_v3(
         &mut self,
         header: &Header,

@@ -1,7 +1,16 @@
-//! Versioned byte encoding of the complete `DoubleRatchet` state
-//! (`RATCHET_STATE_V2`; `RATCHET_STATE_V1` is still read), and an
-//! independent in-memory copy for staging. The record of a version-3 ratchet
-//! (`RATCHET_STATE_V3`) is in the submodule `v3`.
+//! Versioned byte encoding of the complete `DoubleRatchet` state, and an
+//! independent in-memory copy for staging. The record is `RATCHET_STATE_V3`
+//! (submodule `v3`): the part described here, which every ratchet has had
+//! since `RATCHET_STATE_V2`, followed by the rekey state. This module
+//! encodes and decodes that first part for `v3` and holds its rules.
+//!
+//! `RATCHET_STATE_V2` and `RATCHET_STATE_V1` were the records of a
+//! version-2 ratchet. Neither is written or read any more (owner's decision
+//! Р75 а): the session record that held one is refused before its ratchet is
+//! looked at (`core-protocol`'s `checkpoint`), and the switch deletes such
+//! sessions without decoding them (`mobile-ffi`'s `switch`). `v3` still
+//! passes the first part to this module's decoder under the version byte
+//! `2`, in a buffer of its own; that byte is never stored.
 //!
 //! This module only serialises and reconstructs state. It does not change key
 //! evolution, KDFs, AEAD, nonces or the message header, and nothing in the live
@@ -16,8 +25,8 @@
 //!
 //! # Internal interface
 //!
-//! [`DoubleRatchet::to_checkpoint`], [`DoubleRatchet::from_checkpoint`] and
-//! [`DoubleRatchet::staged_copy`] are public only because `core-protocol`'s
+//! [`DoubleRatchet::to_checkpoint_v3`], [`DoubleRatchet::from_checkpoint_v3`]
+//! and [`DoubleRatchet::staged_copy`] are public only because `core-protocol`'s
 //! durable sessions call them across the crate boundary. They are not a
 //! general-purpose API. Rust visibility cannot restrict them to that caller:
 //! any code holding a `DoubleRatchet`, or a record and the means to read it,
@@ -26,11 +35,11 @@
 //! session enforces its transition rules only for state it owns; it cannot
 //! prevent misuse of ratchets held elsewhere.
 //!
-//! # Layout (all integers big-endian)
+//! # Layout of the first part (all integers big-endian)
 //!
 //! | offset | size | field                                              |
 //! |-------:|-----:|----------------------------------------------------|
-//! |      0 |    1 | version, `2` (`1` is still read)                   |
+//! |      0 |    1 | version: `3` in the record (`2` between `v3` and this module) |
 //! |      1 |    1 | presence flags: bit0 `dhr`, bit1 `cks`, bit2 `ckr` |
 //! |      2 |   32 | `dhs` secret bytes                                 |
 //! |     34 |   32 | `dhr` (all zero when absent)                       |
@@ -43,13 +52,10 @@
 //! |    174 |    4 | `max_skipped`, must equal [`MAX_SKIPPED_KEYS`]     |
 //! |    178 |    4 | skipped-key count, at most [`MAX_SKIPPED_KEYS`]    |
 //! |    182 | 68·n | skipped entries in `IndexMap` order: dh(32) n(4) mk(32) |
-//! | 182+68·n |  1 | V2 only: earlier receiving chains `h`, at most [`MAX_PREV_CHAINS`] |
-//! | 183+68·n | 36·h | V2 only: those chains, oldest first: dh(32) end(4) |
+//! | 182+68·n |  1 | earlier receiving chains `h`, at most [`MAX_PREV_CHAINS`] |
+//! | 183+68·n | 36·h | those chains, oldest first: dh(32) end(4)        |
 //!
-//! A V2 record's length must be exactly `183 + 68·count + 36·h`. A V1 record
-//! (written before tracker R-21's chain history) ends after the skipped
-//! entries, at exactly `182 + 68·count`, and is read as a state that
-//! remembers no earlier chain. Records are always written as V2.
+//! The part's length must be exactly `183 + 68·count + 36·h`.
 //!
 //! # Accepted states
 //!
@@ -60,8 +66,8 @@
 //! been reached by legitimate ratchet evolution. That assurance, such as it
 //! is, comes from the authenticated store.
 //!
-//! - `(dhr, cks, ckr)` presence is one of `(-, -, -)` (`init_bob`, before the
-//!   first message), `(+, +, -)` (`init_alice`, before the first reply) or
+//! - `(dhr, cks, ckr)` presence is one of `(-, -, -)` (`init_bob_v3`, before the
+//!   first message), `(+, +, -)` (`init_alice_v3`, before the first reply) or
 //!   `(+, +, +)` (after any DH ratchet step). `DoubleRatchet::decrypt` rolls back
 //!   on failure, so no other combination survives a call.
 //! - Without `ckr`, `nr == 0`, `pn == 0` and there are no skipped keys:
@@ -107,13 +113,13 @@ use super::{DoubleRatchet, Zeroizing, MAX_PREV_CHAINS, MAX_SKIP};
 mod v3;
 pub use v3::{RATCHET_CHECKPOINT_V3, RATCHET_CHECKPOINT_V3_MAX_LEN};
 
-/// Current ratchet checkpoint format version (`RATCHET_STATE_V2`).
-pub const RATCHET_CHECKPOINT_VERSION: u8 = 2;
-/// The format before the chain history (tracker R-21), still read.
-const RATCHET_CHECKPOINT_V1: u8 = 1;
+/// The version byte the first part of a record carries between `v3` and this
+/// module's encoder and decoder (it was `RATCHET_STATE_V2`'s). The stored
+/// record's is [`RATCHET_CHECKPOINT_V3`].
+const RATCHET_CHECKPOINT_VERSION: u8 = 2;
 
 /// Skipped-key capacity every ratchet is created with (`max_skipped` in
-/// `init_alice` / `init_bob`). A record carrying any other value is rejected.
+/// `init_alice_v3` / `init_bob_v3`). A record carrying any other value is rejected.
 pub const MAX_SKIPPED_KEYS: usize = 2000;
 
 const FLAG_DHR: u8 = 0b001;
@@ -130,8 +136,8 @@ const CHAIN_LEN: usize = 32 + 4;
 /// without overflow; one more and a header with `n == u32::MAX` would.
 pub const MAX_RESUMABLE_NR: u32 = u32::MAX - MAX_SKIP - 1;
 
-/// Largest valid ratchet checkpoint record, in bytes.
-pub const RATCHET_CHECKPOINT_MAX_LEN: usize =
+/// Largest valid first part of a record, in bytes.
+const RATCHET_CHECKPOINT_MAX_LEN: usize =
     FIXED_LEN + ENTRY_LEN * MAX_SKIPPED_KEYS + 1 + CHAIN_LEN * MAX_PREV_CHAINS;
 
 /// Why a ratchet checkpoint could not be written or read. No variant carries
@@ -216,25 +222,13 @@ fn check_state(
 }
 
 impl DoubleRatchet {
-    /// Encodes the complete ratchet state as a `RATCHET_STATE_V2` record.
-    ///
-    /// Internal interface for `core-protocol`'s durable sessions; see the
-    /// module documentation for what calling it outside them allows.
+    /// The first part of this state's record (module docs), under the
+    /// version byte `2`; `v3` writes its own in its place.
     ///
     /// The returned buffer holds secret keys and is wiped when dropped. It is
     /// allocated at its final size, so no partial copies are left behind by
-    /// reallocation. A state that [`from_checkpoint`](Self::from_checkpoint)
-    /// would refuse is refused here too, so nothing unreadable is produced.
-    pub fn to_checkpoint(&self) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
-        // A version-3 ratchet has no version-2 record: writing one would
-        // drop its rekey state (`v3`).
-        if self.rekey.is_some() {
-            return Err(CheckpointError::UnsupportedVersion(RATCHET_CHECKPOINT_V3));
-        }
-        self.encode_v2()
-    }
-
-    /// The `RATCHET_STATE_V2` fields of this state, whatever its version.
+    /// reallocation. A state that [`decode_v2`](Self::decode_v2) would
+    /// refuse is refused here too, so nothing unreadable is produced.
     fn encode_v2(&self) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
         if self.max_skipped != MAX_SKIPPED_KEYS {
             return Err(CheckpointError::UnexpectedCapacity(
@@ -297,11 +291,10 @@ impl DoubleRatchet {
         Ok(out)
     }
 
-    /// Rebuilds a ratchet from a `RATCHET_STATE_V2` record, or from a
-    /// `RATCHET_STATE_V1` one, which remembers no earlier chain.
-    ///
-    /// Internal interface for `core-protocol`'s durable sessions; see the
-    /// module documentation for what calling it outside them allows.
+    /// Rebuilds a ratchet, without its rekey state, from the first part of a
+    /// record under the version byte `2`, as `v3` passes it; `v3` then sets
+    /// the rekey state. Not a reader of stored `RATCHET_STATE_V2` records:
+    /// nothing but `v3` calls it.
     ///
     /// Every field is taken as stored: nothing is regenerated, defaulted or
     /// corrected, and a record that fails any check is rejected as a whole.
@@ -311,7 +304,7 @@ impl DoubleRatchet {
     /// Success means the bytes pass the structural rules in the module docs.
     /// It does not mean the state was reached legitimately, is current,
     /// belongs to the session the caller expects, or was not rolled back.
-    pub fn from_checkpoint(record: &[u8]) -> Result<Self, CheckpointError> {
+    fn decode_v2(record: &[u8]) -> Result<Self, CheckpointError> {
         if record.len() > RATCHET_CHECKPOINT_MAX_LEN {
             return Err(CheckpointError::Oversized {
                 actual: record.len(),
@@ -322,11 +315,9 @@ impl DoubleRatchet {
                 actual: record.len(),
             });
         }
-        let v2 = match record[0] {
-            RATCHET_CHECKPOINT_VERSION => true,
-            RATCHET_CHECKPOINT_V1 => false,
-            other => return Err(CheckpointError::UnsupportedVersion(other)),
-        };
+        if record[0] != RATCHET_CHECKPOINT_VERSION {
+            return Err(CheckpointError::UnsupportedVersion(record[0]));
+        }
         let flags = record[1];
         if flags & !KNOWN_FLAGS != 0 {
             return Err(CheckpointError::UnknownFlags(flags));
@@ -340,23 +331,19 @@ impl DoubleRatchet {
             return Err(CheckpointError::TooManySkippedKeys(count));
         }
         let entries_end = FIXED_LEN + ENTRY_LEN * count as usize;
-        let chains = if v2 {
-            match record.get(entries_end) {
-                Some(&h) if h as usize > MAX_PREV_CHAINS => {
-                    return Err(CheckpointError::TooManyChains(h))
-                }
-                Some(&h) => h as usize,
-                None => {
-                    return Err(CheckpointError::LengthMismatch {
-                        expected: entries_end + 1,
-                        actual: record.len(),
-                    })
-                }
+        let chains = match record.get(entries_end) {
+            Some(&h) if h as usize > MAX_PREV_CHAINS => {
+                return Err(CheckpointError::TooManyChains(h))
             }
-        } else {
-            0
+            Some(&h) => h as usize,
+            None => {
+                return Err(CheckpointError::LengthMismatch {
+                    expected: entries_end + 1,
+                    actual: record.len(),
+                })
+            }
         };
-        let expected = if v2 { entries_end + 1 + CHAIN_LEN * chains } else { entries_end };
+        let expected = entries_end + 1 + CHAIN_LEN * chains;
         if record.len() != expected {
             return Err(CheckpointError::LengthMismatch {
                 expected,
@@ -373,23 +360,19 @@ impl DoubleRatchet {
             read_u32(record, 170),
         );
         check_state(has_dhr, has_cks, has_ckr, ns, nr, pn, count as usize)?;
-        let prev_chains: Vec<([u8; 32], u32)> = if v2 {
-            // As for the entries below: the exact-length check leaves no
-            // partial chain record.
-            let (records, partial) = record[entries_end + 1..].as_chunks::<CHAIN_LEN>();
-            if !partial.is_empty() {
-                return Err(CheckpointError::LengthMismatch {
-                    expected,
-                    actual: record.len(),
-                });
-            }
-            records
-                .iter()
-                .map(|c| (read_32(c, 0), read_u32(c, 32)))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // As for the entries below: the exact-length check leaves no
+        // partial chain record.
+        let (records, partial) = record[entries_end + 1..].as_chunks::<CHAIN_LEN>();
+        if !partial.is_empty() {
+            return Err(CheckpointError::LengthMismatch {
+                expected,
+                actual: record.len(),
+            });
+        }
+        let prev_chains: Vec<([u8; 32], u32)> = records
+            .iter()
+            .map(|c| (read_32(c, 0), read_u32(c, 32)))
+            .collect();
         check_chains(&prev_chains, has_ckr, has_dhr.then(|| read_32(record, 34)))?;
         for (present, off, name) in [
             (has_dhr, 34, "dhr"),
@@ -420,7 +403,7 @@ impl DoubleRatchet {
             skipped: IndexMap::with_capacity(MAX_SKIPPED_KEYS),
             max_skipped: MAX_SKIPPED_KEYS,
             prev_chains,
-            // A version-2 record makes a version-2 ratchet.
+            // `v3` sets it before the ratchet leaves the decoder.
             rekey: None,
         };
         // The exact-length check above leaves no partial entry; refuse one
@@ -508,8 +491,16 @@ fn read_32(b: &[u8], off: usize) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    //! The rules of the first part of the record, through the record's own
+    //! encoder and decoder (`v3`). These tests were written for
+    //! `RATCHET_STATE_V2` records of version-2 ratchets and run on
+    //! version-3 ratchets since those were removed (owner's decision
+    //! Р75 а); no pair here makes a rekey, so the rekey part of each record
+    //! is the shortest of its role. The rekey part's own tests are in
+    //! `rekey_tests`.
+
     use super::*;
-    use crate::ratchet::{Header, RatchetError, HEADER_SIZE, NONCE_SIZE};
+    use crate::ratchet::{Header, RatchetError, RekeyRole, HEADER_SIZE, NONCE_SIZE};
     use crate::rng::os_rng;
 
     const AD: &[u8] = b"checkpoint-test-ad";
@@ -517,22 +508,22 @@ mod tests {
     fn pair() -> (DoubleRatchet, DoubleRatchet) {
         let root = [9u8; 32];
         let bob_spk = StaticSecret::random_from_rng(&mut os_rng());
-        let alice = DoubleRatchet::init_alice(&root, PublicKey::from(&bob_spk));
-        let bob = DoubleRatchet::init_bob(&root, bob_spk);
+        let alice = DoubleRatchet::init_alice_v3(&root, PublicKey::from(&bob_spk), 0);
+        let bob = DoubleRatchet::init_bob_v3(&root, bob_spk);
         (alice, bob)
     }
 
     /// `DoubleRatchet` deliberately has no `Debug`, so `unwrap_err` is unavailable.
     fn decode_err(record: &[u8]) -> CheckpointError {
-        match DoubleRatchet::from_checkpoint(record) {
+        match DoubleRatchet::from_checkpoint_v3(record) {
             Ok(_) => panic!("record was accepted"),
             Err(e) => e,
         }
     }
 
     fn restore(r: &DoubleRatchet) -> DoubleRatchet {
-        let rec = r.to_checkpoint().expect("encode");
-        DoubleRatchet::from_checkpoint(&rec).expect("decode")
+        let rec = r.to_checkpoint_v3().expect("encode");
+        DoubleRatchet::from_checkpoint_v3(&rec).expect("decode")
     }
 
     /// Field-by-field equality, including skipped-key order.
@@ -550,9 +541,20 @@ mod tests {
         assert_eq!(a.prev_chains, b.prev_chains, "earlier chains and their order must match");
     }
 
-    /// The length of the V2 record of `r`.
+    /// The length of the first part of the record of `r`: where its rekey
+    /// part begins.
     fn v2_len(r: &DoubleRatchet) -> usize {
         FIXED_LEN + ENTRY_LEN * r.skipped.len() + 1 + CHAIN_LEN * r.prev_chains.len()
+    }
+
+    /// The length of the rekey part of the record of `r`, which has made no
+    /// rekey: role, flags and `pq_epoch`, then the initiator's 21 bytes or
+    /// the responder's 4.
+    fn tail_len(r: &DoubleRatchet) -> usize {
+        match r.rekey_role().expect("a rekey state") {
+            RekeyRole::Initiator => 6 + 21,
+            RekeyRole::Responder => 6 + 4,
+        }
     }
 
     fn with_skipped() -> (DoubleRatchet, DoubleRatchet, Vec<(Header, Vec<u8>)>) {
@@ -583,12 +585,12 @@ mod tests {
         let (alice, bob) = pair();
         let (a2, b2, _) = with_skipped();
         for r in [&alice, &bob, &a2, &b2] {
-            let rec = r.to_checkpoint().unwrap();
-            assert_eq!(rec[0], 2);
-            assert_eq!(rec.len(), v2_len(r));
-            let back = DoubleRatchet::from_checkpoint(&rec).unwrap();
+            let rec = r.to_checkpoint_v3().unwrap();
+            assert_eq!(rec[0], 3);
+            assert_eq!(rec.len(), v2_len(r) + tail_len(r));
+            let back = DoubleRatchet::from_checkpoint_v3(&rec).unwrap();
             assert_same_state(r, &back);
-            assert_eq!(*back.to_checkpoint().unwrap(), *rec);
+            assert_eq!(*back.to_checkpoint_v3().unwrap(), *rec);
         }
     }
 
@@ -628,7 +630,8 @@ mod tests {
         let mut alice = restore(&alice);
         let (h, c) = alice.encrypt(b"abc", AD).unwrap();
         assert_eq!(h.to_bytes().len(), HEADER_SIZE);
-        assert_eq!(c.len(), NONCE_SIZE + 3 + 16);
+        // The nonce, the control prefix, the text and the tag.
+        assert_eq!(c.len(), NONCE_SIZE + 1 + 3 + 16);
         assert_eq!(h.n, 0);
         assert_eq!(h.dh, alice.our_dh_public().to_bytes());
         assert_eq!(*bob.decrypt(&h, &c, AD).unwrap(), b"abc");
@@ -663,20 +666,20 @@ mod tests {
             bob.skipped.insert((dh, n), Zeroizing::new([1; 32]));
             n += 1;
         }
-        // And every earlier chain: the largest valid record, decoded.
+        // And every earlier chain: the largest valid first part, decoded.
         let mut i = 0u8;
         while bob.prev_chains.len() < MAX_PREV_CHAINS {
             bob.prev_chains.push(([0xA0 ^ i; 32], 1));
             i += 1;
         }
-        let rec = bob.to_checkpoint().unwrap();
-        assert_eq!(rec.len(), v2_len(&bob));
-        assert_eq!(rec.len(), RATCHET_CHECKPOINT_MAX_LEN);
-        assert_same_state(&bob, &DoubleRatchet::from_checkpoint(&rec).unwrap());
+        let rec = bob.to_checkpoint_v3().unwrap();
+        assert_eq!(rec.len(), v2_len(&bob) + tail_len(&bob));
+        assert_eq!(v2_len(&bob), RATCHET_CHECKPOINT_MAX_LEN);
+        assert_same_state(&bob, &DoubleRatchet::from_checkpoint_v3(&rec).unwrap());
 
         bob.skipped.insert((dh, n), Zeroizing::new([1; 32]));
         assert_eq!(
-            bob.to_checkpoint().unwrap_err(),
+            bob.to_checkpoint_v3().unwrap_err(),
             CheckpointError::TooManySkippedKeys(MAX_SKIPPED_KEYS as u32 + 1)
         );
         // A count above the limit is refused before the length is considered.
@@ -687,12 +690,12 @@ mod tests {
             CheckpointError::TooManySkippedKeys(MAX_SKIPPED_KEYS as u32 + 1)
         );
         // A record longer than the largest valid one exceeds the size limit.
-        let room = RATCHET_CHECKPOINT_MAX_LEN - forged.len();
+        let room = RATCHET_CHECKPOINT_V3_MAX_LEN - forged.len();
         forged.extend(std::iter::repeat_n(2u8, room + 1));
         assert_eq!(
             decode_err(&forged),
-            CheckpointError::Oversized {
-                actual: RATCHET_CHECKPOINT_MAX_LEN + 1
+            CheckpointError::OversizedV3 {
+                actual: RATCHET_CHECKPOINT_V3_MAX_LEN + 1
             }
         );
     }
@@ -700,17 +703,17 @@ mod tests {
     #[test]
     fn every_truncation_and_any_extension_is_rejected() {
         let (_, bob, _) = with_skipped();
-        let rec = bob.to_checkpoint().unwrap();
+        let rec = bob.to_checkpoint_v3().unwrap();
         for len in 0..rec.len() {
             assert!(
-                DoubleRatchet::from_checkpoint(&rec[..len]).is_err(),
+                DoubleRatchet::from_checkpoint_v3(&rec[..len]).is_err(),
                 "prefix {len}"
             );
         }
         let mut longer = rec.to_vec();
         longer.push(0);
         assert!(matches!(
-            DoubleRatchet::from_checkpoint(&longer),
+            DoubleRatchet::from_checkpoint_v3(&longer),
             Err(CheckpointError::LengthMismatch { .. })
         ));
     }
@@ -718,8 +721,9 @@ mod tests {
     #[test]
     fn unsupported_version_and_flags_are_rejected() {
         let (alice, _) = pair();
-        let rec = alice.to_checkpoint().unwrap();
-        for v in [0u8, 3, 0xff] {
+        let rec = alice.to_checkpoint_v3().unwrap();
+        // Among them the versions of the removed records, 1 and 2.
+        for v in [0u8, 1, 2, 4, 0xff] {
             let mut r = rec.to_vec();
             r[0] = v;
             assert_eq!(decode_err(&r), CheckpointError::UnsupportedVersion(v));
@@ -727,7 +731,7 @@ mod tests {
         let mut r = rec.to_vec();
         r[1] |= 0b1000;
         assert!(matches!(
-            DoubleRatchet::from_checkpoint(&r),
+            DoubleRatchet::from_checkpoint_v3(&r),
             Err(CheckpointError::UnknownFlags(_))
         ));
         let mut r = rec.to_vec();
@@ -738,13 +742,14 @@ mod tests {
     #[test]
     fn unreachable_presence_combinations_are_rejected() {
         let (_, bob, _) = with_skipped(); // (+, +, +)
-        let rec = bob.to_checkpoint().unwrap();
+        let rec = bob.to_checkpoint_v3().unwrap();
         let empty = {
             // Same state without skipped entries or earlier chains, so only
-            // the flags differ.
+            // the flags differ; the rekey part as it was.
             let mut r = rec[..FIXED_LEN].to_vec();
             r[178..182].copy_from_slice(&0u32.to_be_bytes());
             r.push(0);
+            r.extend_from_slice(&rec[v2_len(&bob)..]);
             r
         };
         for flags in 0u8..8 {
@@ -762,7 +767,7 @@ mod tests {
             r[166..174].fill(0); // nr, pn
             assert!(
                 matches!(
-                    DoubleRatchet::from_checkpoint(&r),
+                    DoubleRatchet::from_checkpoint_v3(&r),
                     Err(CheckpointError::InconsistentState(_))
                 ),
                 "flags {flags:#05b}"
@@ -773,33 +778,36 @@ mod tests {
     #[test]
     fn counters_and_skipped_keys_without_a_receiving_chain_are_rejected() {
         let (alice, bob) = pair();
-        let a = alice.to_checkpoint().unwrap();
-        let b = bob.to_checkpoint().unwrap();
+        let a = alice.to_checkpoint_v3().unwrap();
+        let b = bob.to_checkpoint_v3().unwrap();
         for (base, off) in [(&a, 166), (&a, 170), (&b, 162), (&b, 166), (&b, 170)] {
             let mut r = base.to_vec();
             r[off..off + 4].copy_from_slice(&1u32.to_be_bytes());
             assert!(
                 matches!(
-                    DoubleRatchet::from_checkpoint(&r),
+                    DoubleRatchet::from_checkpoint_v3(&r),
                     Err(CheckpointError::InconsistentState(_))
                 ),
                 "offset {off}"
             );
         }
+        let rekey_part = &a[v2_len(&alice)..];
         let mut r = a[..FIXED_LEN].to_vec();
         r[178..182].copy_from_slice(&1u32.to_be_bytes());
         r.extend_from_slice(&[1u8; ENTRY_LEN]);
         r.push(0);
+        r.extend_from_slice(rekey_part);
         assert!(matches!(
-            DoubleRatchet::from_checkpoint(&r),
+            DoubleRatchet::from_checkpoint_v3(&r),
             Err(CheckpointError::InconsistentState(_))
         ));
         // An earlier chain without a receiving chain.
-        let mut r = a.to_vec();
-        *r.last_mut().unwrap() = 1;
+        let mut r = a[..v2_len(&alice) - 1].to_vec();
+        r.push(1);
         r.extend_from_slice(&[5u8; CHAIN_LEN]);
+        r.extend_from_slice(rekey_part);
         assert!(matches!(
-            DoubleRatchet::from_checkpoint(&r),
+            DoubleRatchet::from_checkpoint_v3(&r),
             Err(CheckpointError::InconsistentState(_))
         ));
     }
@@ -812,11 +820,12 @@ mod tests {
     fn earlier_chains_round_trip_and_their_rules_are_enforced() {
         let (_, mut bob, _) = with_skipped();
         assert_eq!(bob.prev_chains.len(), 1, "Bob left Alice's first chain");
-        let rec = bob.to_checkpoint().unwrap();
-        assert_same_state(&bob, &DoubleRatchet::from_checkpoint(&rec).unwrap());
+        let rec = bob.to_checkpoint_v3().unwrap();
+        assert_same_state(&bob, &DoubleRatchet::from_checkpoint_v3(&rec).unwrap());
 
         let dhr = *bob.dhr.unwrap().as_bytes();
-        let base = rec[..rec.len() - 1 - CHAIN_LEN * bob.prev_chains.len()].to_vec();
+        let base = rec[..v2_len(&bob) - 1 - CHAIN_LEN * bob.prev_chains.len()].to_vec();
+        let rekey_part = rec[v2_len(&bob)..].to_vec();
         let with = |chains: &[([u8; 32], u32)]| {
             let mut r = base.clone();
             r.push(chains.len() as u8);
@@ -824,11 +833,12 @@ mod tests {
                 r.extend_from_slice(dh);
                 r.extend_from_slice(&end.to_be_bytes());
             }
+            r.extend_from_slice(&rekey_part);
             r
         };
         let limit = u8::try_from(MAX_PREV_CHAINS).unwrap();
         let full: Vec<_> = (1..=limit).map(|i| ([i; 32], u32::from(i))).collect();
-        assert_eq!(DoubleRatchet::from_checkpoint(&with(&full)).unwrap().prev_chains, full);
+        assert_eq!(DoubleRatchet::from_checkpoint_v3(&with(&full)).unwrap().prev_chains, full);
         let mut over = full.clone();
         over.push(([0xEE; 32], 9));
         let too_many = CheckpointError::TooManyChains(limit + 1);
@@ -840,9 +850,9 @@ mod tests {
         assert_eq!(decode_err(&with(&[(dhr, 1)])), CheckpointError::DuplicateChain);
 
         bob.prev_chains = over;
-        assert_eq!(bob.to_checkpoint().unwrap_err(), too_many);
+        assert_eq!(bob.to_checkpoint_v3().unwrap_err(), too_many);
         bob.prev_chains = vec![(dhr, 1)];
-        assert_eq!(bob.to_checkpoint().unwrap_err(), CheckpointError::DuplicateChain);
+        assert_eq!(bob.to_checkpoint_v3().unwrap_err(), CheckpointError::DuplicateChain);
     }
 
     /// A peer that repeats a ratchet key Bob remembers as an earlier chain:
@@ -858,17 +868,17 @@ mod tests {
         assert_eq!(bob.prev_chains, vec![([2; 32], 4), (current, 7)]);
         // As after the DH step into the repeated key.
         bob.dhr = Some(PublicKey::from([1; 32]));
-        let rec = bob.to_checkpoint().unwrap();
-        assert_same_state(&bob, &DoubleRatchet::from_checkpoint(&rec).unwrap());
+        let rec = bob.to_checkpoint_v3().unwrap();
+        assert_same_state(&bob, &DoubleRatchet::from_checkpoint_v3(&rec).unwrap());
     }
 
     #[test]
     fn absent_fields_must_be_zero() {
         let (alice, bob) = pair();
         for (rec, off, name) in [
-            (alice.to_checkpoint().unwrap(), 130, "ckr"),
-            (bob.to_checkpoint().unwrap(), 34, "dhr"),
-            (bob.to_checkpoint().unwrap(), 98, "cks"),
+            (alice.to_checkpoint_v3().unwrap(), 130, "ckr"),
+            (bob.to_checkpoint_v3().unwrap(), 34, "dhr"),
+            (bob.to_checkpoint_v3().unwrap(), 98, "cks"),
         ] {
             let mut r = rec.to_vec();
             r[off + 31] = 1;
@@ -879,7 +889,7 @@ mod tests {
     #[test]
     fn duplicate_skipped_entries_are_rejected() {
         let (_, bob, _) = with_skipped();
-        let mut r = bob.to_checkpoint().unwrap().to_vec();
+        let mut r = bob.to_checkpoint_v3().unwrap().to_vec();
         let (first, second) = (FIXED_LEN, FIXED_LEN + ENTRY_LEN);
         let key: Vec<u8> = r[first..first + 36].to_vec();
         r[second..second + 36].copy_from_slice(&key);
@@ -895,14 +905,14 @@ mod tests {
             (&bob, 162, "ns", u32::MAX - 1),
             (&bob, 166, "nr", MAX_RESUMABLE_NR),
         ] {
-            let mut r = base.to_checkpoint().unwrap().to_vec();
+            let mut r = base.to_checkpoint_v3().unwrap().to_vec();
             for bad in [limit + 1, u32::MAX] {
                 r[off..off + 4].copy_from_slice(&bad.to_be_bytes());
                 assert_eq!(decode_err(&r), CheckpointError::CounterExhausted(name));
             }
             r[off..off + 4].copy_from_slice(&limit.to_be_bytes());
             assert!(
-                DoubleRatchet::from_checkpoint(&r).is_ok(),
+                DoubleRatchet::from_checkpoint_v3(&r).is_ok(),
                 "{name} at its limit"
             );
         }
@@ -910,19 +920,19 @@ mod tests {
         let mut exhausted = bob.staged_copy();
         exhausted.ns = u32::MAX;
         assert_eq!(
-            exhausted.to_checkpoint().unwrap_err(),
+            exhausted.to_checkpoint_v3().unwrap_err(),
             CheckpointError::CounterExhausted("ns")
         );
         let mut exhausted = bob.staged_copy();
         exhausted.nr = u32::MAX;
         assert_eq!(
-            exhausted.to_checkpoint().unwrap_err(),
+            exhausted.to_checkpoint_v3().unwrap_err(),
             CheckpointError::CounterExhausted("nr")
         );
         // pn has no arithmetic and no limit.
-        let mut r = bob.to_checkpoint().unwrap().to_vec();
+        let mut r = bob.to_checkpoint_v3().unwrap().to_vec();
         r[170..174].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert!(DoubleRatchet::from_checkpoint(&r).is_ok());
+        assert!(DoubleRatchet::from_checkpoint_v3(&r).is_ok());
     }
 
     /// A sender and receiver whose chains are in step with both counters at
@@ -945,7 +955,7 @@ mod tests {
         let (_, bob) = in_step_at(u32::MAX - 2);
         let mut r = bob.staged_copy();
         r.nr = MAX_RESUMABLE_NR; // encodable
-        let mut rec = r.to_checkpoint().unwrap().to_vec();
+        let mut rec = r.to_checkpoint_v3().unwrap().to_vec();
         rec[166..170].copy_from_slice(&(u32::MAX - 2).to_be_bytes());
         assert_eq!(decode_err(&rec), CheckpointError::CounterExhausted("nr"));
         for nr in [u32::MAX - MAX_SKIP, u32::MAX - 1] {
@@ -1011,7 +1021,7 @@ mod tests {
         assert_eq!(*bob.decrypt(&h, &c, AD).unwrap(), b"top");
         assert_eq!(bob.nr, u32::MAX);
         assert_eq!(
-            bob.to_checkpoint().unwrap_err(),
+            bob.to_checkpoint_v3().unwrap_err(),
             CheckpointError::CounterExhausted("nr")
         );
     }
@@ -1032,7 +1042,7 @@ mod tests {
         let (h, c) = alice.encrypt(b"m", AD).unwrap();
         assert_eq!(*bob.decrypt(&h, &c, AD).unwrap(), b"m");
         assert_eq!(
-            bob.to_checkpoint().unwrap_err(),
+            bob.to_checkpoint_v3().unwrap_err(),
             CheckpointError::CounterExhausted("nr")
         );
     }
@@ -1040,11 +1050,11 @@ mod tests {
     #[test]
     fn staged_copy_is_independent_of_the_original() {
         let (mut alice, mut bob) = pair();
-        let before = alice.to_checkpoint().unwrap();
+        let before = alice.to_checkpoint_v3().unwrap();
         let mut staged = alice.staged_copy();
         let (h_staged, _) = staged.encrypt(b"staged", AD).unwrap();
         assert_eq!(
-            *alice.to_checkpoint().unwrap(),
+            *alice.to_checkpoint_v3().unwrap(),
             *before,
             "original untouched"
         );

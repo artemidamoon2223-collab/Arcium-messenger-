@@ -1,8 +1,8 @@
 //! Responder sessions stored by builds before ARCIUM-SESSION-CONFIRMATION-001.
 //!
 //! Those builds stored a responder session as soon as a handshake arrived:
-//! `session:v1/<peer>` at generation 0 with the ratchet exactly as
-//! `DoubleRatchet::init_bob` creates it, and `handle:v1/<handle>`. Until a
+//! `session:v1/<peer>` at generation 0 with the ratchet exactly as the
+//! responder's constructor creates it, and `handle:v1/<handle>`. Until a
 //! message from the peer authenticated under it, that session carried
 //! nothing but an unauthenticated handshake's result — yet it held the
 //! peer's slot, and every later handshake from the peer was refused.

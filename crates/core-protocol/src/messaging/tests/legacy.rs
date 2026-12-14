@@ -7,7 +7,7 @@
 //!
 //! `setup()` stores Bob's responder session with `create_session`, exactly
 //! as the old build did on receipt of a handshake: generation 0, the
-//! ratchet as `DoubleRatchet::init_bob` left it, and the handle record.
+//! ratchet as `DoubleRatchet::init_bob_v3` left it, and the handle record.
 
 use std::collections::BTreeMap;
 

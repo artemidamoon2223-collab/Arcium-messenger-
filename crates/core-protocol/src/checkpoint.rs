@@ -49,8 +49,10 @@
 //! (`DoubleRatchet::init_alice_v3`, `init_bob_v3`), stored as
 //! `RATCHET_STATE_V3`, and it records which side of the session it is. That
 //! role must equal the role stored here: a record where the two differ is
-//! refused, on encode and on decode. A version-2 ratchet has no version-3
-//! record and is refused by the ratchet's own encoder.
+//! refused, on encode and on decode. No version-2 ratchet can be made any
+//! more (its constructors and its record are removed from `core-crypto`),
+//! and a `RATCHET_STATE_V2` inside a record is refused by the ratchet's own
+//! decoder.
 //!
 //! The generation counts committed checkpoints of one session. It orders
 //! records written by this code; it does not detect or prevent an older record
@@ -271,7 +273,8 @@ pub(crate) fn encode_parts(
             session.protocol_version,
         ));
     }
-    // A version-2 ratchet has no role: its record is refused below.
+    // A ratchet without a rekey state has no role; none can be made, and
+    // `to_checkpoint_v3` refuses one below.
     if ratchet.rekey_role().is_some_and(|r| r != role.rekey_role()) {
         return Err(SessionCheckpointError::RatchetRoleMismatch);
     }
@@ -603,9 +606,14 @@ mod tests {
         };
         // The record as the version-2 build laid it out: magic, version 1,
         // role, generation, the two keys, the AD, the ratchet record's
-        // length, and a `RATCHET_STATE_V2` of a version-2 ratchet.
+        // length, and a `RATCHET_STATE_V2`. No code writes that record any
+        // more; it had the layout of the first 183 bytes of a new
+        // initiator's `RATCHET_STATE_V3` (everything before the rekey part)
+        // under the version byte 2.
         let spk = PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng()));
-        let inner = DoubleRatchet::init_alice(&[3u8; 32], spk).to_checkpoint().unwrap();
+        let v3 = DoubleRatchet::init_alice_v3(&[3u8; 32], spk, 0).to_checkpoint_v3().unwrap();
+        let mut inner = v3[..183].to_vec();
+        inner[0] = 2;
         let mut v1 = b"ARCSESS".to_vec();
         v1.push(1);
         v1.push(0);
@@ -619,15 +627,20 @@ mod tests {
             decode_err(&v1, &binding),
             SessionCheckpointError::UnsupportedVersion(1)
         );
-        // And a version-2 ratchet is never written into a version-3 record.
-        let s = Session {
-            ratchet: DoubleRatchet::init_alice(&[3u8; 32], spk),
-            ad: SessionRole::Initiator.expected_ad(&our, &peer).to_vec(),
-            peer_identity_pk: peer,
-            protocol_version: SESSION_PROTOCOL_VERSION,
-        };
+        // The same ratchet record inside a record of the current format is
+        // refused too, by the ratchet's decoder.
+        let mut v2 = b"ARCSESS".to_vec();
+        v2.push(SESSION_CHECKPOINT_VERSION);
+        v2.push(0);
+        v2.push(SESSION_PROTOCOL_VERSION);
+        v2.extend_from_slice(&7u64.to_be_bytes());
+        v2.extend_from_slice(&our);
+        v2.extend_from_slice(&peer);
+        v2.extend_from_slice(&SessionRole::Initiator.expected_ad(&our, &peer));
+        v2.extend_from_slice(&(inner.len() as u32).to_be_bytes());
+        v2.extend_from_slice(&inner);
         assert_eq!(
-            encode_session_checkpoint(&s, SessionRole::Initiator, &our, 0).unwrap_err(),
+            decode_err(&v2, &binding),
             SessionCheckpointError::Ratchet(CheckpointError::UnsupportedVersion(2))
         );
     }

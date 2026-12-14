@@ -122,7 +122,7 @@ pub(crate) fn responder_session(
 /// Whether `wire` can be the first message of a session this device
 /// answers as responder: the first message of the initiator's first sending
 /// chain, whose ratchet header reads `pn` = 0 and `n` = 0. A session starts
-/// there (`DoubleRatchet::init_alice`), and whatever the initiator commits
+/// there (`DoubleRatchet::init_alice_v3`), and whatever the initiator commits
 /// first on it is that message: on a session started by
 /// `NetworkMessenger::start_session`, the OPEN, committed with the session
 /// in one transaction (on one made with `establish_session_initiator`

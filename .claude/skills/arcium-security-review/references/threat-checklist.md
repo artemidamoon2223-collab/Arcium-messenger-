@@ -12,13 +12,17 @@ attack path described in `SKILL.md`, step 5.
 
 ## 1. Messaging crypto
 
-Where: `crates/core-crypto/src/` — `x3dh.rs`, `ratchet.rs`,
-`ratchet/checkpoint.rs`, `hybrid.rs`, `spk_id.rs`, `session_handle.rs`,
+Where: `crates/core-crypto/src/` — `x3dh_v2.rs` (the first contact of
+version 3, `x3dh_initiate_for` and `x3dh_respond_for`; `x3dh.rs` is version
+1, with no caller outside `core-crypto`), `ratchet.rs`, `ratchet/rekey.rs`
+(the post-quantum rekey of version 3), `ratchet/checkpoint.rs`,
+`ratchet/checkpoint/v3.rs`, `hybrid.rs`, `spk_id.rs`, `session_handle.rs`,
 `refusal_mac.rs`; in `crates/mobile-ffi/src/`, `lib.rs` (the `ArciumCore`
 entry points, among them `establish_session_*`, `maintain_prekeys`,
-`make_handshake_refusal`, `identity_dh`), `handshake.rs` (the version-2
-wire structures `PREKEY_BUNDLE_V2` and `INITIATOR_HANDSHAKE_V2`, the
-version and suite check both go through and each one's flag check, the
+`make_handshake_refusal`, `identity_dh`), `handshake.rs` (the version-3
+wire structures, the bundle and `INITIATOR_HANDSHAKE_V3` with their lengths
+`PREKEY_BUNDLE_LEN` and `INITIATOR_HANDSHAKE_LEN`, the version and suite
+check both go through (`WIRE_VERSION`) and each one's flag check, the
 low-order check, `HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey
 record with its flags, rotation, and the accepted-handshake record of
 option B) and `responder.rs` (answering a first contact).

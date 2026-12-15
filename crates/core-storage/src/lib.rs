@@ -1642,9 +1642,10 @@ mod tests {
         assert_absent(&other, "second");
     }
 
-    /// `rollback` reports the result of `ROLLBACK` instead of swallowing it:
-    /// once SQLite has ended the transaction on its own, it is an error, and
-    /// nothing written in the transaction is kept (the doc of
+    /// `rollback` runs `ROLLBACK` and returns SQLite's answer instead of
+    /// swallowing it: once SQLite has ended the transaction on its own,
+    /// `ROLLBACK` fails, `rollback` returns that database error, and nothing
+    /// written in the transaction is kept (the doc of
     /// [`StoreTransaction::rollback`]). Found by mutation testing: a
     /// `rollback` that returned `Ok(())` without running `ROLLBACK` passed
     /// every test, because dropping the handle rolls the writes back too.
@@ -1657,7 +1658,10 @@ mod tests {
         let tx = store.transaction().unwrap();
         tx.put("first", b"1").unwrap();
         tx.tx.execute_batch("ROLLBACK").unwrap();
-        assert!(tx.rollback().is_err(), "a rollback with no transaction open must say so");
+        assert!(
+            matches!(tx.rollback(), Err(StorageError::Db(_))),
+            "a rollback with no transaction open must return SQLite's error"
+        );
         assert_absent(&store, "first");
     }
 

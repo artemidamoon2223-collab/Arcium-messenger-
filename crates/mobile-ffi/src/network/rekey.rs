@@ -63,7 +63,7 @@ impl NetworkMessenger {
         // not in it, so it is never given up here as unneeded; one it
         // commits before the listing is in the state read after it. A
         // second offer of a concurrent round is refused by the ratchet (not
-        // due once one is outstanding) and reported.
+        // due once one is outstanding), and that refusal is nothing to do.
         let pending = self.core.pending_outgoing_all(handle)?;
         let status = self.core.rekey_status(handle, now)?;
         for m in pending {

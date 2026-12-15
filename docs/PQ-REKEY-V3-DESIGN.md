@@ -1,7 +1,8 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
-**Status: implemented, with the departures listed here; step 5 (the
-network document and the findings tracker) is not done.** Step 3 of
+**Status: implemented; step 5 (the network document and the findings
+tracker) is not done.** The PR of step 4 (#321) lists where the code
+departs from the text below. Step 3 of
 section 15 is in `core-crypto` (`x3dh_v2.rs`, the `_for` functions with
 `HandshakeVersion::V3`; `ratchet/rekey.rs`, `ratchet/checkpoint/v3.rs`).
 Step 4, the switch, is in the PR that adds this paragraph: the bundle,

@@ -771,3 +771,42 @@ fn a_floor_above_own_refuses_handshakes_beside_a_session_too() {
     assert_eq!(floor(&carol, &dave), Some(vec![4]));
     relay.stop();
 }
+
+/// The floor rises after a restart's handshake was recorded beside the
+/// established session and before the contact's first message under it
+/// arrives (made-up build of version 4, which starts 3). The first message
+/// does not replace the established session: a handshake below the floor
+/// makes no session, so it must not retire the one that exists either
+/// (fresh review of step 4, F3).
+#[test]
+fn a_restart_below_a_floor_raised_after_its_handshake_leaves_the_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (carol, bob) = connected(&addr);
+    bob.core.set_versions_for_test(V4);
+    carol.net.reset_session(bob.pk.clone()).unwrap();
+    carol.net.sync_conversations();
+    // Bob first sees only the handshake: the first message is held back.
+    let held: Vec<(u64, Vec<u8>)> = relay
+        .stored(&key(&bob))
+        .into_iter()
+        .filter(|(_, e)| matches!(Envelope::decode(e), Some(Envelope::Message { .. })))
+        .collect();
+    assert!(!held.is_empty());
+    relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .delete(key(&bob), held.iter().map(|(seq, _)| *seq).collect())
+        .unwrap();
+    bob.sync();
+    assert!(super::restart::hsin(&bob, &carol).is_some(), "recorded beside the session");
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established);
+
+    put_floor(&bob, &carol, &[4]);
+    for (_, envelope) in held {
+        inject(&addr, &bob, envelope);
+    }
+    bob.sync();
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established, "the session stays");
+    assert!(bob.core.has_session(handle(&carol)).unwrap());
+    relay.stop();
+}

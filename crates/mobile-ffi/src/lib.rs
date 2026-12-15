@@ -832,7 +832,8 @@ impl ArciumCore {
     /// be answered (its one-time prekey was consumed, or its pair is neither
     /// the current nor the previous one): without that key no message can
     /// authenticate under it here; when `peer` wore the pair out with
-    /// failed first messages; and when `wire` cannot be the first message
+    /// failed first messages; when its version is below `peer`'s version
+    /// floor as it stands now; and when `wire` cannot be the first message
     /// of a session (`responder::can_be_first`): nothing is decapsulated
     /// then.
     pub(crate) fn beside_authenticates(
@@ -863,6 +864,18 @@ impl ArciumCore {
         let Some(card) = pinned(&store, peer)? else {
             return Ok(false);
         };
+        // The floor may have risen since the handshake was recorded: a
+        // handshake below it makes no session, so it must not replace the
+        // established one either (fresh review of step 4, F3).
+        if version_floor::check_answer(
+            self.versions(),
+            &StoredFloor::read(&store, peer)?,
+            handshake.version.protocol_version(),
+        )
+        .is_err()
+        {
+            return Ok(false);
+        }
         let record = unpack_prekeys(&Zeroizing::new(store.get(PREKEYS_KEY)?))?;
         let Ok(which) = check_answerable(&record, &handshake) else {
             return Ok(false);

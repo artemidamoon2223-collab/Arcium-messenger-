@@ -7,6 +7,7 @@
 use x25519_dalek::PublicKey;
 use zeroize::Zeroizing;
 
+use core_crypto::ratchet::RatchetError;
 use core_protocol::durable::SideWrite;
 use core_protocol::messaging::{self, Carrier, MessagingError, Recall, Received, RekeyStatus, SendOutcome};
 
@@ -225,23 +226,26 @@ impl ArciumCore {
     /// payload is `payload` (`Messenger::send_carrier`). An earlier carrier
     /// of the same kind still in the outbox is given up in the same
     /// commit. Not exported: only the network layer's round makes carriers,
-    /// by the session's state.
+    /// by the session's state. `None` when the state no longer calls for
+    /// it (no offer due, no answer owed: another round made it since the
+    /// caller read the state); nothing is written then.
     pub(crate) fn send_carrier(
         &self,
         session_id: u64,
         carrier: Carrier,
         payload: &Zeroizing<Vec<u8>>,
-    ) -> Result<OutgoingMessage, CoreError> {
+    ) -> Result<Option<OutgoingMessage>, CoreError> {
         let our = self.our_identity_pk()?;
         let prefix = match carrier {
             Carrier::Offer { .. } => client_id::OFFER_CARRIER,
             Carrier::Answer => client_id::ANSWER_CARRIER,
         };
         let (mut store, mut messenger) = self.lock()?;
-        messenger
-            .send_carrier(&mut store, our, session_id, carrier, prefix, payload)
-            .map(outgoing)
-            .map_err(|e| CoreError::messaging(session_id, e))
+        match messenger.send_carrier(&mut store, our, session_id, carrier, prefix, payload) {
+            Ok(message) => Ok(Some(outgoing(message))),
+            Err(MessagingError::Ratchet(RatchetError::NoOfferDue | RatchetError::NoAnswerOwed)) => Ok(None),
+            Err(e) => Err(CoreError::messaging(session_id, e)),
+        }
     }
 
     /// The hold of the session `session_id`

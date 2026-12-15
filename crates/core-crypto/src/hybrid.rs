@@ -336,6 +336,20 @@ mod tests {
         assert_ne!(shared_correct, shared_wrong, "wrong key must yield different shared secret");
     }
 
+    /// A ciphertext shorter than an X25519 public key is refused, not read
+    /// past its end. Found by mutation testing: no test gave `hybrid_decaps`
+    /// a ciphertext that short.
+    #[test]
+    fn decaps_refuses_a_ciphertext_shorter_than_the_x25519_key() {
+        let (_, sk) = hybrid_keygen();
+        for len in [0, 1, X25519_LEN - 1] {
+            assert!(
+                matches!(hybrid_decaps(&sk, &vec![9u8; len]), Err(HybridError::Malformed)),
+                "a {len}-byte ciphertext must be refused"
+            );
+        }
+    }
+
     #[test]
     fn drop_zeroizes_hybrid_secret_key() {
         let (_, sk) = hybrid_keygen();

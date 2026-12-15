@@ -8,6 +8,9 @@
 //! - the copy of a record's version-2 part that `from_checkpoint_v3` hands to
 //!   the version-2 decoder (`ratchet/checkpoint/v3.rs`).
 //!
+//! And one outside the ratchet: the ML-KEM seed a `HybridSecretKey` wipes
+//! when it is dropped (`hybrid.rs`).
+//!
 //! How. This test binary installs its own global allocator. While a thread
 //! has armed it, every block that thread frees is searched, before it goes
 //! back to the system allocator, for a byte string the test chose (the
@@ -184,4 +187,18 @@ fn from_checkpoint_v3_wipes_its_copy_of_the_version_2_part() {
 
     // The record decodes to the same state.
     assert_eq!(&decoded.to_checkpoint_v3().unwrap()[..], &record[..]);
+}
+
+/// Dropping a `HybridSecretKey` wipes its ML-KEM seed before the buffer is
+/// freed (`hybrid.rs`, `impl Drop for HybridSecretKey`). Found by mutation
+/// testing: the unit test `hybrid::tests::drop_zeroizes_hybrid_secret_key`
+/// only drops a key, so an empty `Drop` passed every test.
+#[test]
+fn dropping_a_hybrid_secret_key_wipes_its_ml_kem_seed() {
+    let (_pk, sk) = core_crypto::hybrid::hybrid_keygen();
+    let needle: [u8; 64] = sk.ml_kem[..].try_into().expect("a 64-byte seed");
+    assert_ne!(needle, [0u8; 64], "the needle is not zeros, which a wipe leaves");
+
+    let (hits, ()) = freed_blocks_holding(&needle, || drop(sk));
+    assert_eq!(hits, 0, "a freed block still held the seed");
 }

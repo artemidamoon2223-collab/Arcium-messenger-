@@ -29,7 +29,8 @@
 //! - nothing panics on the scenario's thread or in a child, and no child
 //!   hangs; in the single and the long run (not the quick one, which shares
 //!   its process with other tests), no other thread panics either (the
-//!   relay's, the proxy's), and a scenario that runs too long is reported;
+//!   relay's, the proxy's); in the long run, a scenario that runs too long
+//!   is reported;
 //! - each phone's history keeps every entry it showed, under the same
 //!   number, with the same text, and an entry's state moves only forward
 //!   (`allowed`), across restarts and deaths too;
@@ -61,8 +62,9 @@
 //! in its own process.
 //!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
-//! scenarios, in about 20 s of a debug build. The long one is `#[ignore]`,
-//! best in release:
+//! scenarios, in about 20 s of a debug build on an idle machine (more under
+//! load). The long one is `#[ignore]`, best in release, and alone in its
+//! process (its panic hook counts every other thread's panic):
 //!
 //! ```text
 //! SOAK_MINUTES=150 SOAK_THREADS=4 cargo test -p mobile-ffi --release \
@@ -944,7 +946,9 @@ impl World {
         cmd.args(["--exact", "tests::soak::soak_child", "--nocapture", "--test-threads=1"])
             .env(CHILD_ENV, &dir)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
+            // A file, not a pipe: a pipe nobody reads while the child runs
+            // could fill and stop it.
+            .stderr(std::fs::File::create(dir.join("stderr")).unwrap());
         if point != "after_step" {
             cmd.env("ARCIUM_NET_CRASH_AT", point);
         }
@@ -960,19 +964,20 @@ impl World {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let out = child.wait_with_output().unwrap();
+        let status = child.wait().unwrap();
         let reached = !dir.join("after").exists();
         let returned_ok = dir.join("ok").exists();
+        let stderr = std::fs::read(dir.join("stderr")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
-        if out.status.signal() != Some(6) {
-            let stderr = String::from_utf8_lossy(&out.stderr);
+        if status.signal() != Some(6) {
+            let stderr = String::from_utf8_lossy(&stderr);
             let msg: String = stderr
                 .lines()
                 .filter(|l| l.contains("panicked") || l.contains("Error") || l.contains("error"))
                 .take(4)
                 .collect::<Vec<_>>()
                 .join(" | ");
-            return fail("child-panic", format!("{who:?} child at {point}: {:?}: {msg}", out.status));
+            return fail("child-panic", format!("{who:?} child at {point}: {status:?}: {msg}"));
         }
         if point != "after_step" {
             self.count(&format!("kill {} {point}", if reached { "hit" } else { "missed" }));
@@ -1382,11 +1387,14 @@ fn run_tally(seed: u64, shape: Shape, events: &[Ev]) -> (Result<(), Fail>, Tally
     let result = match result {
         Ok(r) => r,
         Err(payload) => {
-            let msg = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_default();
+            // With `watch_panics` installed, its record carries the location.
+            let msg = LAST_PANIC.with(|p| p.borrow_mut().take()).unwrap_or_else(|| {
+                payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default()
+            });
             fail("panic", msg)
         }
     };
@@ -1457,7 +1465,7 @@ fn aimed() -> Vec<(&'static str, Vec<Ev>)> {
     ]
 }
 
-/// On every `cargo test`, in about 20 s of a debug build: two seeds with
+/// On every `cargo test`, in about 20 s of an idle debug build: two seeds with
 /// faults at the highest level (seed 1 starts cold), then the aimed
 /// scenarios.
 #[test]
@@ -1506,7 +1514,11 @@ fn watch_panics(ours: &'static str) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
-        if !name.starts_with(ours) {
+        if name.starts_with(ours) {
+            // Caught by the scenario's `catch_unwind`, which reports it with
+            // this location.
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(info.to_string()));
+        } else {
             OFF_THREAD
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1514,6 +1526,11 @@ fn watch_panics(ours: &'static str) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>
         }
     }));
     previous
+}
+
+thread_local! {
+    /// The last panic of this thread, with its location, as the hook saw it.
+    static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 fn off_thread_panics() -> Vec<String> {
@@ -1605,6 +1622,8 @@ fn soak_long() {
                         done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if let Err(f) = r {
                             eprintln!("SOAK FAIL seed {seed} {shape:?}: {}: {}", f.kind, f.detail);
+                            // Recorded before the shrink, which may itself hang.
+                            results.lock().unwrap().push((seed, shape, f.clone(), None));
                             // Shrink the first failure of each kind on this thread.
                             current.lock().unwrap()[n] = Some((seed, Instant::now(), true));
                             let kept = kinds_shrunk.insert(f.kind.clone()).then(|| {
@@ -1620,7 +1639,9 @@ fn soak_long() {
                                     list.join(",")
                                 );
                             }
-                            results.lock().unwrap().push((seed, shape, f, kept));
+                            if let Some(entry) = results.lock().unwrap().iter_mut().rev().find(|e| e.0 == seed) {
+                                entry.3 = kept;
+                            }
                         }
                         current.lock().unwrap()[n] = None;
                     }
@@ -1657,11 +1678,16 @@ fn soak_long() {
     while workers.iter().any(|w| !w.is_finished()) && Instant::now() < grace {
         std::thread::sleep(Duration::from_secs(1));
     }
-    let hung = if workers.iter().any(|w| !w.is_finished()) {
-        report_slow("HANG")
-    } else {
-        Vec::new()
-    };
+    // Every worker still running is a hang, shrinking or not.
+    let hung: Vec<u64> = workers
+        .iter()
+        .zip(current.lock().unwrap().iter())
+        .filter(|(w, _)| !w.is_finished())
+        .map(|(_, c)| c.map_or(0, |(seed, _, _)| seed))
+        .collect();
+    for seed in &hung {
+        eprintln!("SOAK HANG seed {seed}");
+    }
     for w in workers.into_iter().filter(|w| w.is_finished()) {
         w.join().expect("a worker panicked outside its scenario");
     }

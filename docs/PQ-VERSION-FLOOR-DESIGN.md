@@ -7,7 +7,13 @@ sees (section 1); its two-version behaviour is tested only on a made-up
 configuration, a core set to act as a build of other versions while it
 parses and derives version 2 (`crates/mobile-ffi/src/tests/version_floor.rs`).
 The text below is the design as written; where it cites code it cites
-`f85553c`.
+`f85553c`. *(Note 2026-12-15: since PR #321 the build knows version 3 only,
+and "version 2" in the paragraph above reads "version 3": the floor of every
+contact is 3, no record is written and no session is held; the tests act as builds of versions 4 and 3, and of 3 or 4 with 2
+(`crates/mobile-ffi/src/version_floor.rs`, `src/tests/version_floor.rs`). A
+session's version is read from its record (`Session::protocol_version`), not
+from a build constant. `x3dh_initiate_v2` named in section 3 was removed
+(Р75 а); the call is `x3dh_initiate_for` with `HandshakeVersion::V3`.)*
 
 It is step 4 of
 `docs/PQ-HANDSHAKE-V2-DESIGN.md` section 10: the stored per-contact floor

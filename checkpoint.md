@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-15 (after D-405), by the Builder chat "Arcium 1.12" (013Fd9w2PYNomYHuDbwn8zGF) beside "Arcium 1.11" (013Fd9w2ia6ot7UAPp3ozZPq); test-only PRs #330–#335 and tracker PR #329 open; after D-406 (Arcium 1.11): #329 merged
+Updated: 2026-12-15 (after D-407), by the Builder chat "Arcium 1.12" (013Fd9w2PYNomYHuDbwn8zGF) beside "Arcium 1.11" (013Fd9w2ia6ot7UAPp3ozZPq); #329 and test-only #330–#335 merged; no open PR
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-407.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-408.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `40bab7cc401b13d99a5897ab1fcb895d14a4d8a5` (merge of PR #329, tracker G-2 and R-9 name, D-406; #328 `963b24b`, design «удалить у всех» / disappearing messages, Owner decisions Р76–Р85, D-401; before it #327 `3469552` D-397, #326 `a1c9da2` D-396; earlier merges: `decisions.md`, D-201 to D-389)
+- `main` = `aa0308f90961519f7489881e1ce8fce54b77e45a` (merge of PR #335; #330–#334 merged just before it, test-only PRs from mutation testing, D-405, D-407; #329 `40bab7c` tracker, D-406; #328 `963b24b` design «удалить у всех» / disappearing messages, Р76–Р85, D-401; earlier merges: `decisions.md`, D-201 to D-397)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open (Arcium 1.12, D-405): test-only PRs #330–#335 from mutation testing (rung 2, fresh Opus review each), all ready, checks green; merge only on «Мерж N». Fuzzing found no crash; no real bug found.
+- Merged (Arcium 1.12, D-407): test-only PRs #330–#335 from mutation testing (D-405), each updated with `main` before its merge. Fuzzing found no crash; no real bug found. No open PR.
 - #329 tracker update merged (D-406). Builder: "Arcium 1.11". Step 5 and the `.claude/` names done (#322-#325, D-385..D-389). Later on the Owner's word: N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chat of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.

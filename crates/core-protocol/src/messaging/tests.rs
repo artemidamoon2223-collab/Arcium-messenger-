@@ -499,6 +499,30 @@ fn extra_writes_commit_with_the_session_or_not_at_all() {
     assert_eq!(s.get("prekeys/v2").unwrap(), b"old");
 }
 
+/// Creation refuses a session whose initial outbound handshake record is
+/// already stored (it cannot exist without a session) as an inconsistent
+/// store, and writes nothing. Found by mutation testing: with that case
+/// sent to the arm for `new.extra` instead, no test noticed.
+#[test]
+fn a_creation_over_a_left_handshake_record_is_an_inconsistent_store() {
+    let pr = pair();
+    let mut s = EncryptedStore::open_in_memory(KEY).unwrap();
+    let mut m = Messenger::new();
+    s.put(&handshake_key(&pr.bob_pk), b"left behind").unwrap();
+    let mut ns = new_session(ALICE_HANDLE, pr.alice, SessionRole::Initiator);
+    ns.initial_outbound = Some(b"handshake".to_vec());
+    ns.extra = vec![SideWrite::insert("extra:free".into(), Zeroizing::new(b"new".to_vec())).unwrap()];
+    assert!(matches!(
+        m.create_session(&mut s, pr.alice_pk, ns),
+        Err(MessagingError::InconsistentStore(
+            "initial outbound record exists without a session"
+        ))
+    ));
+    assert_eq!(m.peer_of(&s, ALICE_HANDLE).unwrap(), None);
+    assert!(s.get(&session_storage_key(&pr.bob_pk)).is_err());
+    assert!(s.get("extra:free").is_err(), "nothing written");
+}
+
 #[test]
 fn a_side_write_cannot_touch_a_session_record() {
     assert_eq!(

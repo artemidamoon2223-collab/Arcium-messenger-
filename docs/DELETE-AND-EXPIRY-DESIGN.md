@@ -5,12 +5,11 @@ implemented.** It is the design the Owner asked for before the separate
 update that follows version 3 (Owner decision Р74 б, continuity journal
 D-359: "a separate update right after version 3, while the Owner is the
 only user; each still needs its own design, reviews and the Owner's
-word"). **Owner decisions (2026-12-15, journal D-398): Р76 б, Р77 а,
-Р78 а, Р79 а, Р80 в, Р81 б, Р82 а, Р83 а, Р84 а** (section 13; the text
-below follows them, and the options not taken are kept only in
-section 13 and where a reason is recorded). **Open: Р85** (section 13),
-found by a second read after the decisions. The code is a separate task
-on the Owner's word.
+word"). **Owner decisions (2026-12-15, journal D-398 and D-400): Р76 б,
+Р77 а, Р78 а, Р79 а, Р80 в, Р81 б, Р82 а, Р83 а, Р84 а, Р85 б** (section
+13; the text below follows them, and the options not taken are kept only
+in section 13 and where a reason is recorded). The code is a separate
+task on the Owner's word.
 The question numbers start at Р76 because Р75 is already taken (the removal
 of the version-2 entry points, `docs/PQ-REKEY-V3-DESIGN.md:18`).
 
@@ -379,7 +378,7 @@ For each outgoing entry the user deletes, **the text is wiped first**:
 1. In one chat transaction the entry becomes a tombstone (text removed,
    state Deleted) and leaves `OpenSeqs`; if it has a message id, or its
    send record says it was committed (section 4), the id is
-   added to `chat-d`. Deleted and Expired are **final states**:
+   added to `chat-d`. Deleted, Expired and ExpiredUnseen are **final states**:
    `advance_in` (`chat.rs:577-612`, which today allows `Cancelled →
    Delivered`, `:587-593`) must refuse every transition out of them, and
    `is_open` (`chat.rs:371-377`, which lists only the three open states)
@@ -579,14 +578,17 @@ everyone" in disguise and outside its rules.
   filter adds no write; the `refresh` that `chat_entries` and
   `chat_entries_page` already run keeps its own writes (section 3).
 - **Unread count and preview.** `conversation`'s unread count and preview
-  (section 3) skip hidden entries, so an unread text that expired and is
-  hidden leaves no badge and no preview. Pending Р85: with its option б
-  such a text is not hidden but shows a line, which the preview shows and
-  the unread count counts, as for a Deleted line.
+  (section 3) skip hidden entries. An incoming text that expired before
+  it was seen is not hidden (Р85 б): it shows its line, which the
+  preview shows and the unread count counts, as for a Deleted line. One
+  that expired after it was seen is hidden and was already counted as
+  read.
 - **The purge writes** (tombstones, the inbox record of the same id if
   still pending, the starts of 7.2) at the start of each
   `sync_conversations` round, when a conversation is opened, and on a
-  timer while it is open (the Android screen reloads).
+  timer while it is open (the Android screen reloads). An incoming entry
+  that expires before it was seen (started by the 7-day rule, not by
+  `mark_seen`) becomes ExpiredUnseen, not Expired (Р85 б).
 - **Which entries.** A per-contact list `chat-dl` holds every timed entry
   not yet expired: its seq, its recorded (incoming) or written (outgoing)
   time, its start time or "not started", and its timer. The purge checks
@@ -608,7 +610,7 @@ regardless of the timer (it is ciphertext).
 
 | key | record | new or changed |
 |---|---|---|
-| `chat-e.v1.<P>:<seq>` | entry: `ENTRY_VERSION` 2 adds `timer_secs(4)` and `started_ms(8)`: for an outgoing entry the time of its commit (the timer's start if timed; the 24-hour offer counts from it), for an incoming one the timer's start, 0 = not started; state codes 7 Deleted and 8 Expired (pending Р85: with option б a third code, or a flag, for an incoming text that expired unseen). Version 1 is still read | changed format |
+| `chat-e.v1.<P>:<seq>` | entry: `ENTRY_VERSION` 2 adds `timer_secs(4)` and `started_ms(8)`: for an outgoing entry the time of its commit (the timer's start if timed; the 24-hour offer counts from it), for an incoming one the timer's start, 0 = not started; state codes 7 Deleted, 8 Expired and 9 ExpiredUnseen (an incoming text that expired before it was seen, Р85 б); all three final. Version 1 is still read | changed format |
 | `chat-x:v1/<P>/<id>` | marker of a DELETE for a text not yet here: `written_ms(8)` | new |
 | `chat-xl:v1/<P>` | the contact's marker ids in order, for the cap | new |
 | `chat-d:v1/<P>` | the sender's pending-deletion set: each id with its added time; the pending DELETE's client id, message id and the ids it names; the time of the last re-commit (rate limit) | new |
@@ -621,8 +623,7 @@ deleting a contact removes them. The meta record (`chat.rs:481-535`) is
 not changed.
 
 `ChatEntryState` is a UniFFI enum (`chat.rs:134-163`, codes `:165-189`);
-codes 7 and 8 are new variants the Kotlin code must handle (a third with
-Р85 б).
+codes 7, 8 and 9 are new variants the Kotlin code must handle.
 
 ### 8.2 Wipe, not mark only (Р78)
 
@@ -636,8 +637,9 @@ placeholder (Р77). Tombstones are never collected in this design, so
 or received and later removed, as `seen:` and `sendid:` already do for ids
 (`docs/S2-B2-DURABLE-MESSAGING.md:682-684`). A Deleted tombstone is
 shown as a line, "This message was deleted" on both phones (Р77 а); an
-Expired one is hidden (Р78 а; open question Р85 for an incoming text that
-expired before it was seen).
+Expired one is hidden (Р78 а), except an incoming text that expired
+before the chat was seen: it becomes ExpiredUnseen and shows the line "A
+disappearing message expired before you read it" (Р85 б).
 
 Every rewrite that removes text is written as a **delete of the entry key
 followed by a put** in the same transaction, not as an overwrite: the
@@ -707,8 +709,8 @@ its body: the `advance_in` and `OpenSeqs` rules for the final
 states (6.1); `cancelled_text` covering Deleted (6.1); GONE's filter
 (5.5); the time-based outbox give-ups, for a DELETE (5.5) and for an
 outgoing timed text whose sender copy expired (7.2), and the re-commit
-rate limit, all new kinds of rule; two new `ChatEntryState` codes in the
-UniFFI surface (three with Р85 б; 8.1); the read-time expiry filter and the unread count and
+rate limit, all new kinds of rule; three new `ChatEntryState` codes in the
+UniFFI surface (8.1); the read-time expiry filter and the unread count and
 preview skipping hidden entries (7.5); `mark_seen` called only while the
 chat screen is shown, an Android lifecycle change (7.2). No new `core-protocol` entry
 point is needed with the order of 6.2; one would be needed if the Owner or
@@ -737,7 +739,7 @@ For the reviewers of the code PR (`arcium-security-review`,
 6. `chat-d` reconciliation: a receipt removes exactly the ids of the
    DELETE it acknowledges; a crash between `acknowledge_outgoing` and the
    `chat-d` write is repaired by the next round.
-7. Deleted and Expired are final; no path (a late receipt, `refresh`,
+7. Deleted, Expired and ExpiredUnseen are final; no path (a late receipt, `refresh`,
    `cancel_text`) brings text back or moves the state.
 8. No plaintext is left behind on the paths this design controls:
    history text, inbox record, outbox ciphertext, the screen's state after
@@ -802,9 +804,8 @@ makes it fail):
   `a_clock_step_forward_deletes_early` (per Р81);
   `the_purge_expires_an_entry_made_due_by_a_clock_step_back`;
   `the_expiry_filter_hides_an_expired_text_and_writes_nothing`;
-  `an_expired_unread_text_leaves_no_unread_count_or_preview` (with
-  Р85 а; with Р85 б instead
-  `an_expired_unseen_text_leaves_its_line_and_counts_as_unread`);
+  `an_expired_unseen_text_leaves_its_line_and_counts_as_unread`;
+  `a_text_expired_after_it_was_seen_is_hidden`;
   `an_expired_outgoing_timed_text_is_given_up_after_the_period`;
   `a_timer_change_applies_only_to_later_texts`;
   `a_sender_copy_expiring_in_the_outbox_is_still_delivered`;
@@ -819,8 +820,8 @@ makes it fail):
   sender gives a DELETE up after the period.
 - Android (instrumentation): the screen reloads after a received DELETE
   and after a purge; a Deleted entry is shown as "This message was
-  deleted" and an Expired one is hidden (pending Р85: with б, an incoming
-  one that expired before it was seen shows its line); no timer set by
+  deleted", an Expired one is hidden and an ExpiredUnseen one shows "A
+  disappearing message expired before you read it"; no timer set by
   default;
   "delete for everyone" not offered after 24 hours; a text that arrives
   while Settings is open on top of the chat does not start its timer.
@@ -853,8 +854,8 @@ makes it fail):
 
 The Owner answered Р76–Р84 on 2026-12-15 (continuity journal D-398),
 each with the recommended option. The questions are kept as they were
-asked, with the decision after each. Р85 is open: a second read found it
-after the decisions.
+asked, with the decision after each. Р85, which a second read found
+after those decisions, the Owner answered the same day (D-400).
 
 **Р76 — Is there a time limit for "delete for everyone"?**
 - а) No limit. Weak point: the contact can at any time remove its whole
@@ -988,3 +989,5 @@ silent; this is the same gap for expiry.
   a very short timer that was on screen for a moment.
 - в) Every Expired entry shown as a line (Р78 б, not taken). Weak point: a
   chat with a short timer fills with lines.
+
+**Owner's decision (Р85 б, D-400).**

@@ -1193,6 +1193,15 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   padding, section 3). A message committed through the raw `send_message` is
   sent unpadded (an older build's messages were too, until the switch to
   version 3 gave them up).
+- The sender's order of received texts. A text's payload carries no
+  sequence number or time of its sender, and nothing uses the ratchet
+  header's chain counter for order; the history numbers received texts in the
+  order this device accepts them (`record_incoming`) and stamps them with this
+  device's clock. So the relay's operator (on V1, in development, anyone who
+  reaches the relay) can hold one text back and deliver a later one of the
+  same contact first: both are accepted, and the history shows them in the
+  swapped order with no sign. Each text is still authentic. (Tracker R-68;
+  Owner, 2026-12-15: recorded here, no code change for now.)
 - A notice after the update to version 3. `docs/PQ-REKEY-V3-DESIGN.md`
   section 10 says each chat shows one once; none exists (question S-3 of PR
   #321; Owner, 2026-12-15: to be built with the release preparation). After

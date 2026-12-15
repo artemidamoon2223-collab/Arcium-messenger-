@@ -21,21 +21,29 @@
 //! a conflict), and no event chooses by key or ciphertext bytes, only by
 //! position. The keys themselves are new in every run, and the program may
 //! order records by ids derived from them, so an exact repeat of every round
-//! is observed (the same seed run twice gave the same round reports), not
-//! guaranteed.
+//! is observed (the same seed run twice, in a debug and a release build,
+//! gave the same counters in every round report), not guaranteed; the
+//! wording of a broken connection's error can differ between runs.
 //!
 //! What the run checks, after every step and at the end:
-//! - nothing panics, in this process or in a child;
+//! - nothing panics on the scenario's thread or in a child, and no child
+//!   hangs; in the single and the long run (not the quick one, which shares
+//!   its process with other tests), no other thread panics either (the
+//!   relay's, the proxy's), and a scenario that runs too long is reported;
 //! - each phone's history keeps every entry it showed, under the same
 //!   number, with the same text, and an entry's state moves only forward
 //!   (`allowed`), across restarts and deaths too;
 //! - every text shown on the other phone is one the sender wrote, with the
-//!   same bytes, and is shown at most once;
+//!   same bytes, and is shown at most once; a phone shows each of its own
+//!   texts at most once;
 //! - once the network is calm: every text the sender wrote is either
 //!   `Delivered` and shown on the other phone exactly once, or reads
 //!   `NotDelivered` or `Cancelled` on the sender's phone (shown there at
-//!   most once); nothing stays queued or pending; the rounds report no error;
-//!   and a new text each way is delivered and shown once;
+//!   most once); every text `chat_send` reported recorded (also one whose
+//!   app then died) is in the sender's history; nothing stays queued or
+//!   pending; the rounds report no error; and a new text each way is
+//!   delivered and shown once. The aimed scenarios, where nothing gives a
+//!   text up, require `Delivered` for every text;
 //! - the relay never stored the plaintext canary.
 //!
 //! What the run cannot do without a change to the program's code, and so
@@ -45,8 +53,16 @@
 //! into that crate's own tests only), is not reachable from here; an entry's
 //! `timestamp_ms` reads the real clock too.
 //!
+//! What it leaves out though it could (see [`POINTS`]): deaths at the
+//! crash points whose names the program builds with `format!`
+//! (`refusal_after_mark`, `refusal_after_abandon`, `restart_after_mark`,
+//! `restart_after_abandon`) and deaths inside `cancel_text`,
+//! `reset_session` and `resolve_session_conflict`, which the scenario calls
+//! in its own process.
+//!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
-//! scenarios, in seconds. The long one is `#[ignore]`, best in release:
+//! scenarios, in about 20 s of a debug build. The long one is `#[ignore]`,
+//! best in release:
 //!
 //! ```text
 //! SOAK_MINUTES=150 SOAK_THREADS=4 cargo test -p mobile-ffi --release \
@@ -149,7 +165,8 @@ pub(super) enum Ev {
     Hold(Who, u16),
     /// The relay hands one held envelope back, at the end of the mailbox.
     Release(Who, u16),
-    /// The relay stores again an envelope this phone was ever sent.
+    /// The relay stores again an envelope once found in this phone's mailbox
+    /// between two steps.
     Replay(Who, u16),
     /// The phone's connection breaks at its n-th next frame.
     Break(Who, u8, Break),
@@ -177,10 +194,12 @@ pub(super) enum Ev {
     Reset(Who),
 }
 
-/// The network layer's crash points a round or a send can reach (grep
-/// `crash_point(` in `network/`); a point the step does not reach ends the
-/// child after the step. The points most rounds pass are listed more than
-/// once, so a death lands in the middle of a round more often.
+/// Crash points of the network layer a round or a send can reach (the
+/// literal names `crash_point(` takes in `network/`; those built with
+/// `format!` are left out, see the module documentation); a point the
+/// step does not reach ends the child after the step. The points most
+/// rounds pass are listed more than once, so a death lands in the middle of
+/// a round more often. Changing this list changes what every seed does.
 const POINTS: &[&str] = &[
     "after_page",
     "after_delete",
@@ -227,6 +246,10 @@ pub(super) struct Shape {
     pub cold: bool,
     /// How often faults come, 1 (rarely) to 4 (often).
     pub level: u64,
+    /// Whether every text must end `Delivered`: for scenarios with nothing
+    /// that gives a text up (no cancel, reset or conflict). Never drawn
+    /// from a seed; the aimed scenarios set it.
+    pub strict: bool,
 }
 
 pub(super) fn shape(seed: u64, steps: usize) -> Shape {
@@ -235,6 +258,7 @@ pub(super) fn shape(seed: u64, steps: usize) -> Shape {
         steps,
         cold: rng.below(4) == 0,
         level: 1 + rng.below(4),
+        strict: false,
     }
 }
 
@@ -578,6 +602,11 @@ struct World {
     errors: BTreeMap<String, u32>,
     /// What the run exercised, for the report.
     stats: BTreeMap<String, u64>,
+    /// Every text must end `Delivered` ([`Shape::strict`]).
+    strict: bool,
+    /// Whether a text was given up on purpose: a cancel, a reset, a
+    /// conflict resolved.
+    gave_up: bool,
     log: Vec<String>,
 }
 
@@ -608,17 +637,17 @@ fn key_of(pk: &[u8]) -> [u8; 32] {
     pk.try_into().unwrap()
 }
 
-/// Whether an entry may move from `old` to `new`. `Transmitted` goes back
-/// to `Pending` after a restart ("the relay has not accepted it in this
-/// process's lifetime"); a `Cancelled` text whose receipt is found becomes
-/// `Delivered`; `Delivered`, `NotDelivered` and `Received` are final.
+/// Whether an entry may move from `old` to `new`: only forward, as the
+/// history's own writer moves it (`chat::advance_in`); a `Cancelled` text
+/// whose receipt is found becomes `Delivered`; `Delivered`, `NotDelivered`
+/// and `Received` are final.
 fn allowed(old: S, new: S) -> bool {
     old == new
         || matches!(
             (old, new),
             (S::Queued, S::Pending | S::Transmitted | S::Delivered | S::NotDelivered | S::Cancelled)
                 | (S::Pending, S::Transmitted | S::Delivered | S::NotDelivered | S::Cancelled)
-                | (S::Transmitted, S::Pending | S::Delivered | S::NotDelivered | S::Cancelled)
+                | (S::Transmitted, S::Delivered | S::NotDelivered | S::Cancelled)
                 | (S::Cancelled, S::Delivered)
         )
 }
@@ -680,6 +709,8 @@ impl World {
             seen_hash: [HashSet::new(), HashSet::new()],
             errors: BTreeMap::new(),
             stats: BTreeMap::new(),
+            strict: shape.strict,
+            gave_up: false,
             log: Vec::new(),
         };
         for p in &w.phones {
@@ -800,6 +831,7 @@ impl World {
             }
             self.log.push(format!("{who:?} resolves a conflict"));
             self.count("conflicts resolved");
+            self.gave_up = true;
             if let Err(e) = self.phones[who.i()].dev().net.resolve_session_conflict(peer_pk.clone()) {
                 return fail("resolve-error", format!("{who:?} resolve_session_conflict: {e}"));
             }
@@ -814,6 +846,7 @@ impl World {
         let (me, peer) = (&self.phones[who.i()], &self.phones[who.other().i()]);
         let peer_texts: HashSet<&String> = peer.sent.values().chain(peer.maybe.values()).collect();
         let mut incoming = HashSet::new();
+        let mut outgoing = HashSet::new();
         for (i, e) in entries.iter().enumerate() {
             if e.seq != i as u64 + 1 {
                 return fail("seq-gap", format!("{who:?} entry {i} has seq {}", e.seq));
@@ -824,6 +857,12 @@ impl World {
             }
             if e.outgoing {
                 let app_id = e.app_id.clone();
+                if !outgoing.insert(app_id.clone()) {
+                    return fail(
+                        "shown-twice",
+                        format!("{who:?} shows its own text {} twice (seq {})", String::from_utf8_lossy(&app_id), e.seq),
+                    );
+                }
                 let ours = me.sent.get(&app_id).or_else(|| me.maybe.get(&app_id));
                 if ours != Some(&text) {
                     return fail(
@@ -909,8 +948,21 @@ impl World {
         if point != "after_step" {
             cmd.env("ARCIUM_NET_CRASH_AT", point);
         }
-        let out = cmd.output().unwrap();
+        let mut child = cmd.spawn().unwrap();
+        // A child that never ends is a hang of the program: kill it.
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(&dir);
+                return fail("child-hang", format!("{who:?} child at {point} still running after {CHILD_DEADLINE:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let out = child.wait_with_output().unwrap();
         let reached = !dir.join("after").exists();
+        let returned_ok = dir.join("ok").exists();
         let _ = std::fs::remove_dir_all(&dir);
         if out.status.signal() != Some(6) {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -927,7 +979,18 @@ impl World {
         }
         self.count("kills");
         if let Some((app_id, text)) = send {
-            self.phones[who.i()].maybe.insert(app_id, text);
+            // `chat_send` commits the entry before its first crash point
+            // (`chat_after_queue`): a death at any point it reached, or after
+            // it returned `Ok`, leaves the text recorded, and its history
+            // must keep it. Otherwise `chat_send` failed before recording:
+            // the text may be missing, but must never reach the peer unless
+            // it is in the history.
+            let p = &mut self.phones[who.i()];
+            if (reached && point != "after_step") || returned_ok {
+                p.sent.insert(app_id, text);
+            } else {
+                p.maybe.insert(app_id, text);
+            }
         }
         self.reopen(who);
         self.observe(who)
@@ -1037,6 +1100,7 @@ impl World {
                     let app_id = open[pick as usize % open.len()].clone();
                     self.clocks();
                     self.count("cancels");
+                    self.gave_up = true;
                     let peer = self.phones[who.other().i()].pk.clone();
                     if let Err(e) = self.phones[who.i()].dev().net.cancel_text(peer, app_id) {
                         return fail("cancel-error", format!("{who:?} cancel_text: {e}"));
@@ -1048,7 +1112,10 @@ impl World {
                 self.clocks();
                 let peer = self.phones[who.other().i()].pk.clone();
                 match self.phones[who.i()].dev().net.reset_session(peer) {
-                    Ok(()) => self.count("resets"),
+                    Ok(()) => {
+                        self.count("resets");
+                        self.gave_up = true;
+                    }
                     Err(e) => *self.errors.entry(format!("reset_session: {}", blank_numbers(&e.to_string()))).or_default() += 1,
                 }
                 self.observe(who)?;
@@ -1102,6 +1169,9 @@ impl World {
             let shown = self.phones[who.i()].shown.clone();
             for s in shown {
                 self.count(&format!("entries {:?}", s.state));
+                if s.state == S::NotDelivered && !self.gave_up {
+                    self.count("NotDelivered with no cancel, reset or conflict");
+                }
             }
         }
         let hits = self.relay.canary_hits + self.relay.handle().canary_hits();
@@ -1168,6 +1238,12 @@ impl World {
                 }
             }
             for s in me.shown.iter().filter(|s| s.outgoing) {
+                if self.strict && s.state != S::Delivered {
+                    return fail(
+                        "not-delivered",
+                        format!("{who:?}'s {} ends {:?} with nothing that gives it up", String::from_utf8_lossy(&s.app_id), s.state),
+                    );
+                }
                 let count = peer.shown.iter().filter(|e| !e.outgoing && e.text == s.text).count();
                 match s.state {
                     S::Delivered if count != 1 => {
@@ -1213,6 +1289,9 @@ fn short(text: &str) -> String {
 
 const CHILD_ENV: &str = "ARCIUM_SOAK_CHILD";
 
+/// Longest a child's step may take before it counts as a hang.
+const CHILD_DEADLINE: Duration = Duration::from_secs(120);
+
 /// The child of [`World::kill`]: opens one phone's store, runs one step,
 /// dies by `abort()` (at a crash point, or after the step).
 #[test]
@@ -1228,7 +1307,9 @@ fn soak_child() {
     device.net.set_now(Some(now));
     device.net.set_minute(Some(now / 60));
     if dir.join("app_id").exists() {
-        let _ = device.net.chat_send(read("peer"), read("app_id"), s("text"));
+        if device.net.chat_send(read("peer"), read("app_id"), s("text")).is_ok() {
+            std::fs::write(dir.join("ok"), b"").unwrap();
+        }
     } else {
         device.net.sync_conversations();
     }
@@ -1376,12 +1457,13 @@ fn aimed() -> Vec<(&'static str, Vec<Ev>)> {
     ]
 }
 
-/// On every `cargo test`, in seconds: two seeds with faults at the highest
-/// level (seed 1 starts cold), then the aimed scenarios.
+/// On every `cargo test`, in about 20 s of a debug build: two seeds with
+/// faults at the highest level (seed 1 starts cold), then the aimed
+/// scenarios.
 #[test]
 fn soak_quick() {
     for seed in [1u64, 3] {
-        let shape = shape(seed, 100);
+        let shape = shape(seed, 60);
         let events = generate(seed, shape);
         if let Err(f) = run(seed, shape, &events) {
             panic!("soak seed {seed} ({shape:?}) failed: {}: {}", f.kind, f.detail);
@@ -1392,18 +1474,59 @@ fn soak_quick() {
             steps: events.len(),
             cold: false,
             level: 1,
+            strict: true,
         };
-        if let Err(f) = run(0, shape, &events) {
+        let (r, tally) = run_tally(0, shape, &events);
+        if let Err(f) = r {
             panic!("aimed scenario \"{name}\" failed: {}: {}", f.kind, f.detail);
+        }
+        // A death must land where it is aimed: a crash point renamed or
+        // moved in the program would otherwise turn it into a restart.
+        for ev in &events {
+            if let Ev::Kill(_, i) | Ev::KillSend(_, i, _) = ev {
+                let point = POINTS[*i as usize % POINTS.len()];
+                let hit = tally.stats.get(&format!("kill hit {point}")).copied().unwrap_or(0);
+                assert!(hit > 0, "aimed scenario \"{name}\": the death at {point} was not reached");
+            }
         }
     }
 }
 
+/// Panics on threads other than the scenario's own (the relay's, the
+/// proxy's), recorded by [`watch_panics`]: `catch_unwind` sees only its own
+/// thread's.
+static OFF_THREAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Installs a panic hook that records the panics of every thread whose
+/// name does not start with `ours` (a panic there is caught and reported
+/// as a failure of its scenario) and prints nothing; returns the hook it
+/// replaced, to put back.
+fn watch_panics(ours: &'static str) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static> {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        if !name.starts_with(ours) {
+            OFF_THREAD
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{name}: {info}"));
+        }
+    }));
+    previous
+}
+
+fn off_thread_panics() -> Vec<String> {
+    std::mem::take(&mut *OFF_THREAD.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// One seed, or part of it (`SOAK_KEEP`: the indices of the events kept).
 #[test]
-#[ignore]
+#[ignore = "run on demand with SOAK_SEED (and SOAK_KEEP)"]
 fn soak_one() {
-    let seed = env_u64("SOAK_SEED").expect("SOAK_SEED");
+    let Some(seed) = env_u64("SOAK_SEED") else {
+        panic!("set SOAK_SEED to the seed to run");
+    };
     let steps = env_u64("SOAK_STEPS").unwrap_or(400) as usize;
     let shape = shape(seed, steps);
     let all = generate(seed, shape);
@@ -1414,23 +1537,33 @@ fn soak_one() {
     for (i, e) in events.iter().enumerate() {
         println!("{i:4} {e:?}");
     }
+    let previous = watch_panics(std::thread::current().name().unwrap_or("").to_string().leak());
     let (r, tally) = run_tally(seed, shape, &events);
+    std::panic::set_hook(previous);
     for (k, v) in &tally.stats {
         println!("stat {k}: {v}");
     }
     for (k, v) in &tally.errors {
         println!("round error x{v}: {k}");
     }
+    let off = off_thread_panics();
+    for p in &off {
+        println!("panic off the scenario's thread: {p}");
+    }
     match r {
-        Ok(()) => println!("seed {seed}: passed"),
+        Ok(()) if off.is_empty() => println!("seed {seed}: passed"),
+        Ok(()) => panic!("seed {seed}: {} panics off the scenario's thread", off.len()),
         Err(f) => panic!("seed {seed} failed: {}: {}", f.kind, f.detail),
     }
 }
 
 /// Seeds from `SOAK_FROM` (default 1000) on, on `SOAK_THREADS` threads, for
-/// `SOAK_MINUTES`; each failure is shrunk and reported with its seed.
+/// `SOAK_MINUTES`; each failure is shrunk and reported with its seed. A
+/// scenario still running after `SOAK_SLOW_SECONDS` (default 300) is
+/// reported as slow, and one still running when the others are done as a
+/// hang, with its seed.
 #[test]
-#[ignore]
+#[ignore = "hours long: run on demand with SOAK_MINUTES, best in release"]
 fn soak_long() {
     let minutes = env_u64("SOAK_MINUTES").unwrap_or(10);
     let threads = env_u64("SOAK_THREADS").unwrap_or(4);
@@ -1438,53 +1571,76 @@ fn soak_long() {
     let from = env_u64("SOAK_FROM").unwrap_or(1000);
     let stride = env_u64("SOAK_STRIDE").unwrap_or(1);
     let shrink_minutes = env_u64("SOAK_SHRINK_MINUTES").unwrap_or(10);
+    let slow = Duration::from_secs(env_u64("SOAK_SLOW_SECONDS").unwrap_or(300));
     let deadline = Instant::now() + Duration::from_secs(minutes * 60);
     let next = Arc::new(Mutex::new(from));
     let results = Arc::new(Mutex::new(Vec::<(u64, Shape, Fail, Option<Vec<usize>>)>::new()));
     let total = Arc::new(Mutex::new(Tally::default()));
     let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    // Quiet the panic messages of failing runs; each failure is reported.
-    std::panic::set_hook(Box::new(|_| {}));
-    let workers: Vec<_> = (0..threads)
-        .map(|_| {
-            let (next, results, done, total) = (next.clone(), results.clone(), done.clone(), total.clone());
-            std::thread::spawn(move || {
-                let mut kinds_shrunk = HashSet::new();
-                while Instant::now() < deadline {
-                    let seed = {
-                        let mut n = next.lock().unwrap();
-                        let s = *n;
-                        *n += stride;
-                        s
-                    };
-                    let shape = shape(seed, steps);
-                    let events = generate(seed, shape);
-                    let (r, tally) = run_tally(seed, shape, &events);
-                    total.lock().unwrap().add(tally);
-                    done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if let Err(f) = r {
-                        eprintln!("SOAK FAIL seed {seed} {shape:?}: {}: {}", f.kind, f.detail);
-                        // Shrink the first failure of each kind on this thread.
-                        let kept = kinds_shrunk.insert(f.kind.clone()).then(|| {
-                            shrink(seed, shape, &events, &f.kind, Duration::from_secs(shrink_minutes * 60))
-                        });
-                        if let Some(k) = &kept {
-                            let list: Vec<String> = k.iter().map(|i| i.to_string()).collect();
-                            eprintln!(
-                                "SOAK SHRUNK seed {seed} kind {}: {} of {} events: SOAK_KEEP={}",
-                                f.kind,
-                                k.len(),
-                                events.len(),
-                                list.join(",")
-                            );
+    // What each worker runs now: (seed, since when, shrinking).
+    let current = Arc::new(Mutex::new(vec![None::<(u64, Instant, bool)>; threads as usize]));
+    // Failing runs are reported by their seed; only other threads' panics
+    // are recorded (and reported below).
+    let previous = watch_panics("soak-worker-");
+    let workers: Vec<_> = (0..threads as usize)
+        .map(|n| {
+            let (next, results, done, total, current) =
+                (next.clone(), results.clone(), done.clone(), total.clone(), current.clone());
+            std::thread::Builder::new()
+                .name(format!("soak-worker-{n}"))
+                .spawn(move || {
+                    let mut kinds_shrunk = HashSet::new();
+                    while Instant::now() < deadline {
+                        let seed = {
+                            let mut n = next.lock().unwrap();
+                            let s = *n;
+                            *n += stride;
+                            s
+                        };
+                        let shape = shape(seed, steps);
+                        let events = generate(seed, shape);
+                        current.lock().unwrap()[n] = Some((seed, Instant::now(), false));
+                        let (r, tally) = run_tally(seed, shape, &events);
+                        total.lock().unwrap().add(tally);
+                        done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if let Err(f) = r {
+                            eprintln!("SOAK FAIL seed {seed} {shape:?}: {}: {}", f.kind, f.detail);
+                            // Shrink the first failure of each kind on this thread.
+                            current.lock().unwrap()[n] = Some((seed, Instant::now(), true));
+                            let kept = kinds_shrunk.insert(f.kind.clone()).then(|| {
+                                shrink(seed, shape, &events, &f.kind, Duration::from_secs(shrink_minutes * 60))
+                            });
+                            if let Some(k) = &kept {
+                                let list: Vec<String> = k.iter().map(|i| i.to_string()).collect();
+                                eprintln!(
+                                    "SOAK SHRUNK seed {seed} kind {}: {} of {} events: SOAK_KEEP={}",
+                                    f.kind,
+                                    k.len(),
+                                    events.len(),
+                                    list.join(",")
+                                );
+                            }
+                            results.lock().unwrap().push((seed, shape, f, kept));
                         }
-                        results.lock().unwrap().push((seed, shape, f, kept));
+                        current.lock().unwrap()[n] = None;
                     }
-                }
-            })
+                })
+                .unwrap()
         })
         .collect();
     let started = Instant::now();
+    let report_slow = |label: &str| -> Vec<u64> {
+        let mut stuck = Vec::new();
+        for (n, c) in current.lock().unwrap().iter().enumerate() {
+            if let Some((seed, since, shrinking)) = c {
+                if !shrinking && since.elapsed() > slow {
+                    eprintln!("SOAK {label} worker {n} seed {seed} running for {} s", since.elapsed().as_secs());
+                    stuck.push(*seed);
+                }
+            }
+        }
+        stuck
+    };
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_secs(60).min(deadline.saturating_duration_since(Instant::now())));
         eprintln!(
@@ -1493,18 +1649,33 @@ fn soak_long() {
             started.elapsed().as_secs(),
             results.lock().unwrap().len()
         );
+        report_slow("SLOW");
     }
-    for w in workers {
-        let _ = w.join();
+    // The last runs and their shrinking finish; a worker that does not is
+    // a hang, reported by its seed and left behind.
+    let grace = Instant::now() + slow + Duration::from_secs(shrink_minutes * 60);
+    while workers.iter().any(|w| !w.is_finished()) && Instant::now() < grace {
+        std::thread::sleep(Duration::from_secs(1));
     }
-    let _ = std::panic::take_hook();
+    let hung = if workers.iter().any(|w| !w.is_finished()) {
+        report_slow("HANG")
+    } else {
+        Vec::new()
+    };
+    for w in workers.into_iter().filter(|w| w.is_finished()) {
+        w.join().expect("a worker panicked outside its scenario");
+    }
+    std::panic::set_hook(previous);
+    let off = off_thread_panics();
     let results = results.lock().unwrap();
     eprintln!(
-        "SOAK DONE {} scenarios ({} steps each) in {} s; {} failed",
+        "SOAK DONE {} scenarios ({} steps each) in {} s; {} failed, {} hung, {} panics off the scenarios' threads",
         done.load(std::sync::atomic::Ordering::SeqCst),
         steps,
         started.elapsed().as_secs(),
-        results.len()
+        results.len(),
+        hung.len(),
+        off.len()
     );
     let total = total.lock().unwrap();
     for (k, v) in &total.stats {
@@ -1516,5 +1687,14 @@ fn soak_long() {
     for (seed, shape, f, kept) in results.iter() {
         eprintln!("  seed {seed} {shape:?}: {}: {} (shrunk: {kept:?})", f.kind, f.detail);
     }
-    assert!(results.is_empty(), "{} scenarios failed", results.len());
+    for p in off.iter().take(20) {
+        eprintln!("  panic off the scenarios' threads: {p}");
+    }
+    assert!(
+        results.is_empty() && hung.is_empty() && off.is_empty(),
+        "{} scenarios failed, {} hung, {} panics off the scenarios' threads",
+        results.len(),
+        hung.len(),
+        off.len()
+    );
 }

@@ -2364,3 +2364,7 @@ D-405 (2026-12-15, OWNER task in session `013Fd9w2PYNomYHuDbwn8zGF` ("Arcium 1.1
 - No real code bug found: nothing deferred as a bug. Observations, nothing changed: one `mobile-ffi` full-suite failure under load (`send_refusal`) did not repeat alone (4 of 4 passed); the `read_frame` doc (relay `protocol.rs:235-236`) is imprecise, no effect.
 - Not done, for time: mutation of the messaging switch, removal, helpers, beside and legacy files (132 mutants) and of `mobile-ffi` `handshake.rs` and `wire.rs` (too slow). The fuzz targets lived only in the copy (a PR would add the `libfuzzer-sys` dependency: the Owner's word).
 - Asked of the Owner: «Мерж N» for each ready PR of #330–#335 (separate files; any order).
+
+D-406 (2026-12-15, OWNER «Мерж 329» in session `013Fd9w2ia6ot7UAPp3ozZPq` (Arcium 1.11); AGENT record of "Arcium 1.11" otherwise).
+- PR #329 merged by `repo-change-protocol` §7: fresh read (open, ready, `clean`, head `174d2a9f088c8bed27c24a4b578b52d0a8b441c6`, base `963b24b` = `main`); 6 of 6 check runs success on that head (the required set); merge commit pinned to the head. **`main` = `40bab7cc401b13d99a5897ab1fcb895d14a4d8a5`** (parents `963b24b`, `174d2a9`; diff: `docs/SECURITY-FINDINGS.md` only, +65/−2), verified by a fresh fetch. Branch kept.
+- Open PRs after it: #330–#335 (Arcium 1.12's, D-405); none from 1.11. #330–#335 are now one merge behind `main`; each needs `update-branch` before its merge (§7 step 3), whichever chat the Owner names.

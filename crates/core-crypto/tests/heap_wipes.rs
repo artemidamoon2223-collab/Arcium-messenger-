@@ -13,7 +13,9 @@
 //! back to the system allocator, for a byte string the test chose (the
 //! "needle"). A buffer that was wiped before it was freed holds zeros; one
 //! that was not still holds the needle, and the test fails. The block is
-//! read while it is still allocated, so nothing reads freed memory. This is
+//! read while it is still allocated, so nothing reads freed memory; and the
+//! allocator fills every block with zeros when it hands it out, so no byte
+//! it reads was left unwritten (the spare capacity of a `Vec`, for one). This is
 //! test code only: the library is built as it ships (its unit tests swap in
 //! a counting `Zeroizing`, this binary does not), and no library code
 //! changes.
@@ -25,9 +27,9 @@
 //!   cannot be observed this way, and no test here claims them);
 //! - a block that is never freed while the thread is armed;
 //! - copies the allocator does not see, such as pages the system later
-//!   swaps or a block grown in place by `realloc` (this allocator keeps the
-//!   default `realloc`, which allocates, copies and frees through it, so a
-//!   moved block is searched);
+//!   swaps. (This allocator keeps the default `realloc`, which allocates,
+//!   copies and frees through it, so the old block of a grown buffer is
+//!   searched; `System` alone might grow a block in place);
 //! - that the bytes of the needle are the only secret in the buffer: each
 //!   test searches for one known string, and a buffer is either wiped as a
 //!   whole or not at all by `Zeroizing`.
@@ -53,13 +55,22 @@ thread_local! {
 
 struct SearchingAllocator;
 
-// SAFETY: every call is forwarded to `System` with the same arguments; the
-// only addition reads `layout.size()` bytes of a block that is still
-// allocated, before it is freed.
+// SAFETY: every call is forwarded to `System` with the same arguments. The
+// additions: `alloc` writes zeros over the whole block it returns, which is
+// its own to write; `dealloc` reads `layout.size()` bytes of a block that is
+// still allocated, before it is freed, and every one of those bytes was
+// written (by `alloc` at least).
 unsafe impl GlobalAlloc for SearchingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwarded unchanged.
-        unsafe { System.alloc(layout) }
+        // SAFETY: forwarded unchanged; a zeroed block is a valid result of
+        // `alloc`, and `layout.size()` bytes from a non-null result are ours.
+        unsafe {
+            let ptr = System.alloc(layout);
+            if !ptr.is_null() {
+                ptr.write_bytes(0, layout.size());
+            }
+            ptr
+        }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -68,7 +79,8 @@ unsafe impl GlobalAlloc for SearchingAllocator {
             let len = NEEDLE_LEN.with(Cell::get);
             let needle = NEEDLE.with(Cell::get);
             // SAFETY: `ptr` is a live block of `layout.size()` bytes that this
-            // allocator handed out; it is read before it is freed.
+            // allocator handed out and zeroed (`alloc`); it is read before it
+            // is freed.
             let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
             if len > 0 && block.windows(len).any(|w| w == &needle[..len]) {
                 HITS.with(|h| h.set(h.get() + 1));

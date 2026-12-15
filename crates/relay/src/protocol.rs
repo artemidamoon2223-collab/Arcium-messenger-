@@ -592,4 +592,87 @@ mod tests {
         ));
         assert!(read_frame(&mut [].as_slice()).unwrap().is_none());
     }
+
+    /// A frame of exactly `MAX_FRAME` bytes is written and read back: the
+    /// limit is inclusive (`len <= MAX_FRAME`, module comment), and the
+    /// relay builds FETCH pages up to it. Found by mutation testing: only a
+    /// frame one byte over the limit was tried, so a `write_frame` that also
+    /// refused the limit itself passed every test.
+    #[test]
+    fn a_frame_of_exactly_the_limit_passes_both_ways() {
+        let body = vec![0xA5u8; MAX_FRAME];
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &body).expect("a frame of the limit is written");
+        assert_eq!(wire.len(), 4 + MAX_FRAME);
+        let back = read_frame(&mut wire.as_slice()).expect("and read").expect("a frame");
+        assert!(back == body, "the frame reads back unchanged");
+    }
+
+    /// Every error answer decodes to itself, whatever the request. Found by
+    /// mutation testing: only `Unauthorized` was decoded, so a decoder that
+    /// had lost the `TooLarge` code (it then reads as malformed) passed
+    /// every test.
+    #[test]
+    fn every_error_answer_round_trips() {
+        let reqs = [
+            Request::GetBundle { owner: [2; 32] },
+            Request::Send {
+                recipient: [3; 32],
+                envelope: vec![7; 10],
+            },
+            Request::Fetch {
+                recipient: [4; 32],
+                max: 10,
+            },
+        ];
+        for code in [
+            ErrorCode::BadRequest,
+            ErrorCode::TooLarge,
+            ErrorCode::Full,
+            ErrorCode::Unauthorized,
+        ] {
+            let answer = Response::Error(code);
+            for r in &reqs {
+                assert_eq!(Response::decode(r, &answer.encode()).unwrap(), answer, "{code:?}");
+            }
+        }
+    }
+
+    /// NOT_FOUND answers only GET_BUNDLE: to any other request the same byte
+    /// is malformed. Found by mutation testing: a decoder that accepted it
+    /// for every request passed every test.
+    #[test]
+    fn not_found_answers_only_get_bundle() {
+        let not_found = Response::NotFound.encode();
+        let others = [
+            Request::PutBundle {
+                owner: [1; 32],
+                bundle: vec![9; 4],
+            },
+            Request::Send {
+                recipient: [3; 32],
+                envelope: vec![7; 10],
+            },
+            Request::Fetch {
+                recipient: [4; 32],
+                max: 10,
+            },
+            Request::Delete {
+                recipient: [5; 32],
+                seqs: vec![1],
+            },
+            Request::FetchAfter {
+                recipient: [6; 32],
+                after: 1,
+                max: 3,
+            },
+            Request::Auth {
+                owner: [7; 32],
+                tag: [8; 32],
+            },
+        ];
+        for r in &others {
+            assert!(Response::decode(r, &not_found).is_err(), "{r:?}");
+        }
+    }
 }

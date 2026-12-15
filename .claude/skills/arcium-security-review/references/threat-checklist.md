@@ -20,7 +20,7 @@ version 3, `x3dh_initiate_for` and `x3dh_respond_for`; `x3dh.rs` is version
 `refusal_mac.rs`; in `crates/mobile-ffi/src/`, `lib.rs` (the `ArciumCore`
 entry points, among them `establish_session_*`, `maintain_prekeys`,
 `make_handshake_refusal`, `identity_dh`), `handshake.rs` (the version-3
-wire structures, the bundle and `INITIATOR_HANDSHAKE_V3` with their lengths
+wire structures `PREKEY_BUNDLE_V3` and `INITIATOR_HANDSHAKE_V3` with their lengths
 `PREKEY_BUNDLE_LEN` and `INITIATOR_HANDSHAKE_LEN`, the version and suite
 check both go through (`WIRE_VERSION`) and each one's flag check, the
 low-order check, `HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey
@@ -153,7 +153,8 @@ Where: `crates/core-protocol/src/` — `durable.rs`, `checkpoint.rs`,
 ## 3. Identity
 
 Where: `crates/mobile-ffi/src/contacts.rs`,
-`crates/mobile-ffi/src/identity.rs`, `crates/core-crypto/src/x3dh.rs`, the
+`crates/mobile-ffi/src/identity.rs`, `crates/core-crypto/src/x3dh_v2.rs`
+(`PinnedIdentity`), `crates/core-crypto/src/x3dh.rs`, the
 Android contact-card and add-contact code. Specification:
 `docs/NET-MESSAGING.md` §2, and §6a of the S2-B2 specification for removal.
 

@@ -234,11 +234,16 @@ fn the_combined_creation_of_an_invalid_session_is_refused_as_invalid() {
 }
 
 /// A refused combined creation names the record that was already there:
-/// a record of `new.extra` by its index there, and the initial outbound
-/// handshake or a record of the first message, neither of which can exist
-/// without a session, as an inconsistent store. Nothing is written. Found
-/// by mutation testing: only a taken session was tried here, so changes to
-/// how these conflicts are told apart passed every test.
+/// a record of `new.extra` by its index there; a stored initial outbound
+/// handshake, or a send-id record already stored under the client id, as
+/// an inconsistent store (send-id records outlive sessions, so a reused
+/// client id meets one; see `create_session_with_first`). Nothing is
+/// written. Found by mutation testing: only a taken session was tried
+/// here, so changes to how these conflicts are told apart passed every
+/// test. Not tried: the first message's outbox record (side index
+/// `records`), whose key comes from the message id of the wire this call
+/// encrypts; so `index >= records` changed to `index > records` still
+/// passes.
 #[test]
 fn a_refused_combined_creation_names_the_record_that_was_there() {
     // `new.extra` of one record and of two, the conflict at each position.

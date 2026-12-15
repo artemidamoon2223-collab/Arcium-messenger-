@@ -1642,6 +1642,25 @@ mod tests {
         assert_absent(&other, "second");
     }
 
+    /// `rollback` reports the result of `ROLLBACK` instead of swallowing it:
+    /// once SQLite has ended the transaction on its own, it is an error, and
+    /// nothing written in the transaction is kept (the doc of
+    /// [`StoreTransaction::rollback`]). Found by mutation testing: a
+    /// `rollback` that returned `Ok(())` without running `ROLLBACK` passed
+    /// every test, because dropping the handle rolls the writes back too.
+    ///
+    /// SIMULATION: as in `writes_after_sqlite_ended_the_transaction_are_refused`,
+    /// SQLite's own rollback is imitated with a raw `ROLLBACK`.
+    #[test]
+    fn rollback_after_sqlite_ended_the_transaction_is_an_error() {
+        let mut store = EncryptedStore::open_in_memory(random_key()).unwrap();
+        let tx = store.transaction().unwrap();
+        tx.put("first", b"1").unwrap();
+        tx.tx.execute_batch("ROLLBACK").unwrap();
+        assert!(tx.rollback().is_err(), "a rollback with no transaction open must say so");
+        assert_absent(&store, "first");
+    }
+
     const ROLLBACK_CHILD_ENV_PATH: &str = "CORE_STORAGE_S1_ROLLBACK_CHILD_PATH";
 
     /// Child role: makes `ROLLBACK` genuinely fail with `SQLITE_NOMEM`, then

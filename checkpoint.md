@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-15 (after D-378), by the Builder chat "Arcium 1.10" (013Fd9w31pvoWVYrVSTyQgGd), which took over (D-378); read D-375, D-376, D-378 after D-165..168
+Updated: 2026-12-15 (after D-383), by the Builder chat "Arcium 1.10" (013Fd9w31pvoWVYrVSTyQgGd), which took over (D-378); read D-375, D-376, D-378 after D-165..168
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -27,7 +27,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- No open PR. Builder: "Arcium 1.10" (took over, D-378); its task: step 5, plan sent to the Owner, waiting for «Да». Version 3 steps 1-4 merged (#317 design, #318 floor, #319/#320 core-crypto, #321 the switch, D-375). Next: step 5 (NET-MESSAGING, S2-B2 sizes, tracker R-41), its own PRs on the Owner's word. Open Owner questions from #321: N-1 (overdue note on a rarely syncing phone, options O1-O5), S-3 (notice after the update), the fault-fixture dev-dependency, G-2 (two core-crypto items of #320); `.claude` checklist names need the Owner's word. Р74 б: "delete for everyone" and disappearing messages in a separate update right after version 3.
+- Open PRs: #322 (NET-MESSAGING, head `e34da2b`, green, ready) and #323 (S2-B2 and design notes, head `626a8dc`, green, ready; merges after #322); waiting for «Мерж 322». PR C (tracker) drafted at `47d07d1` in a local worktree, §9 check running. Builder "Arcium 1.10" (D-378); plan approved (D-379). Check-in trigger `trig_01CWmSXdKtBAmuFrJZcGzukS` at 02:49 UTC. Version 3 steps 1-4 merged (#317 design, #318 floor, #319/#320 core-crypto, #321 the switch, D-375). Next: step 5 (NET-MESSAGING, S2-B2 sizes, tracker R-41), its own PRs on the Owner's word. Open Owner questions from #321: N-1 (overdue note on a rarely syncing phone, options O1-O5), S-3 (notice after the update), the fault-fixture dev-dependency, G-2 (two core-crypto items of #320); `.claude` checklist names need the Owner's word. Р74 б: "delete for everyone" and disappearing messages in a separate update right after version 3.
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chat of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.
 - Version 3 code order (design section 15): floor and hold («Р66 б») → core-crypto → the switch → NET-MESSAGING and tracker. Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.

@@ -2247,3 +2247,7 @@ D-382 (2026-12-15, AGENT record of "Arcium 1.10").
 - #322: fresh fact check (Opus) — added claims accurate, no blocker; 6 findings and 7 stale passages fixed in `e34da2b38e633f9265c7d454539b1d607e124cb8` (pushed; PR body updated).
 - #323: fresh fact check (Opus) — added claims accurate; 3 should-fix and 4 nits fixed in `626a8dcb313b86be644f57a1c6f5f972fafed568` (pushed; body says #322 merges first).
 - PR C draft: written by a subagent (Opus) in its own worktree, committed locally `47d07d19dad82c2ba07a51b9fd34f53a4193acf9` (not pushed): "Update 2026-12-15: version 3, R-41 partial, R-49 … R-53" at `fb8416e` — R-41 PARTIAL, R-31 narrowed, new rows R-49 (N-1), R-50 (S-3), R-51 (G-7), R-52 (A-2), R-53 (R320-1), notes on earlier rows. The §9 fresh-agent check (Opus, read-only) is running; the PR opens only after its findings are fixed.
+
+D-383 (2026-12-15, AGENT record of "Arcium 1.10").
+- #322 head `e34da2b38e633f9265c7d454539b1d607e124cb8`: 6 of 6 check runs success (arcium-test, action-pins, ts-crypto, core-rust, qc-unit, arcium-build); marked ready, `clean`. #323 head `626a8dcb313b86be644f57a1c6f5f972fafed568`: 6 of 6 success; ready, `clean`. Not merged. Asked of the Owner: «Мерж 322» (then «Мерж 323»; #323 cites #322).
+- PR C: §9 check still running; not opened.

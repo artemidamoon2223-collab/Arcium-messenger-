@@ -1,5 +1,10 @@
 # Home Deploy Checklist — Arcium PSI
 
+> **Do not deploy.** By the Owner's decision of 2026-12-15 (journal D-410; tracker
+> `docs/SECURITY-FINDINGS.md`, row F-4, its note of that date at `78e6f0d`), the PSI
+> program is not to be deployed anywhere, devnet included, until a separate fix. The
+> steps below describe that later deploy; do not carry them out before then.
+
 Not yet performed; steps below are unverified until the first deploy.
 
 Steps that require Anchor CLI + Solana CLI + open network. Cannot be done in the CI sandbox.

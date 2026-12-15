@@ -145,6 +145,45 @@ fn a_receive_committed_meanwhile_makes_recording_beside_conflict() {
     assert!(p.am.has_received(&mut p.a, p.alice_pk, ALICE_HANDLE).unwrap());
 }
 
+/// Alice's handle is rewritten to name another peer after the recording
+/// classified her session: the recording checks the handle again inside its
+/// transaction, finds it changed and writes nothing. Through this module a
+/// handle record goes only together with its session record, so only a
+/// damaged record or a write from outside the module changes the handle
+/// alone.
+#[test]
+fn a_handle_changed_meanwhile_makes_recording_beside_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = file_peers(dir.path());
+    let carol = pair().alice_pk;
+    let path = dir.path().join("a.db");
+    crate::messaging::race_hook::set(move || {
+        let db = EncryptedStore::open(&path, KEY).unwrap();
+        db.put(&handle_key(ALICE_HANDLE), &encode_handle(&carol)).unwrap();
+    });
+    let session = p.a.get(&session_storage_key(&p.bob_pk)).unwrap();
+    assert!(matches!(
+        p.beside(b"hs"),
+        Err(MessagingError::Conflict(Conflict::RecordChanged))
+    ));
+    assert_eq!(p.beside_record(), None, "no handshake recorded");
+    assert_eq!(p.a.get(&session_storage_key(&p.bob_pk)).unwrap(), session, "session kept");
+}
+
+/// Recording the handshake that is already recorded commits nothing: a
+/// commit fault scripted before the repeat is still waiting for the next
+/// write, which is the recording of another handshake.
+#[test]
+fn recording_the_same_handshake_again_commits_nothing() {
+    let mut p = memory_peers();
+    p.beside(b"hs1").unwrap();
+    test_hooks::inject(CommitFault::NotCommitted);
+    p.beside(b"hs1").unwrap();
+    assert_eq!(p.beside_record(), Some(hs(&p.bob_pk, b"hs1")));
+    assert!(matches!(p.beside(b"hs2"), Err(MessagingError::NotCommitted(_))));
+    assert_eq!(p.beside_record(), Some(hs(&p.bob_pk, b"hs1")), "the fault rolled it back");
+}
+
 #[test]
 fn the_message_that_confirms_the_session_deletes_the_handshake_beside_it() {
     let mut p = memory_peers();
@@ -225,6 +264,21 @@ fn removing_or_forgetting_the_session_takes_the_handshake_beside_it() {
     let foreign = encode_provisional(&hs(&carol, b"other")).unwrap();
     p.a.put(&provisional_key(ALICE_HANDLE), &foreign).unwrap();
     p.am.remove_session(&mut p.a, p.alice_pk, ALICE_HANDLE).unwrap();
+    assert_eq!(p.a.get(&provisional_key(ALICE_HANDLE)).unwrap(), *foreign);
+}
+
+/// Forgetting a peer keeps another peer's handshake recorded under the same
+/// handle (a colliding handle), as removing the session does: it is not
+/// this peer's to delete.
+#[test]
+fn forgetting_a_peer_keeps_another_peers_handshake_under_its_handle() {
+    let mut p = memory_peers();
+    let carol = pair().alice_pk;
+    let foreign = encode_provisional(&hs(&carol, b"other")).unwrap();
+    p.a.put(&provisional_key(ALICE_HANDLE), &foreign).unwrap();
+    let bob = p.bob_pk;
+    p.am.forget_peer(&mut p.a, ALICE_HANDLE, &bob, &[]).unwrap();
+    assert!(p.a.get(&session_storage_key(&bob)).is_err(), "the peer is forgotten");
     assert_eq!(p.a.get(&provisional_key(ALICE_HANDLE)).unwrap(), *foreign);
 }
 

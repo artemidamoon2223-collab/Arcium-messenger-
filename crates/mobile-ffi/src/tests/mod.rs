@@ -1728,3 +1728,6 @@ mod switch;
 mod failed_first;
 mod version_floor;
 mod rekey;
+// Kills child processes by abort(): Unix only, as `network_crash`.
+#[cfg(unix)]
+mod soak;

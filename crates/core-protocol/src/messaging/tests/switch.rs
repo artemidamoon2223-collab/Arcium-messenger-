@@ -211,6 +211,25 @@ fn a_damaged_outbox_record_still_leaves_its_text_abandoned() {
     );
 }
 
+/// A damaged outbox record gives up only the text it names: the send-id
+/// record of a text already acknowledged, of the same peer, keeps saying
+/// so.
+#[test]
+fn a_damaged_outbox_record_gives_up_only_its_own_text() {
+    let Before {
+        mut p, pending, acked,
+    } = before();
+    p.a.put(&outbox_key(&p.bob_pk, &pending.message_id), b"not a record")
+        .unwrap();
+    p.am.retire_for_switch(&mut p.a, &[], &[], SWITCHED).unwrap();
+    assert_eq!(
+        p.am.prior_send(&mut p.a, &p.bob_pk, b"acked").unwrap(),
+        Some(SendOutcome::AlreadyAcknowledged {
+            message_id: acked.message_id
+        })
+    );
+}
+
 /// The namespaces named for the switch are exactly the ones this module
 /// writes: every key function of `records.rs` lands in one of them, and no
 /// namespace is both kept and deleted.

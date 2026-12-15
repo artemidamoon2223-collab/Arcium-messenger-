@@ -2273,6 +2273,56 @@ mod tests {
         assert!(store.records.is_empty(), "nothing was written");
     }
 
+    /// `commit_with` reports a side precondition that fails by its position
+    /// in `side`, which callers match on (in `messaging.rs`, a conflict at
+    /// side index 0 or 1 is a duplicate message). Found by mutation testing:
+    /// the step from the store's write index (the session record is 0) to the
+    /// side index was never checked, so `index - 1` turned into `index + 1`
+    /// or `index / 1` passed every test.
+    #[test]
+    fn a_side_conflict_names_the_side_write_that_conflicted() {
+        let p = pair();
+        let mut store = FakeStore::default();
+        let mut s = DurableSession::create(&mut store, p.alice, SessionRole::Initiator, p.alice_pk)
+            .unwrap();
+        let taken = SideWrite::insert("taken:1".into(), Zeroizing::new(vec![1])).unwrap();
+        let staged = s.stage_encrypt(b"x").unwrap();
+        s.commit_with(&mut store, staged, &[taken]).unwrap();
+        for at in 0..2 {
+            let mut side = vec![SideWrite::require_absent("free:1".into()).unwrap()];
+            side.insert(at, SideWrite::require_absent("taken:1".into()).unwrap());
+            let staged = s.stage_encrypt(b"y").unwrap();
+            let result = s.commit_with(&mut store, staged, &side);
+            assert!(
+                matches!(result, Err(CommitError::SideConflict { index, .. }) if index == at),
+                "the conflict is reported at side index {at}"
+            );
+        }
+    }
+
+    /// A transition staged on one unsaved session cannot be stored by
+    /// another through `create_staged`, even though both are at generation
+    /// 0: only the instance tells them apart. Nothing is written. Found by
+    /// mutation testing: with `||` turned into `&&` in that check, the
+    /// transition of another instance was stored, and no test noticed.
+    #[test]
+    fn a_transition_staged_on_another_unsaved_session_is_refused() {
+        let unsaved = || {
+            let p = pair();
+            DurableSession::unsaved(p.alice, SessionRole::Initiator, p.alice_pk).unwrap()
+        };
+        let staging = unsaved();
+        let other = unsaved();
+        let staged = staging.stage_encrypt(b"the first message").unwrap();
+        assert_eq!(staged.base_generation, 0);
+        let mut store = FakeStore::default();
+        assert!(matches!(
+            DurableSession::create_staged(&mut store, other, staged, &[]),
+            Err(OpenError::StaleTransition)
+        ));
+        assert!(store.records.is_empty(), "nothing was written");
+    }
+
     /// The first-message path releases plaintext only through a successful
     /// promotion, and a rejected promotion returns none.
     #[test]

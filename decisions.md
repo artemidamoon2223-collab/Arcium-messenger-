@@ -2269,3 +2269,7 @@ D-387 (2026-12-15, OWNER «Мерж 324» in session `013Fd9w31pvoWVYrVSTyQgGd`;
 - **Step 5 of the version-3 design is done** (#322, #323, #324). No open PR from this chat.
 - Next by the Owner's decisions (D-379, D-359): the small `.claude/` PR (version-2 names in `threat-checklist.md:19-20`, `qc.py:73-74`; rung 3, the Owner's word asked before it starts); the tests-only G-2 PR; N-1 code fix (options O1-O5) later; S-3 with the release preparation; then the update with "delete for everyone" and disappearing messages (Р74 б), design first. Also noticed: stale comments `crates/mobile-ffi/src/tests/legacy_upgrade.rs:1-4` and `crates/relay/src/protocol.rs:141-143`.
 - For the Owner, any time: delete merged branches (`docs/net-messaging-v3`, `docs/storage-v3-notes`, `docs/tracker-2026-12-15`, plus the earlier list); archive the Arcium 2 chat of #321.
+
+D-388 (2026-12-15, OWNER «Да, без Arcium 2» in session `013Fd9w31pvoWVYrVSTyQgGd`, the answer to "start the small PR in the rules (`.claude/`: version-2 names)?"; AGENT record of "Arcium 1.10" otherwise).
+- OWNER: start the `.claude/` PR (rung 3, AGENT_CONTROL); no Arcium 2 for it.
+- PR **#325** (draft) `rules/v3-names`, head `e365512319667180c201a7f95001d350b95ed99b` on `main` `73da608`: `threat-checklist.md` §1 "Where" names the version-3 files and structures (no longer the removed `PREKEY_BUNDLE_V2`/`INITIATOR_HANDSHAKE_V2`); `qc.py:73-74` comment says version 3. qc unit tests `Ran 86 tests` `OK`; classify → AGENT_CONTROL. Fresh-agent weakening check (model "opus") running. Subscribed.

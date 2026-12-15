@@ -2225,3 +2225,9 @@ D-376 (2026-12-15, OWNER order in session `013Fd9vzfcTGEYfnSvpAZLrc`, verbatim: 
 D-377 (2026-12-15, AGENT record of "Arcium 1.9"; its last entry).
 - "Arcium 1.10" created with `create_session`: `session_013Fd9w31pvoWVYrVSTyQgGd`, model "opus" named explicitly (no effort passed), this environment ("Arcium-messenger", `env_01Xs2ejvwmYvRiAeFgDUEPd9`), Arcium-messenger- at `main`. Its first message: read CLAUDE.md, `repo-change-protocol`, the checkpoint, D-165..168, D-359, D-360, D-362..D-377; verify `main` `fb8416e` and no open PR; take over the journal (first entry D-378) and the board; task step 5 (D-376), plan and the open questions to the Owner first, start only on «Да».
 - 1.9 changes nothing from here on (the Owner's order in D-376).
+
+D-378 (2026-12-15, AGENT record of the Builder "Arcium 1.10", `session_013Fd9w31pvoWVYrVSTyQgGd`, created by "Arcium 1.9" per D-376/D-377; no Owner word in this chat yet).
+- Took over the journal and the board. Read: CLAUDE.md, `repo-change-protocol`, the checkpoint, D-165..D-168, D-359, D-360, D-362..D-377.
+- Verified fresh: `origin/main` = `fb8416eefacd56a49878a9fa5af3bda1e0e7021a` (matches D-375/D-376), and this chat's working tree HEAD is the same SHA; open PRs: 0 (`gh api .../pulls?state=open`); `continuity` was `0880e62` before this entry.
+- Spot-checked the stale texts D-376 names, on `fb8416e`: `docs/NET-MESSAGING.md:529`, `:1037`, `:1685`, `:1688` still say 32,648; no "type 9"/REKEY text found; `docs/S2-B2-DURABLE-MESSAGING.md` table row `session:v1/<peer>` still says `SESSION_CHECKPOINT_V1`; tracker R-41 still "accepted until version 3", newest section "Update 2026-12-09". `docs/PQ-REKEY-V3-DESIGN.md` status line says step 5 is not done.
+- Next: the plan of step 5 and the open questions of D-376 to the Owner, one list with a recommendation each; nothing changed in the repository before the Owner's «Да».

@@ -7,9 +7,9 @@
 //! own code (`generator.rs`, run by `generate.sh` in a checkout of the
 //! commit) with legitimate peers only. Each test opens copies of them with
 //! this build, exactly as an upgraded installation would. (Until the switch
-//! these tests showed how a version-1 build retired such a session for a
-//! new first contact; a build of version 2 or later retires every
-//! version-1 session at once instead, so that path is never reached.)
+//! to version 2 these tests showed how a version-1 build retired such a
+//! session for a new first contact; a build of version 2 or later retires
+//! every version-1 session at once instead, so that path is never reached.)
 //!
 //! - T1 (`t1-*`): Bob's old build stored a responder session for Alice's
 //!   genuine handshake, and no message from her ever reached it. A text Bob

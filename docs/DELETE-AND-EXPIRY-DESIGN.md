@@ -1,11 +1,15 @@
 # "Delete for everyone" and disappearing messages: design
 
-**Status: DRAFT, not approved. Nothing here is implemented.** It is the
-design the Owner asked for before the separate update that follows
-version 3 (Owner decision Р74 б, continuity journal D-359: "a separate
-update right after version 3, while the Owner is the only user; each still
-needs its own design, reviews and the Owner's word"). Owner decisions
-pending: **Р76, Р77, Р78, Р79, Р80, Р81, Р82, Р83, Р84** (section 13).
+**Status: design with the Owner's decisions taken; nothing here is
+implemented.** It is the design the Owner asked for before the separate
+update that follows version 3 (Owner decision Р74 б, continuity journal
+D-359: "a separate update right after version 3, while the Owner is the
+only user; each still needs its own design, reviews and the Owner's
+word"). **Owner decisions (2026-12-15, journal D-398): Р76 б, Р77 а,
+Р78 а, Р79 а, Р80 в, Р81 б, Р82 а, Р83 а, Р84 а** (section 13; the text
+below follows them, and the options not taken are kept only in
+section 13 and where a reason is recorded). The code is a separate task
+on the Owner's word.
 The question numbers start at Р76 because Р75 is already taken (the removal
 of the version-2 entry points, `docs/PQ-REKEY-V3-DESIGN.md:18`).
 
@@ -38,8 +42,8 @@ ciphertext. The receiving app wipes its copy only if that id is a message
 it received from the same contact, and remembers ids that have not arrived
 yet so that a late copy is never shown. A disappearing message carries its
 timer inside the encrypted text; each phone wipes its own copy when its
-own clock says the timer has run (Р79 decides whether a TIMER message
-also announces the conversation's setting). All of it rests on the other phone running
+own clock says the timer has run; no message announces a setting, as
+each side's timer applies to its own texts (Р79 а). All of it rests on the other phone running
 an unmodified app: the design can make an honest app forget, it cannot
 make a dishonest one forget, and it cannot undo what was already read.
 
@@ -49,9 +53,10 @@ Goals:
 
 - **G1.** The user can remove a text they sent from their own phone and
   ask the contact's app to remove it too.
-- **G2.** The user can set a conversation so that texts are removed from
-  both phones a set time after they were sent (sender) and read (receiver;
-  Р80).
+- **G2.** The user can set, per conversation, a timer for their own
+  texts, so that each such text is removed from both phones a set time
+  after it was sent (sender) and read (receiver: when the chat is marked
+  seen, at the latest 7 days after arrival; Р80 в).
 - **G3.** Only the sender of a text can cause its removal on the other
   phone. Neither the relay nor anyone else can.
 - **G4.** Removal survives a crash at any point (S2-B2 style: each step
@@ -93,8 +98,8 @@ Non-goals:
 The honest sentence for the UI, delete for everyone: "Deleted on this
 phone. Their app will delete it when it receives your request. If they
 already read, copied or photographed it, that cannot be undone."
-For disappearing messages: "Both apps delete messages in this chat after
-the time you set. This protects the chat if a phone later falls into
+For disappearing messages: "Both apps delete the messages you send in
+this chat after the time you set. This protects the chat if a phone later falls into
 other hands. It does not stop the other person from keeping a copy before
 then."
 
@@ -103,7 +108,7 @@ then."
 | contact with an unmodified app | wipes the text in its history and inbox | undo a reading, a screenshot (the app sets `FLAG_SECURE`, `android/app/src/main/kotlin/com/arcium/messenger/MainActivity.kt:26`, `SOURCE_VERIFIED`, which stops system screenshots, not a second camera) |
 | contact with modified software | nothing: the request is a request | force or verify deletion |
 | contact's phone offline | the request waits in the sender's outbox and is retransmitted until the contact's receipt (section 5.5) | delete earlier than the contact's next sync |
-| the relay | sees more small envelopes (section 5.7); it cannot forge, replay into effect, or read a DELETE or TIMER; a dropped one is retransmitted | stop the relay from **defeating a delete by withholding the text**: if it holds the text back and releases it after the receiver's marker for it is gone (dropped by the cap, section 6.3), the text is shown. A skipped message key stays usable for as long as the session keeps it (the store holds up to 2,000 and has no time limit, `docs/NET-MESSAGING.md:739`), so the ratchet still decrypts it. Also: delay the DELETE until after the receiver's window (Р76), which then ignores it |
+| the relay | sees more small envelopes (section 5.7); it cannot forge, replay into effect, or read a DELETE; a dropped one is retransmitted | stop the relay from **defeating a delete by withholding the text**: if it holds the text back and releases it after the receiver's marker for it is gone (dropped by the cap, section 6.3), the text is shown. A skipped message key stays usable for as long as the session keeps it (the store holds up to 2,000 and has no time limit, `docs/NET-MESSAGING.md:739`), so the ratchet still decrypts it. Also: delay the DELETE until after the receiver's 8-day window (Р76 б), which then ignores it |
 | notifications | the message notification never carries a sender or text ("New message", "Open the app to read it.", secret on the lock screen: `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:203-215`, `SOURCE_VERIFIED`), so there is no text to retract | remove what another app (a notification logger with the user's permission) recorded: there is no text in it to record |
 | backups | the app has no backup: `allowBackup="false"` and every domain excluded from cloud backup and device transfer (`android/app/src/main/AndroidManifest.xml:18-19`, `android/app/src/main/res/xml/data_extraction_rules.xml`, `SOURCE_VERIFIED`) | anything outside the app (a photo of the screen, a rooted device's own backup) |
 | forensic recovery from flash | rows are deleted with SQLite `secure_delete` on (`crates/core-storage/src/lib.rs:125`, `SOURCE_VERIFIED`) and the history's text is removed (section 8) | guarantee erasure: the rollback journal (`journal_mode = DELETE`, `crates/core-storage/src/lib.rs:116`) is unlinked, not overwritten, so earlier encrypted pages may remain on flash (`docs/NET-MESSAGING.md:1509-1512`); flash wear levelling keeps old blocks; whether `secure_delete` overwrites the old cell on an UPDATE is not shown (only DELETE is tested, `crates/core-storage/src/lib.rs:989`). All of it is encrypted under the store's master key; an attacker who can read the app's private files is outside the v1 threat model (`docs/S2-B2-DURABLE-MESSAGING.md:651-661`) |
@@ -179,7 +184,10 @@ wire.
 |---|---|---|---|
 | 10 | DELETE | `count(2)` then 1–256 message ids of 32 bytes (the RECEIPT/GONE encoding, `wire.rs:405-429`) | yes |
 | 11 | TIMED_TEXT | `timer_secs(4, big-endian, ≥ 1)` then the text bytes | yes (as TEXT) |
-| 12 | TIMER | only if the Owner chooses Р79 в: `timer_secs(4)`, 0 meaning off, then `counter(8)` (section 7.4) | yes |
+
+No message announces a timer setting (Р79 а). A TIMER type for a shared
+setting belonged to option Р79 в, which was not taken; type 12 is not
+assigned and stays unknown.
 
 `timer_secs` is a duration, not a time: no clock reading crosses the wire,
 so the two phones' clocks are never compared (section 7.3). TEXT (type 5)
@@ -191,8 +199,8 @@ does not offer: it is a duration the sender chose for its own text.
 
 Decoding follows the existing rules: a `len` past the end, a non-zero
 fill, a DELETE with 0 or more than 256 ids or a length that is not
-`2 + 32·count`, a TIMED_TEXT shorter than 4 bytes or with timer 0, or a
-TIMER whose content is not exactly 12 bytes, is `None` (unknown payload).
+`2 + 32·count`, or a TIMED_TEXT shorter than 4 bytes or with timer 0, is
+`None` (unknown payload).
 
 ### 5.2 Sizes
 
@@ -204,7 +212,6 @@ its payload (`wire.rs:105-115`). `INFERRED` arithmetic from those:
   (`docs/NET-MESSAGING.md:540-542`); 5–12 ids 512 bytes; 256 ids 8,315
   bytes, the 16,384-byte size. Since a DELETE names every id still pending
   (5.5), its size grows with the number of unanswered deletions.
-- TIMER: `118 + 3 + 12 = 133` bytes, the 256-byte size.
 - TIMED_TEXT: 4 bytes more than a text of the same length, so a text of
   132–135 bytes moves from the 256-byte size to 512 (and likewise at each
   size's edge). The largest text the history accepts (16 KiB) still fits
@@ -222,20 +229,19 @@ again needs a fresh id each time:
 - DELETE: `d ‖ sha256(ids) ‖ round(8)`, where `round` is the minute of the
   commit (as GONE's re-commit, `wire.rs:486-500`). A first commit and every
   re-commit (after GONE, a reset, or a replaced set) get distinct ids.
-- TIMER: `m ‖ counter(8) ‖ round(8)`, for the same reason.
 - TIMED_TEXT: the text id space, `t ‖ app_id`, so everything the network
   layer does for a text (refresh, cancel, GONE, receipts, history states)
   applies unchanged.
 
-`is_reserved` (`wire.rs:456-466`) gains `d` and `m`. The raw
-`send_message` then refuses ids starting with those bytes; it is called
-only by instrumentation tests and a debug provider
+`is_reserved` (`wire.rs:456-466`) gains `d`. The raw `send_message` then
+refuses ids starting with that byte; it is called only by
+instrumentation tests and a debug provider
 (`docs/NET-MESSAGING.md:531-535`). `INFERRED`: no stored raw id starting
-with `d` or `m` is known; not checked on the Owner's phones.
+with `d` is known; not checked on the Owner's phones.
 
 ### 5.4 Authentication: only the sender can delete
 
-A DELETE or TIMER is a ratchet message of the session with contact P, so
+A DELETE is a ratchet message of the session with contact P, so
 only a holder of that session's keys can produce one (the type byte is
 inside the AEAD, as for every payload; `docs/NET-MESSAGING.md:704-707`).
 The rule that makes "only the original sender" true is on the receiver:
@@ -243,9 +249,9 @@ The rule that makes "only the original sender" true is on the receiver:
 > **Rule D1.** A DELETE that arrived in P's session acts only on ids found
 > (a) in P's incoming index `chat-i:v1/<P>/<id>` pointing at an incoming
 > entry, or (b) as a pending inbox record of P whose payload decodes as
-> TEXT or TIMED_TEXT (never OPEN, RECEIPT, GONE, REKEY, another DELETE or
-> TIMER: those are the network layer's, and deleting them would skip
-> their effect), or (c) as a marker for P (section 6.3). It never looks at
+> TEXT or TIMED_TEXT (never OPEN, RECEIPT, GONE, REKEY or another DELETE:
+> those are the network layer's, and deleting them would skip their
+> effect), or (c) as a marker for P (section 6.3). It never looks at
 > outgoing entries, at another contact's records, or at any other
 > namespace.
 
@@ -260,7 +266,7 @@ Consequences (`INFERRED` from the rule and the record layout):
   envelope is a duplicate: the ratchet refuses a consumed position, the
   inbox recognises the id, and a DELETE is idempotent anyway.
 - P with modified software can delete any of its own messages at any
-  time within the receiver's window (Р76), and, through (b) and (c), any
+  time within the receiver's 8-day window (Р76 б), and, through (b) and (c), any
   text of its own the receiver has not yet recorded, whatever its age:
   such a text has no receive time to check a window against.
 - P can create "deleted" lines in the receiver's chat at will (a DELETE
@@ -270,15 +276,15 @@ Consequences (`INFERRED` from the rule and the record layout):
 
 ### 5.5 Receipts, outbox, GONE, resets
 
-- A DELETE, TIMED_TEXT or TIMER is answered with a receipt, like a text
+- A DELETE or TIMED_TEXT is answered with a receipt, like a text
   (`inbox.rs:465`), and leaves the sender's outbox on that receipt. A
   duplicate is answered again under the existing rule (`inbox.rs:590-598`),
   since a receipt was committed for it.
 - **A receipt means the receiver's app committed the request, not that it
-  acted on it.** An out-of-window DELETE (Р76) is receipted and ignored;
+  acted on it.** An out-of-window DELETE (Р76 б) is receipted and ignored;
   so is one naming an id the receiver never had. The sender's UI says
   "their app received the request" and nothing more.
-- The receiver applies a DELETE (or TIMER) **before** it commits the
+- The receiver applies a DELETE **before** it commits the
   receipt, so a receipt never precedes the effect (order in 6.2).
 - **The pending-deletion set.** The sender keeps the ids it asked to
   delete and has no answer for in a per-contact record `chat-d` (8.1):
@@ -298,14 +304,14 @@ Consequences (`INFERRED` from the rule and the record layout):
   `chat-d` with the send record of the recorded client id (`prior_send`):
   acknowledged removes its ids, abandoned clears the pending message so a
   new one is committed. No new `core-protocol` entry point is needed.
-- **GONE must abandon DELETE and TIMER messages too.** Today GONE
+- **GONE must abandon DELETE messages too.** Today GONE
   abandons only `t` and `q` ids (`inbox.rs:511`); a DELETE the contact can
   never decrypt would be sent forever. After GONE the ids stay in the set.
 - **A reset or a restart by the contact** gives up the session's pending
   messages. The set is not a session record and survives.
 - **Re-commits are rate-limited.** After GONE, a reset or a reconciliation
-  that found the pending DELETE abandoned, a new DELETE (or TIMER) for the
-  same contact is committed at most once an hour. Without a limit, a
+  that found the pending DELETE abandoned, a new DELETE for the same
+  contact is committed at most once an hour. Without a limit, a
   contact whose session repeatedly names it GONE would drive an automatic
   loop, each turn adding a permanent `sendid:` record. The give-up below
   bounds the total: at most about 24 × (give-up days) re-commits per id.
@@ -313,9 +319,9 @@ Consequences (`INFERRED` from the rule and the record layout):
   is by an event (a receipt, GONE, a reset, a cancel). This one is by
   time: an id in the set whose added time is, in either direction of this
   device's clock, more than the give-up period from now is dropped from
-  the set, and the entry shows "deletion not confirmed" (Р84). The period
-  follows the window: 8 days with Р76 б (a DELETE arriving later would be
-  ignored anyway), 30 days with Р76 а. The same for a TIMER.
+  the set, and the entry shows "deletion not confirmed" (Р84 а). The
+  period is the receiver's window of Р76 б, 8 days: a DELETE arriving
+  later would be ignored anyway.
 
 ### 5.6 Replay and reordering
 
@@ -326,12 +332,11 @@ Consequences (`INFERRED` from the rule and the record layout):
 | DELETE after the text was shown | the entry's text is removed (section 8.2) |
 | DELETE named twice, a duplicate DELETE, or a replaced (superseded) DELETE arriving after its successor | no effect the second time; each is receipted |
 | DELETE for an id never sent | a marker that is never used, dropped by the cap (6.3) |
-| TIMER messages arriving out of order | the higher accepted counter wins (7.4) |
-| TIMED_TEXT arriving before a TIMER that changed the setting | the text keeps its own timer; the setting is not inferred from texts |
+| TIMED_TEXTs with different timers, in any order | each keeps the timer it carries; no text changes this device's own setting (Р79 а) |
 
 ### 5.7 What the relay sees
 
-A DELETE with up to 4 ids, or a TIMER, is a 256-byte envelope, the size of
+A DELETE with up to 4 ids is a 256-byte envelope, the size of
 a receipt, OPEN, a small GONE or a short text. Unlike a receipt it is not
 sent in the round a message arrived, so by timing it looks like a short
 text. More than that, `INFERRED` from 5.2 and 5.5, not measured:
@@ -350,6 +355,13 @@ a timer is set, is not visible.
 ## 6. Delete for everyone
 
 ### 6.1 On the sender
+
+"Delete for everyone" is offered for an outgoing entry only within 24
+hours after it was sent, counted by the clock rule of 7.3 (Owner's
+decision Р76 б); later the entry can only be deleted from this phone
+("delete for me", below). The receiver enforces its own, wider window
+(6.2), so the 24 hours are a promise of an unmodified app, not a limit a
+modified one cannot pass.
 
 For each outgoing entry the user deletes, **the text is wiped first**:
 
@@ -392,7 +404,9 @@ repeatable:
    turns the entry into a tombstone; D1 (b) appends a tombstone entry and
    writes the `chat-i` index for that id (so the text is never recorded:
    `record_incoming` skips an indexed id, `chat.rs:1812-1815`); D1 (c)
-   writes a marker. Ids outside the window (Р76) are skipped.
+   writes a marker. An id of D1 (a) whose entry was recorded more than
+   8 days ago, by the clock rule of 7.3, is skipped (the window of
+   Р76 б: 24 hours plus 7 days for a phone offline that long).
 2. For each id of D1 (b): `acknowledge_incoming` of the text's inbox
    record (its plaintext deleted, `seen:` written). A crash before it
    leaves the text listed by `pending_texts`; `refresh` then finds the
@@ -442,18 +456,19 @@ between them only delays it. `INFERRED` from the S2-B2 transaction rules
 
 ### 7.1 What carries the timer (Р79)
 
-Recommended (а): each timed text carries its own timer (TIMED_TEXT), and
-the conversation's setting is **local and applies to one's own texts
-only**. The receiver deletes each text by the timer in that text. The app
+Owner's decision Р79 а: each timed text carries its own timer
+(TIMED_TEXT), and the conversation's setting is **local and applies to
+one's own texts only**. The receiver deletes each text by the timer in that text. The app
 may show "they use a 1-day timer" from the last timed text received; no
 message announces it.
 
 Why not (в), each text plus a TIMER message as in other messengers: with
 a shared setting the contact's TIMER changes how long *your* future texts
-live on *your* phone, and a shared counter needs the rules of 7.4 against
-a contact who pins it. (а) has neither problem and needs no TIMER type.
-Its weak point: the two directions may use different timers, and a change
-reaches the contact only with the next text.
+live on *your* phone, and a shared counter can be pinned by a contact
+(review of this draft: a counter at its maximum fixes the setting for
+good) unless it is bounded. (а) has neither problem and needs no TIMER
+type. Its weak point: the two directions may use different timers, and a
+change reaches the contact only with the next text.
 
 ### 7.2 When the timer starts (Р80)
 
@@ -463,13 +478,13 @@ reaches the contact only with the next text.
   sender's copy expires while the message is still in the outbox, the
   entry becomes a tombstone and the ciphertext is still delivered; the
   receiver then applies its own timer.
-- **Receiver** (Р80, recommended в): when the conversation is marked seen,
+- **Receiver** (Owner's decision Р80 в): when the conversation is marked seen,
   and in any case no later than 7 days after the text was recorded.
   `mark_seen` is per conversation (`seen_seq = last_seq`,
   `chat.rs:1043-1047`) and the app calls it only while it is on screen
   (`android/app/src/main/kotlin/com/arcium/messenger/ui/chat/ChatViewModel.kt:160-163`):
   opening the chat starts every text in it, also those not scrolled to.
-  The 7-day cap is itself a clock rule and follows Р81.
+  The 7-day cap is itself a clock rule and follows rule б of 7.3 (Р81 б).
 
 The two copies therefore disappear at different times: the receiver's
 later by the delivery delay and the reading delay. That is inherent and
@@ -504,30 +519,21 @@ after the start (`INFERRED` arithmetic, as in
   needed, and across a reboot the wall clock's weakness returns. More code
   for a gain only against steps within one boot.
 
-Recommended (б), for consistency with every other time rule in the app.
+Owner's decision Р81 б, for consistency with every other time rule in
+the app.
 The phone's owner can always keep a text longer (a screenshot, a modified
 app); the clock rule protects against accident and against a later holder
 of the phone, not against its owner.
 
-### 7.4 A shared setting (only with Р79 в)
+### 7.4 The setting
 
-If the Owner chooses (в): a per-contact record holds `timer_secs` and a
-counter. A local change sets the counter to stored + 1, writes the record
-and commits a TIMER (`m ‖ counter ‖ round`, 5.3). A received TIMER is
-applied only if **stored < counter ≤ stored + 16**; any other counter is
-receipted and ignored. So a contact cannot pin the setting with a counter
-of 2^64 − 1: it can only move it one step ahead of what both have seen,
-and the next local change goes past it (to reach the top a contact would
-need about 2^60 TIMER messages). On equal counters (both changed at once)
-the setting of the device with the greater identity key wins, the rule
-Р72 а uses for who starts a session (`docs/NET-MESSAGING.md:1652-1653`).
-Each applied change appends a system line to the history ("the timer was
-set to 1 day by …").
-
-Either way, texts already sent keep their own timer (Р82, recommended а).
-A retroactive change would let either side shorten the life of the
-other's past messages, which is "delete for everyone" in disguise and
-outside its rules.
+The setting is a per-contact local record, `chat-t` (8.1): `timer_secs`,
+0 meaning off. Changing it changes only the timer that this device's
+later texts to that contact carry: no message is sent, and nothing a
+contact sends changes it (Р79 а). Texts already sent keep their own timer
+(Owner's decision Р82 а). A retroactive change would let either side
+shorten the life of the other's past messages, which is "delete for
+everyone" in disguise and outside its rules.
 
 ### 7.5 Purging
 
@@ -563,7 +569,7 @@ regardless of the timer (it is ciphertext).
 | `chat-x:v1/<P>/<id>` | marker of a DELETE for a text not yet here: `written_ms(8)` | new |
 | `chat-xl:v1/<P>` | the contact's marker ids in order, for the cap | new |
 | `chat-d:v1/<P>` | the sender's pending-deletion set: each id with its added time; the pending DELETE's client id, message id and the ids it names; the time of the last re-commit (rate limit) | new |
-| `chat-t:v1/<P>` | only with Р79 в: the shared setting `timer_secs(4) counter(8)` and its pending TIMER; with Р79 а: the local setting `timer_secs(4)` | new |
+| `chat-t:v1/<P>` | the local setting for own texts to P: `timer_secs(4)`, 0 = off (Р79 а) | new |
 | `chat-dl:v1/<P>` | timed entries: `(deadline_ms, seq)` pairs, and the clock reading of the last purge | new |
 
 Each new namespace is added to the switch's table (`switch.rs:109-171`)
@@ -576,7 +582,7 @@ codes 7 and 8 are new variants the Kotlin code must handle.
 
 ### 8.2 Wipe, not mark only (Р78)
 
-Recommended (а): a deleted or expired entry stays as a **tombstone**: the
+Owner's decision Р78 а: a deleted or expired entry stays as a **tombstone**: the
 same seq, `outgoing`, the new state, `at_ms`, the message id, and an empty
 text. It keeps the history's seqs contiguous, which the paging relies on
 (`chat.rs:292-294`), keeps the `chat-i` index pointing at it (so a late
@@ -584,8 +590,9 @@ copy is recognised as already seen), and lets the screen show a
 placeholder (Р77). Tombstones are never collected in this design, so
 `at_ms` and the ids form a **permanent log** of when each message was sent
 or received and later removed, as `seen:` and `sendid:` already do for ids
-(`docs/S2-B2-DURABLE-MESSAGING.md:682-684`). Whether an Expired tombstone
-is shown as a line or hidden is part of Р78.
+(`docs/S2-B2-DURABLE-MESSAGING.md:682-684`). A Deleted tombstone is
+shown as a line, "This message was deleted" on both phones (Р77 а); an
+Expired one is hidden (Р78 а).
 
 Every rewrite that removes text is written as a **delete of the entry key
 followed by a put** in the same transaction, not as an overwrite: the
@@ -619,10 +626,10 @@ as `docs/NET-MESSAGING.md:712-720` found for padding:
 
 - a TIMED_TEXT sent to an old build is never shown, not even after it
   updates, and is retransmitted until the sender cancels it;
-- a DELETE or TIMER sent to an old build is retransmitted until the
-  give-up (5.5) and never applied.
+- a DELETE sent to an old build is retransmitted until the give-up
+  (5.5) and never applied.
 
-Recommended (а): no protocol version bump and no capability signal. Both
+Owner's decision Р83 а: no protocol version bump and no capability signal. Both
 of the Owner's phones update; both features are off by default (timer off,
 so texts stay type 5; "delete for everyone" explained as needing the
 contact's app updated). The cost is confined to a user who turns the
@@ -632,7 +639,7 @@ capability signal must be added, because from then on any new payload type
 has the same problem (`docs/NET-MESSAGING.md:724-726` already says a later
 change needs "new type codes or a capability signal").
 
-The alternative of a version 4 does not need a hard switch: the repo has
+The alternative not taken, a version 4 (Р83 в), would not need a hard switch: the repo has
 a per-contact version floor and a hold, built for a build that knows two
 versions and inert today (`crates/mobile-ffi/src/version_floor.rs:1-18`;
 `docs/PQ-VERSION-FLOOR-DESIGN.md`). Its cost is that the version is bound
@@ -668,10 +675,10 @@ For the reviewers of the code PR (`arcium-security-review`,
 3. Bounds: ids per DELETE (256); markers per contact (cap, no expiry);
    one pending DELETE per contact; re-commits at most once an hour; the
    time-based give-up; TIMED_TEXT timer 0 refused.
-4. With Р79 в: a TIMER counter outside `stored < c ≤ stored + 16` is
-   ignored, so the maximum counter cannot pin the setting; TIMER ids carry
-   a round so a re-commit is possible.
-5. GONE abandons DELETE and TIMER messages; a reset re-commits from the
+4. A received TIMED_TEXT's timer applies to that text only; nothing a
+   contact sends changes this device's setting or the timer of its own
+   texts (Р79 а).
+5. GONE abandons DELETE messages; a reset re-commits from the
    per-contact records; neither loops faster than the rate limit.
 6. `chat-d` reconciliation: a receipt removes exactly the ids of the
    DELETE it acknowledges; a crash between `acknowledge_outgoing` and the
@@ -681,11 +688,12 @@ For the reviewers of the code PR (`arcium-security-review`,
 8. No plaintext is left behind on the paths this design controls:
    history text, inbox record, outbox ciphertext, the screen's state after
    reload. Writes that remove text are delete-then-put.
-9. The clock rule of 7.3, including a clock before 1970 (`this_second`
+9. The 24-hour offer (6.1) and the 8-day window (6.2) of Р76 б, and the
+   clock rule of 7.3, including a clock before 1970 (`this_second`
    returns 0, `network.rs:1030-1033`), a far-future reading, a step back
    (lifetime below 3T) and the purge's full scan after a step back.
 10. Reads never return an expired text and never write.
-11. The client ids `d` and `m` are reserved and refused by the raw
+11. The client id byte `d` is reserved and refused by the raw
     `send_message`.
 12. The switch namespace table and `delete_contact` name every new record.
 13. UI text claims only what section 2 and 5.5 allow ("received the
@@ -700,12 +708,12 @@ For the reviewers of the code PR (`arcium-security-review`,
 Names a code PR must add (Rust unless marked; each with a mutation that
 makes it fail):
 
-- `wire`: `delete_timer_and_timed_text_round_trip_and_fill_their_bucket`;
-  `malformed_delete_timer_and_timed_text_are_unknown` (0 ids, 257 ids,
-  wrong length, timer 0 in TIMED_TEXT, TIMER of 11 or 13 bytes);
+- `wire`: `delete_and_timed_text_round_trip_and_fill_their_bucket`;
+  `malformed_delete_and_timed_text_are_unknown` (0 ids, 257 ids, wrong
+  length, timer 0 in TIMED_TEXT); `type_twelve_is_unknown`;
   `types_one_to_four_and_control_types_are_not_reused`.
-- `client_id`: `delete_and_timer_ids_are_reserved`;
-  `a_recommitted_delete_or_timer_gets_a_new_client_id`.
+- `client_id`: `delete_ids_are_reserved`;
+  `a_recommitted_delete_gets_a_new_client_id`.
 - `tests::delete`:
   `a_delete_removes_the_text_on_both_phones_and_leaves_tombstones`;
   `a_delete_cannot_name_the_receivers_own_message`;
@@ -723,7 +731,8 @@ makes it fail):
   `an_unanswered_delete_is_given_up_after_the_period`;
   `deleted_is_final_and_a_late_receipt_does_not_move_it`;
   `a_queued_entry_with_a_committed_message_is_deleted_for_everyone`;
-  `a_delete_outside_the_window_is_receipted_and_ignored` (if Р76 б);
+  `delete_for_everyone_is_offered_only_for_24_hours`;
+  `a_delete_outside_the_window_is_receipted_and_ignored`;
   `process_death_at_each_step_of_a_delete_loses_nothing` (real process
   deaths at crash points, as `tests::rekey` does).
 - `tests::expiry`:
@@ -737,9 +746,7 @@ makes it fail):
   `a_timer_change_applies_only_to_later_texts`;
   `a_sender_copy_expiring_in_the_outbox_is_still_delivered`;
   `process_death_during_a_purge_loses_nothing_and_leaves_no_text`;
-  with Р79 в also `a_timer_counter_beyond_the_step_is_ignored`,
-  `the_maximum_counter_cannot_pin_the_setting`,
-  `concurrent_timer_changes_converge_by_counter_and_key`.
+  `a_received_timed_text_never_changes_the_own_setting`.
 - `core-storage`: `a_tombstone_write_leaves_no_old_ciphertext_in_the_file`.
 - Storage: `entry_v1_is_still_read_and_v2_round_trips`;
   `delete_contact_removes_every_new_record`; the switch table test
@@ -748,8 +755,9 @@ makes it fail):
   build that does not know them are discarded unreceipted there, and the
   sender gives a DELETE up after the period.
 - Android (instrumentation): the screen reloads after a received DELETE
-  and after a purge; the placeholder text; the new states are rendered; no
-  timer offered by default.
+  and after a purge; a Deleted entry is shown as "This message was
+  deleted" and an Expired one is hidden; no timer set by default;
+  "delete for everyone" not offered after 24 hours.
 
 ## 12. What this design does not establish
 
@@ -767,12 +775,16 @@ makes it fail):
 - The behaviour of other messengers (Signal's 24-hour window and
   read-started timers are cited in the crypto chat's analysis from search
   summaries; `NOT_VERIFIED`, sources not opened here).
-- That no stored raw client id starts with `d` or `m` on the Owner's
+- That no stored raw client id starts with `d` on the Owner's
   phones (`NOT_VERIFIED`; raw ids come only from tests and a debug
   provider).
 - A capability mechanism for a later release (named, not designed).
 
-## 13. Questions for the Owner
+## 13. Questions for the Owner and the decisions
+
+The Owner answered all nine on 2026-12-15 (continuity journal D-398),
+each with the recommended option. The questions are kept as they were
+asked, with the decision after each.
 
 **Р76 — Is there a time limit for "delete for everyone"?**
 - а) No limit. Weak point: the contact can at any time remove its whole
@@ -789,12 +801,16 @@ makes it fail):
 - в) Only until the contact's phone has received it. Weak point: delivery
   is usually seconds, so the option is almost never available.
 
+**Owner's decision (Р76 б, D-398).**
+
 **Р77 — What does a deleted message leave in the chat?**
 - **а) A line "This message was deleted" on both phones (recommended).**
   Weak point: shows that something was deleted and when; and the contact
   can create such lines at will for its own texts (5.4).
 - б) Nothing. Weak point: gaps go unnoticed, so a contact can silently
   rewrite what you saw; the receiving phone still keeps ids.
+
+**Owner's decision (Р77 а, D-398).**
 
 **Р78 — How is a deleted or expired entry stored and shown?**
 - **а) Tombstone: the entry keeps its place and ids, the text is removed;
@@ -807,6 +823,8 @@ makes it fail):
   point: changes the paging rule "seqs are contiguous" and every reader; a
   late copy is recognised only through `seen:`.
 
+**Owner's decision (Р78 а, D-398).**
+
 **Р79 — What carries the timer?**
 - **а) Each text only; each side's setting is local and applies to its own
   texts (recommended).** Weak point: the two directions can use different
@@ -815,7 +833,11 @@ makes it fail):
   phones delete at different times and neither knows.
 - в) Each text, plus a shared setting message. Weak points: the contact
   can change how long your own future texts live on your phone; a shared
-  counter needs the bound of 7.4 so it cannot be pinned; one more type.
+  counter needs a bound so it cannot be pinned (found by this draft's
+  review; the bound is not part of the design, since в was not taken);
+  one more type.
+
+**Owner's decision (Р79 а, D-398).**
 
 **Р80 — When does the receiver's timer start?**
 - а) When the text arrives. Weak point: it can disappear before it is read.
@@ -825,6 +847,8 @@ makes it fail):
 - **в) When seen, but no later than 7 days after arrival (recommended).**
   Weak points: as б for the per-chat start; an unread text can disappear
   unread after 7 days; the 7 days are a clock rule (Р81).
+
+**Owner's decision (Р80 в, D-398).**
 
 **Р81 — Which clock rule ends a timer?**
 - а) Plain deadline (start + timer). Weak point: a clock set back by B
@@ -838,11 +862,15 @@ makes it fail):
   more code, a platform clock and a boot id; the gain is only against
   steps within one boot.
 
+**Owner's decision (Р81 б, D-398).**
+
 **Р82 — Does a new timer setting apply to texts already sent?**
 - **а) No, only to later texts (recommended).** Weak point: earlier texts
   keep their longer (or no) timer.
 - б) Yes. Weak point: either side could shorten the life of the other's
   past messages: "delete for everyone" without its rules.
+
+**Owner's decision (Р82 а, D-398).**
 
 **Р83 — How do the phones know the other side understands the new types?**
 - **а) They do not: both phones are updated first, the features are off by
@@ -858,6 +886,8 @@ makes it fail):
   key derivation (Р70 а), so it is a cryptographic change with new bundle
   and handshake bytes and two live versions.
 
+**Owner's decision (Р83 а, D-398).**
+
 **Р84 — How long is an unanswered DELETE (or TIMER) retransmitted?**
 - **а) As long as the receiver could still apply it: 8 days with Р76 б,
   30 days with Р76 а; then "deletion not confirmed" (recommended).** Weak
@@ -866,3 +896,5 @@ makes it fail):
   permanent record.
 - б) Until the user cancels it. Weak point: an old build never answers, so
   it is sent forever, and re-commits after GONE grow records without end.
+
+**Owner's decision (Р84 а, D-398).**

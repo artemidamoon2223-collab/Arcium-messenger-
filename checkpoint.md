@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-404.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-405.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,7 +27,7 @@ Russian, plain words, result first, one step at a time. Since D-178: the Owner's
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open: #329 tracker update (G-2 narrowed, R-9 name; D-402, D-403), draft, merge only on «Мерж 329». Before it (D-401): #326 G-2 tests, #327 comments, #328 design `docs/DELETE-AND-EXPIRY-DESIGN.md` (Owner decisions Р76–Р84 D-398, Р85 б D-400) merged. Merge only on «Мерж N».  Builder: "Arcium 1.11". Step 5 and the `.claude/` names done (#322-#325, D-385..D-389). Later on the Owner's word: N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
+- Open: #329 tracker update (G-2 narrowed, R-9 name; D-402..D-404), ready, 6/6 green, merge only on «Мерж 329». Before it (D-401): #326 G-2 tests, #327 comments, #328 design `docs/DELETE-AND-EXPIRY-DESIGN.md` (Owner decisions Р76–Р84 D-398, Р85 б D-400) merged. Merge only on «Мерж N».  Builder: "Arcium 1.11". Step 5 and the `.claude/` names done (#322-#325, D-385..D-389). Later on the Owner's word: N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chat of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.
 - Version 3 code order (design section 15): floor and hold («Р66 б») → core-crypto → the switch → NET-MESSAGING and tracker. Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.

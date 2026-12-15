@@ -2352,3 +2352,6 @@ D-402 (2026-12-15, OWNER «Да» in session `013Fd9w2ia6ot7UAPp3ozZPq`, the ans
 D-403 (2026-12-15, AGENT record of "Arcium 1.11"; the task of D-402).
 - PR **#329** (draft) `docs/tracker-2026-12-15-g2`, head `174d2a9f088c8bed27c24a4b578b52d0a8b441c6` on `main` `963b24b`: `docs/SECURITY-FINDINGS.md` only — new section "Update 2026-12-15: G-2 tests and a design for delete for everyone" (H-7's G-2 (1) narrowed: two of three wipes pinned by #326, `prk` not observable; G-2 (2) unchanged; R-9's "delete for everyone" named apart from #328's feature; the previous section's stale-text list closed; version-2 names left in comments at `records.rs:79`, `:283`, `tests/mod.rs:755` listed), one header line, three dated notes. No status change.
 - §9 fresh-agent check (subagent, model **Opus**, read-only, at `963b24b`): accurate; one should-fix (#326's description names no commit for its workspace run) and four nits, fixed before the PR opened. `qc.py classify` → DOCS; rung 1. Merge only on «Мерж 329».
+
+D-404 (2026-12-15, AGENT record of "Arcium 1.11").
+- #329 head `174d2a9`: 6 of 6 check runs success (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test: the required set of `main`); marked ready, `clean`, base `963b24b` = `main`. Not merged. Asked of the Owner: «Мерж 329».

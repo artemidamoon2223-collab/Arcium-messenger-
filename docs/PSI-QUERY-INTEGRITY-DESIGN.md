@@ -9,7 +9,10 @@ journal entries. By the Owner's decision of 2026-12-15 (journal D-410, item
 7) the PSI program is not to be deployed anywhere, devnet included, until a
 separate fix; this document designs that fix. The code is a separate task on
 the Owner's word. The Owner's questions are **Р86–Р91** (section 13); Р76–Р85
-are taken (`docs/DELETE-AND-EXPIRY-DESIGN.md`).
+are taken (`docs/DELETE-AND-EXPIRY-DESIGN.md`). **The Owner answered on
+2026-12-15: Р86 а, Р87 а, Р88 а, Р89 а, Р90 а, Р91 а**, the recommended
+option of each; D1 and D2 go into the tracker as R-82 and R-83 by a separate
+PR (Р91 а).
 
 When coded this is **rung 4**: the circuit's inputs and the nonce under which
 its answer is encrypted change (PSI; key use and nonce rules are crypto in
@@ -270,9 +273,11 @@ chain are those inside earlier `submit_psi_query` transactions, in either
 position. Phone numbers are a small space to guess from (tracker C-12),
 which makes a membership answer about chosen numbers useful.
 
-Exposure today: none. The program is deployed nowhere (D-410, item 7) and
-the app does not call PSI (tracker C-12). Proposed severity if recorded:
-HIGH, pre-deploy (Р91).
+Exposure today: none known. The program is not to be deployed anywhere
+until a separate fix (D-410, item 7), its program ID is a placeholder
+(tracker F-14), whether an earlier build was ever deployed is
+`NOT_VERIFIED` (tracker F-3, limit 6), and the app does not call PSI
+(tracker C-12). Severity: HIGH once deployed (tracker R-82, Р91 а).
 
 ### 3.2 D2 — an answer's keystream can be reused. CONFIRMED (read, not run)
 
@@ -295,8 +300,8 @@ prevent it: its key and nonce were fresh (`psi.localnet.ts:431-435`).
 request's plus one, and `client.ts:114-146` decrypts with it and checks it
 (`:125-128`). They show the "+ 1" rule; they are not themselves the cause.
 
-Exposure today: none, for the same reasons as D1. Proposed severity if
-recorded: HIGH, pre-deploy (Р91).
+Exposure today: none known, for the same reasons as D1. Severity: HIGH
+once deployed (tracker R-83, Р91 а).
 
 ### 3.3 Noticed while checking (not D1 or D2)
 
@@ -566,7 +571,8 @@ roughly 900 bytes, `INFERRED`; the copied set travels in the program's call
 to `queue_computation`, not in the transaction. To be measured as the
 localnet test does today.
 
-**Migration.** Nothing is deployed (D-410, item 7), so nothing migrates. The
+**Migration.** Nothing is to be deployed before the fix (D-410, item 7), so
+nothing migrates. The
 placeholder program ID stays F-14's question.
 
 ---
@@ -681,6 +687,10 @@ placeholder program ID stays F-14's question.
 
 ## 13. Questions for the Owner
 
+**Answered by the Owner on 2026-12-15 in the Builder chat "Arcium 1.15":
+Р86 а, Р87 а, Р88 а, Р89 а, Р90 а, Р91 а.** The questions are kept as they
+were asked.
+
 **Р86 — Where does the second list come from, and who may write it?**
 - **а) A set the program keeps, encrypted to the Arcium cluster, written
   only by one operator wallet, from entries under one operator encryption
@@ -740,7 +750,7 @@ placeholder program ID stays F-14's question.
 - **а) Yes, as two open rows in a separate small tracker PR now, citing
   this document (recommended).** Weak point: `main` then lists the
   weaknesses before the fix, as this document's public branch already
-  does (the program is deployed nowhere, D-410, item 7).
+  does (the program is not to be deployed before the fix, D-410, item 7).
 - б) Only together with the fix. Weak point: until then they live only in
   this document.
 - в) Only in this document. Weak point: the tracker, read as the list of

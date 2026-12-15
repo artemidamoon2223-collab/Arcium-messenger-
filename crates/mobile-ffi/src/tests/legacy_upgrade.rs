@@ -1,15 +1,15 @@
 //! Databases written by the build of commit 590c936e, which stored a
 //! responder session as soon as a handshake arrived, opened by this build:
-//! the switch to version 2 (`switch.rs`) retires every session they hold,
-//! and the conversation continues on a new session of version 2.
+//! the switch to version 3 (`switch.rs`) retires every session they hold,
+//! and the conversation continues on a new session of version 3.
 //!
 //! The databases are `fixtures/legacy-590c936e/*.db`, written by that build's
 //! own code (`generator.rs`, run by `generate.sh` in a checkout of the
 //! commit) with legitimate peers only. Each test opens copies of them with
 //! this build, exactly as an upgraded installation would. (Until the switch
-//! these tests showed how a version-1 build retired such a session for a
-//! new first contact; a version-2 build retires every version-1 session at
-//! once instead, so that path is never reached.)
+//! to version 2 these tests showed how a version-1 build retired such a
+//! session for a new first contact; a build of version 2 or later retires
+//! every version-1 session at once instead, so that path is never reached.)
 //!
 //! - T1 (`t1-*`): Bob's old build stored a responder session for Alice's
 //!   genuine handshake, and no message from her ever reached it. A text Bob

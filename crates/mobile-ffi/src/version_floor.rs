@@ -9,10 +9,18 @@
 //! contact has confirmed it: the outbox sends its handshake and its OPEN and
 //! nothing else (`NetworkMessenger::publish_pending`).
 //!
-//! In this build, which knows only version 2, none of it changes anything a
-//! user can see: the floor of every contact is 2 from the first start, no
-//! record is ever written, and no session is held (design section 1). The
-//! rules take effect in the first build that knows two versions.
+//! In this build, which knows only version 3, none of it changes anything a
+//! user can see: the floor of every contact is 3 from the first start, no
+//! record is ever written, and no session is held (design section 1; the
+//! weak point `docs/PQ-REKEY-V3-DESIGN.md` section 10 names). The rules
+//! take effect in the first build that knows two versions; the tests run
+//! them on a core set to act as a build of versions 4 and 3
+//! (`ArciumCore::set_versions_for_test`).
+//!
+//! A session's version is read from the session record
+//! (`core_protocol::checkpoint`, `Session::protocol_version`), which names
+//! the version its root key was derived under: the hold asks the session,
+//! and a raise is given the version of the session being stored.
 
 use super::*;
 
@@ -38,17 +46,12 @@ pub(crate) struct Versions {
     pub(crate) min: u8,
 }
 
-/// This build's versions: it knows version 2 only.
+/// This build's versions: it knows version 3 only.
 pub(crate) const BUILD_VERSIONS: Versions = Versions {
-    own: PROTOCOL_VERSION_V2,
-    min: PROTOCOL_VERSION_V2,
+    own: PROTOCOL_VERSION_V3,
+    min: PROTOCOL_VERSION_V3,
 };
-
-/// The version of every stored session. A session record holds no version
-/// yet: every session stored is of version 2, because the switch retired
-/// all others (design section 2). The code that brings a second version
-/// adds the version to the session record; until then this is it.
-pub(crate) const SESSION_VERSION: u8 = PROTOCOL_VERSION_V2;
+const _: () = assert!(BUILD_VERSIONS.own == WIRE_VERSION.protocol_version());
 
 /// The stored floor record of one contact, as read.
 pub(crate) enum StoredFloor {
@@ -174,19 +177,36 @@ pub(crate) fn check_start(
 }
 
 /// Whether a handshake of `version` from a contact whose stored floor is
-/// `floor` may be answered (design section 4, "Answering a handshake"). A
-/// device answers only its own version, and a floor raised by this build
-/// never exceeds it; the one check here is a stored floor above `v.own`
-/// (design section 3.3): refused, and the network layer refuses the
-/// handshake with reason 4.
+/// `floor` may be answered (design section 4, "Answering a handshake"), and
+/// a session made from it. Refused, and the network layer refuses the
+/// handshake with reason 4:
+///
+/// - with a stored floor above `v.own` (an older build installed over a
+///   newer one, design section 3.3), every handshake;
+/// - a handshake of a version below the contact's effective floor: this
+///   device already made a session with the contact at the floor, so a
+///   session below it is what a replayed old handshake, or a contact held
+///   on an old version, would give. (A record that cannot be read counts as
+///   `v.own`, as for a start.)
+///
+/// In a build that answers one version, which is its floor's lowest value,
+/// only the first can happen; the second is decided here for the first
+/// build that parses two (the note left open by PR #318).
 pub(crate) fn check_answer(v: Versions, floor: &StoredFloor, version: u8) -> Result<(), CoreError> {
-    match floor.above_own(v) {
-        Some(stored) => Err(CoreError::BelowVersionFloor {
+    if let Some(stored) = floor.above_own(v) {
+        return Err(CoreError::BelowVersionFloor {
             version,
             floor: stored,
-        }),
-        None => Ok(()),
+        });
     }
+    let effective = floor.effective(v);
+    if version < effective {
+        return Err(CoreError::BelowVersionFloor {
+            version,
+            floor: effective,
+        });
+    }
+    Ok(())
 }
 
 /// Whether a session of `session_version` is held (design section 5): one
@@ -225,7 +245,10 @@ pub(crate) mod hooks {
 mod unit {
     use super::*;
 
-    const V2: Versions = BUILD_VERSIONS;
+    /// A build that knows one version, and one that knows two. The numbers
+    /// are those the unit tests were written with; the rules read only
+    /// their order.
+    const V2: Versions = Versions { own: 2, min: 2 };
     const V3: Versions = Versions { own: 3, min: 2 };
 
     fn value(version: u8) -> StoredFloor {
@@ -236,9 +259,13 @@ mod unit {
     }
 
     #[test]
-    fn this_build_knows_version_2_only() {
-        assert_eq!(BUILD_VERSIONS, Versions { own: 2, min: 2 });
-        assert_eq!(SESSION_VERSION, 2);
+    fn this_build_knows_version_3_only() {
+        assert_eq!(BUILD_VERSIONS, Versions { own: 3, min: 3 });
+        assert_eq!(
+            (WIRE_VERSION.protocol_version(), WIRE_VERSION.cipher_suite()),
+            (3, 3)
+        );
+        assert_eq!(core_protocol::checkpoint::SESSION_PROTOCOL_VERSION, 3);
     }
 
     #[test]
@@ -275,7 +302,7 @@ mod unit {
                 Err(CoreError::UnsupportedProtocolVersion { .. })
             )
         };
-        // This build: version 2 only.
+        // A build that knows one version.
         assert!(ok(V2, &StoredFloor::Absent, 2, true));
         assert!(ok(V2, &StoredFloor::Absent, 2, false));
         assert!(unsupported(V2, &StoredFloor::Absent, 1, true));
@@ -308,6 +335,23 @@ mod unit {
             check_answer(V3, &value(4), 3),
             Err(CoreError::BelowVersionFloor { version: 3, floor: 4 })
         ));
+        // Below the stored floor, and below an unreadable one (read as the
+        // build's own version): refused. At or above it, and below a floor
+        // that is itself below the build's lowest version: answered.
+        assert!(matches!(
+            check_answer(V3, &value(3), 2),
+            Err(CoreError::BelowVersionFloor { version: 2, floor: 3 })
+        ));
+        assert!(matches!(
+            check_answer(V3, &StoredFloor::Unreadable, 2),
+            Err(CoreError::BelowVersionFloor { version: 2, floor: 3 })
+        ));
+        assert!(check_answer(V3, &StoredFloor::Absent, 2).is_ok());
+        assert!(check_answer(V3, &value(2), 2).is_ok());
+        assert!(check_answer(V3, &value(1), 2).is_ok());
+        // This build: one version, which is its floor.
+        assert!(check_answer(BUILD_VERSIONS, &StoredFloor::Absent, 3).is_ok());
+        assert!(check_answer(BUILD_VERSIONS, &StoredFloor::Unreadable, 3).is_ok());
     }
 
     #[test]
@@ -327,8 +371,9 @@ mod unit {
 
     #[test]
     fn hold() {
-        assert!(!held(V2, SESSION_VERSION, false));
-        assert!(!held(V2, SESSION_VERSION, true));
+        assert!(!held(V2, 2, false));
+        assert!(!held(V2, 2, true));
+        assert!(!held(BUILD_VERSIONS, 3, false));
         assert!(held(V3, 2, false));
         assert!(!held(V3, 2, true));
         assert!(!held(V3, 3, false));

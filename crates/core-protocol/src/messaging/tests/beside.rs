@@ -473,14 +473,16 @@ fn first_contact_pair() -> (Session, impl Fn() -> Session, [u8; 32], [u8; 32]) {
     let spk = StaticSecret::random_from_rng(&mut os_rng());
     let root = [7u8; 32];
     let alice = Session {
-        ratchet: DoubleRatchet::init_alice(&root, PublicKey::from(&spk)),
+        ratchet: DoubleRatchet::init_alice_v3(&root, PublicKey::from(&spk), SESSION_START),
         ad: ad.clone(),
         peer_identity_pk: bob_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
     };
     let bob = move || Session {
-        ratchet: DoubleRatchet::init_bob(&root, spk.clone()),
+        ratchet: DoubleRatchet::init_bob_v3(&root, spk.clone()),
         ad: ad.clone(),
         peer_identity_pk: alice_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
     };
     (alice, bob, alice_pk, bob_pk)
 }

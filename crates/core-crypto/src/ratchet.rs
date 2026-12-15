@@ -10,9 +10,11 @@
 //!   3. The header (DH || PN || N) is bound to the ciphertext via AEAD AAD,
 //!      preventing an active attacker from substituting headers.
 //!
-//! A ratchet made by `init_alice_v3` or `init_bob_v3` also runs the
-//! post-quantum rekey of version 3 (module `rekey`); one made by `init_alice`
-//! or `init_bob` is a version-2 ratchet and does none of it.
+//! Every ratchet is made by `init_alice_v3` or `init_bob_v3` (or restored
+//! from the record of one) and also runs the post-quantum rekey of version 3
+//! (module `rekey`). The version-2 ratchet, which had no rekey state and
+//! wrote its plaintexts without a control prefix, was removed with its
+//! constructors and its record formats (owner's decision Р75 а).
 
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
@@ -43,11 +45,11 @@ mod rekey;
 #[cfg(test)]
 mod rekey_tests;
 pub use checkpoint::{
-    CheckpointError, MAX_RESUMABLE_NR, MAX_SKIPPED_KEYS, RATCHET_CHECKPOINT_MAX_LEN,
-    RATCHET_CHECKPOINT_V3, RATCHET_CHECKPOINT_V3_MAX_LEN, RATCHET_CHECKPOINT_VERSION,
+    CheckpointError, MAX_RESUMABLE_NR, MAX_SKIPPED_KEYS, RATCHET_CHECKPOINT_V3,
+    RATCHET_CHECKPOINT_V3_MAX_LEN,
 };
 pub use rekey::{
-    CTL_NONE, CTL_PQ_ANSWER, CTL_PQ_OFFER, PQ_ANSWER_BODY_LEN, PQ_OFFER_BODY_LEN, REKEY_AD_LEN,
+    RekeyRole, CTL_NONE, CTL_PQ_ANSWER, CTL_PQ_OFFER, PQ_ANSWER_BODY_LEN, PQ_OFFER_BODY_LEN, REKEY_AD_LEN,
     REKEY_AFTER_MESSAGES, REKEY_AFTER_SECS, REKEY_OVERDUE_OFFERS, REOFFER_AFTER_SECS,
 };
 
@@ -72,8 +74,8 @@ pub const MAX_FAR_SKIP: u32 = 100_000;
 /// counters only, no secret. A receiving
 /// chain is left once per exchange (the peer writes again after reading this
 /// side), so this covers about the last 32 exchanges.
-/// The limit is part of `RATCHET_STATE_V2`: a build that remembered fewer
-/// refuses a record holding more.
+/// The limit is part of the record format (`RATCHET_STATE_V3`): a build that
+/// remembered fewer refuses a record holding more.
 pub const MAX_PREV_CHAINS: usize = 32;
 /// Header is: DH public key (32) || PN (4) || N (4).
 pub const HEADER_SIZE: usize = 32 + 4 + 4;
@@ -203,16 +205,20 @@ pub struct DoubleRatchet {
     /// Earlier receiving chains, oldest first, at most [`MAX_PREV_CHAINS`]:
     /// (peer ratchet key, end position).
     prev_chains: Vec<([u8; 32], u32)>,
-    /// The rekey state of a version-3 session (`rekey`); `None` in a
-    /// version-2 session, which then behaves exactly as before version 3
-    /// existed. Its secrets (a seed, a pending `SS`) are wiping types.
+    /// The rekey state (`rekey`). Always present in a ratchet this crate
+    /// hands out: `None` only inside a constructor or a record decoder,
+    /// before it sets the state (it was also `None` in a version-2 ratchet,
+    /// which no code makes any more). Its secrets (a seed, a pending `SS`)
+    /// are wiping types.
     rekey: Option<rekey::Rekey>,
 }
 
 impl DoubleRatchet {
     /// Alice's side: she already knows Bob's initial DH public key (his signed prekey),
-    /// so she can derive the first sending chain immediately.
-    pub fn init_alice(sk: &[u8; 32], their_initial_dh: PublicKey) -> Self {
+    /// so she can derive the first sending chain immediately. Without the
+    /// rekey state: only [`init_alice_v3`](Self::init_alice_v3) calls this,
+    /// and sets it.
+    fn initiator_without_rekey(sk: &[u8; 32], their_initial_dh: PublicKey) -> Self {
         let dhs = StaticSecret::random_from_rng(&mut os_rng());
         let dh_out = dhs.diffie_hellman(&their_initial_dh);
         let (rk, cks) = kdf_rk(sk, dh_out.as_bytes());
@@ -236,7 +242,9 @@ impl DoubleRatchet {
 
     /// Bob's side: he keeps his existing DH keypair (the one tied to his signed prekey),
     /// and only sets up sending/receiving chains when Alice's first message arrives.
-    pub fn init_bob(sk: &[u8; 32], our_initial_dh: StaticSecret) -> Self {
+    /// Without the rekey state: only [`init_bob_v3`](Self::init_bob_v3)
+    /// calls this, and sets it.
+    fn responder_without_rekey(sk: &[u8; 32], our_initial_dh: StaticSecret) -> Self {
         Self {
             dhs: our_initial_dh,
             dhr: None,
@@ -266,8 +274,8 @@ impl DoubleRatchet {
         self.ckr.is_some()
     }
 
-    /// Whether this is exactly the state [`init_bob`](Self::init_bob) creates
-    /// and nothing has happened to since: no peer ratchet key, no sending or
+    /// Whether this is exactly the state [`init_bob_v3`](Self::init_bob_v3)
+    /// creates and nothing has happened to since: no peer ratchet key, no sending or
     /// receiving chain, all counters zero, no skipped keys.
     ///
     /// Such a ratchet has authenticated nothing (a receiving chain appears
@@ -285,17 +293,13 @@ impl DoubleRatchet {
             && self.skipped.is_empty()
     }
 
-    /// Encrypts `plaintext`. A version-3 ratchet writes the control prefix
-    /// "none" before it, inside the AEAD (`rekey`); a version-2 ratchet
-    /// encrypts the plaintext as given.
+    /// Encrypts `plaintext`, with the control prefix "none" before it,
+    /// inside the AEAD (`rekey`).
     pub fn encrypt(&mut self, plaintext: &[u8], ad: &[u8]) -> Result<(Header, Vec<u8>), RatchetError> {
-        if self.rekey.is_some() {
-            return self.encrypt_with_prefix(&[rekey::CTL_NONE], plaintext, ad);
-        }
-        self.seal(plaintext, ad)
+        self.encrypt_with_prefix(&[rekey::CTL_NONE], plaintext, ad)
     }
 
-    /// One message of the sending chain: what `encrypt` has always done.
+    /// One message of the sending chain, the plaintext as given.
     fn seal(&mut self, plaintext: &[u8], ad: &[u8]) -> Result<(Header, Vec<u8>), RatchetError> {
         let cks = self.cks.as_ref().ok_or(RatchetError::NotInitialized)?;
         let (new_cks, mk) = kdf_ck(cks);
@@ -327,16 +331,17 @@ impl DoubleRatchet {
     /// alike. The real `zeroize::Zeroizing` is named in full: the unit tests
     /// of this module swap in a stand-in for the 32-byte key containers only.
     ///
-    /// A version-3 ratchet returns the payload only: it reads the control
-    /// prefix, applies a control block and tries the mixing root step where
-    /// `rekey` says so, all inside the same commit-on-success.
+    /// The payload alone is returned: the ratchet reads the control prefix,
+    /// applies a control block and tries the mixing root step where `rekey`
+    /// says so, all inside the same commit-on-success
+    /// (`decrypt_reaching_v3`).
     pub fn decrypt(
         &mut self,
         header: &Header,
         ciphertext: &[u8],
         ad: &[u8],
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, RatchetError> {
-        self.decrypt_reaching(header, ciphertext, ad, MAX_SKIP)
+        self.decrypt_reaching_v3(header, ciphertext, ad, MAX_SKIP)
     }
 
     /// [`decrypt`](Self::decrypt), but a message may lie up to
@@ -354,7 +359,7 @@ impl DoubleRatchet {
         ciphertext: &[u8],
         ad: &[u8],
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, RatchetError> {
-        self.decrypt_reaching(header, ciphertext, ad, MAX_FAR_SKIP)
+        self.decrypt_reaching_v3(header, ciphertext, ad, MAX_FAR_SKIP)
     }
 
     /// Whether decrypting a message with `header` needs a skip of more than
@@ -378,32 +383,11 @@ impl DoubleRatchet {
         }
     }
 
-    fn decrypt_reaching(
-        &mut self,
-        header: &Header,
-        ciphertext: &[u8],
-        ad: &[u8],
-        reach: u32,
-    ) -> Result<zeroize::Zeroizing<Vec<u8>>, RatchetError> {
-        if self.rekey.is_some() {
-            return self.decrypt_reaching_v3(header, ciphertext, ad, reach);
-        }
-        let snapshot = self.snapshot();
-        match self.decrypt_inner(header, ciphertext, ad, reach, false) {
-            // `snapshot` falls out of scope here; the key fields of the unused
-            // rollback copy wipe themselves as it is dropped — on this return
-            // and on panic/unwind alike.
-            Ok(pt) => Ok(pt),
-            Err(e) => {
-                self.restore(snapshot);
-                Err(e)
-            }
-        }
-    }
-
-    /// `mix_receiving` is the responder's first attempt of version 3 (rule C
-    /// of `rekey`): a DH ratchet step makes the receiving chain by the
-    /// mixing root step. Always `false` in a version-2 session.
+    /// One attempt at a message, without the rollback (the caller,
+    /// `decrypt_reaching_v3`, snapshots and restores): the plaintext as the
+    /// AEAD returns it, control prefix included. `mix_receiving` is the
+    /// responder's first attempt (rule C of `rekey`): a DH ratchet step
+    /// makes the receiving chain by the mixing root step.
     fn decrypt_inner(
         &mut self,
         header: &Header,
@@ -473,8 +457,7 @@ impl DoubleRatchet {
     /// far skip needed to reach it. A message of the peer's next chain
     /// decrypts (a DH step needs no history), so a genuine message of this
     /// session with such a header belongs to a chain left more than
-    /// [`MAX_PREV_CHAINS`] steps ago, or before this state remembered any
-    /// (a `RATCHET_STATE_V1` record), and its key is gone. A forged header
+    /// [`MAX_PREV_CHAINS`] steps ago, and its key is gone. A forged header
     /// answers `true` as well: the two cannot be told apart, so a caller may
     /// only use this where naming a message that is not the peer's changes
     /// nothing (a GONE message, tracker R-21). `false` until this state has
@@ -596,9 +579,7 @@ impl DoubleRatchet {
     /// the responder's first attempt, step 1 is the mixing root step; and an
     /// initiator that holds a pending secret as the step begins makes step 3
     /// by the mixing root step. Either takes the pending secret out of the
-    /// state and raises `pq_epoch`; a failed decrypt puts both back. In a
-    /// version-2 session neither happens: `mix_receiving` is `false` and no
-    /// pending secret exists.
+    /// state and raises `pq_epoch`; a failed decrypt puts both back.
     fn dh_ratchet_step_with(&mut self, new_dhr: PublicKey, mix_receiving: bool) -> Result<(), RatchetError> {
         self.pn = self.ns;
         self.ns = 0;
@@ -631,8 +612,8 @@ impl DoubleRatchet {
         Ok(())
     }
 
-    /// The DH ratchet step of a version-2 session, under the name the unit
-    /// tests of this module have always called it by.
+    /// The ordinary DH ratchet step (no mixing on the receiving side), under
+    /// the name the unit tests of this module have always called it by.
     #[cfg(test)]
     fn dh_ratchet_step(&mut self, new_dhr: PublicKey) -> Result<(), RatchetError> {
         self.dh_ratchet_step_with(new_dhr, false)
@@ -801,7 +782,7 @@ mod tests {
 
     #[test]
     fn trim_skipped_fifo_oldest_evicted_newest_retained() {
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
+        let mut dr = DoubleRatchet::init_bob_v3(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 3;
         let dhr = [0u8; 32];
         for i in 0u32..5 {
@@ -821,7 +802,7 @@ mod tests {
         // Verify: evicted entry is removed and its slot is gone; retained value is intact.
         // (We cannot read freed memory, so we assert the retained value was NOT zeroed —
         // proof that only the evicted value was touched.)
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
+        let mut dr = DoubleRatchet::init_bob_v3(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 1;
         let dhr = [0u8; 32];
         dr.skipped.insert((dhr, 0), Zeroizing::new([0xAB_u8; 32]));
@@ -836,7 +817,7 @@ mod tests {
     fn trim_skipped_recently_skipped_key_survives_cap() {
         // Scenario: a recently-stored skipped key (needed by a delayed legit message)
         // must survive when older entries fill the cap and are evicted.
-        let mut dr = DoubleRatchet::init_bob(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
+        let mut dr = DoubleRatchet::init_bob_v3(&[0u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
         dr.max_skipped = 3;
         let dhr = [0u8; 32];
         for i in 0u32..3 {
@@ -883,8 +864,8 @@ mod tests {
         let root = [7u8; 32];
         let bob_spk = StaticSecret::random_from_rng(&mut os_rng());
         let bob_pk = PublicKey::from(&bob_spk);
-        let alice = DoubleRatchet::init_alice(&root, bob_pk);
-        let bob = DoubleRatchet::init_bob(&root, bob_spk);
+        let alice = DoubleRatchet::init_alice_v3(&root, bob_pk, 0);
+        let bob = DoubleRatchet::init_bob_v3(&root, bob_spk);
         (alice, bob)
     }
 
@@ -1096,7 +1077,7 @@ mod tests {
             }),
         ];
         for (field, mutate) in cases {
-            let mut r = DoubleRatchet::init_bob(&[3u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
+            let mut r = DoubleRatchet::init_bob_v3(&[3u8; 32], StaticSecret::random_from_rng(&mut os_rng()));
             mutate(&mut r);
             assert!(!r.is_initial_responder_state(), "{field} set");
         }
@@ -1110,6 +1091,14 @@ mod tests {
     // fixture is a conversation whose keys, ciphertexts and checkpoints were
     // written by that code and must still decrypt, in the same order, to the
     // same plaintexts and the same deterministic state.
+    //
+    // That code wrote `RATCHET_STATE_V1` records and plaintexts without a
+    // control prefix; neither is read any more (owner's decision Р75 а). The
+    // fixture still pins what version 3 shares with it. Its states are the
+    // first part of a `RATCHET_STATE_V3` record byte for byte
+    // (`previous_state`), and its messages are read by `decrypt_inner`, the
+    // step under the control prefix, which returns the plaintext as the AEAD
+    // gives it.
 
     fn unhex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -1203,7 +1192,32 @@ mod tests {
         )
     }
 
-    /// Bob, restored from a checkpoint the previous implementation wrote,
+    /// The rekey part of an initiator's record that has made no offer: role
+    /// 0, no flags, `pq_epoch` 0, then 21 zero bytes (no message counted,
+    /// start time 0, no offer, the peer not heard).
+    const NO_REKEY_INITIATOR: [u8; 27] = [0; 27];
+    /// The rekey part of a responder's record that has answered no offer:
+    /// role 1, no flags, `pq_epoch` 0, last answered offer 0.
+    const NO_REKEY_RESPONDER: [u8; 10] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// A state the previous implementation wrote, as a `RATCHET_STATE_V3`
+    /// record: the version byte 3 in place of 1, its bytes unchanged, no
+    /// earlier chain, and the rekey part of a session that has made no
+    /// rekey.
+    fn previous_record(record: &str, rekey_part: &[u8]) -> Vec<u8> {
+        let mut bytes = unhex(record);
+        assert_eq!(bytes[0], 1);
+        bytes[0] = 3;
+        bytes.push(0);
+        bytes.extend_from_slice(rekey_part);
+        bytes
+    }
+
+    fn previous_state(record: &str, rekey_part: &[u8]) -> DoubleRatchet {
+        DoubleRatchet::from_checkpoint_v3(&previous_record(record, rekey_part)).unwrap()
+    }
+
+    /// Bob, restored from a state the previous implementation wrote,
     /// decrypts messages it produced: message 2 first (a DH ratchet step that
     /// skips 0 and 1), then the two skipped ones, then 3. Every plaintext,
     /// the receiving chain key, the counters and each skipped key match what
@@ -1211,7 +1225,7 @@ mod tests {
     #[test]
     fn a_conversation_written_by_the_previous_implementation_still_decrypts() {
         let ad = unhex("6b61742d6164");
-        let mut bob = DoubleRatchet::from_checkpoint(&unhex(BOB_CHECKPOINT)).unwrap();
+        let mut bob = previous_state(BOB_CHECKPOINT, &NO_REKEY_RESPONDER);
         let msgs = [
             fixture_message(MSG0_HEADER, MSG0_CIPHERTEXT),
             fixture_message(MSG1_HEADER, MSG1_CIPHERTEXT),
@@ -1227,7 +1241,7 @@ mod tests {
         ];
         for (i, pt, ckr, nr, pn, dhr, skipped) in expected {
             let (h, c) = &msgs[i];
-            assert_eq!(hex(&bob.decrypt(h, c, &ad).unwrap()), pt, "message {i}");
+            assert_eq!(hex(&bob.decrypt_inner(h, c, &ad, MAX_SKIP, false).unwrap()), pt, "message {i}");
             assert_eq!(hex(&**bob.ckr.as_ref().unwrap()), ckr, "ckr after {i}");
             assert_eq!((bob.nr, bob.pn), (nr, pn), "counters after {i}");
             assert_eq!(hex(bob.dhr.unwrap().as_bytes()), dhr, "dhr after {i}");
@@ -1240,34 +1254,35 @@ mod tests {
         }
     }
 
-    /// The previous implementation's states (`RATCHET_STATE_V1` checkpoints
-    /// it wrote) are accepted as states that remember no earlier chain, and
-    /// re-encoding one yields the same bytes as `RATCHET_STATE_V2`: version 2
-    /// and an empty chain list appended (tracker R-21).
+    /// The previous implementation's states are the first part of a
+    /// `RATCHET_STATE_V3` record byte for byte, apart from the version byte:
+    /// with an empty chain list (tracker R-21) and the rekey part of a
+    /// session that has made no rekey appended, each is accepted, and
+    /// re-encoding it yields the same bytes.
     #[test]
     fn a_checkpoint_written_by_the_previous_implementation_round_trips_byte_for_byte() {
-        for record in [ALICE_CHECKPOINT, BOB_CHECKPOINT] {
-            let bytes = unhex(record);
-            assert_eq!(bytes[0], 1);
-            let ratchet = DoubleRatchet::from_checkpoint(&bytes).unwrap();
+        for (record, rekey_part) in [
+            (ALICE_CHECKPOINT, &NO_REKEY_INITIATOR[..]),
+            (BOB_CHECKPOINT, &NO_REKEY_RESPONDER[..]),
+        ] {
+            let want = previous_record(record, rekey_part);
+            let ratchet = DoubleRatchet::from_checkpoint_v3(&want).unwrap();
             assert!(ratchet.prev_chains.is_empty());
-            let mut want = bytes.clone();
-            want[0] = 2;
-            want.push(0);
-            assert_eq!(*ratchet.to_checkpoint().unwrap(), want);
+            assert_eq!(*ratchet.to_checkpoint_v3().unwrap(), want);
         }
     }
 
     /// Both directions across a DH ratchet, starting from states the previous
-    /// implementation wrote: Bob reads Alice's message 0, answers, Alice reads
+    /// implementation wrote: Bob reads Alice's message 0 (written without a
+    /// control prefix, so read by `decrypt_inner`), answers, Alice reads
     /// the answer and sends again, and Bob reads that.
     #[test]
     fn a_restored_previous_state_keeps_conversing_in_both_directions() {
         let ad = unhex("6b61742d6164");
-        let mut alice = DoubleRatchet::from_checkpoint(&unhex(ALICE_CHECKPOINT)).unwrap();
-        let mut bob = DoubleRatchet::from_checkpoint(&unhex(BOB_CHECKPOINT)).unwrap();
+        let mut alice = previous_state(ALICE_CHECKPOINT, &NO_REKEY_INITIATOR);
+        let mut bob = previous_state(BOB_CHECKPOINT, &NO_REKEY_RESPONDER);
         let (h0, c0) = fixture_message(MSG0_HEADER, MSG0_CIPHERTEXT);
-        assert_eq!(*bob.decrypt(&h0, &c0, &ad).unwrap(), b"m0");
+        assert_eq!(*bob.decrypt_inner(&h0, &c0, &ad, MAX_SKIP, false).unwrap(), b"m0");
         let (h, c) = bob.encrypt(b"reply", &ad).unwrap();
         assert_eq!(*alice.decrypt(&h, &c, &ad).unwrap(), b"reply");
         let (h, c) = alice.encrypt(b"again", &ad).unwrap();
@@ -1320,7 +1335,7 @@ mod tests {
         use std::mem::MaybeUninit;
         use std::ptr::{addr_of, drop_in_place, read};
 
-        let mut ratchet = DoubleRatchet::init_bob(&[0xA1; 32], StaticSecret::from([0xA2; 32]));
+        let mut ratchet = DoubleRatchet::init_bob_v3(&[0xA1; 32], StaticSecret::from([0xA2; 32]));
         ratchet.cks = Some(Zeroizing::new([0xA3; 32]));
         ratchet.ckr = Some(Zeroizing::new([0xA4; 32]));
         ratchet
@@ -1511,8 +1526,8 @@ mod tests {
         drop(copy);
         assert_eq!(live_keys(), live0, "dropping the copy returns them all");
 
-        let record = bob.to_checkpoint().unwrap();
-        let back = DoubleRatchet::from_checkpoint(&record).unwrap();
+        let record = bob.to_checkpoint_v3().unwrap();
+        let back = DoubleRatchet::from_checkpoint_v3(&record).unwrap();
         assert_eq!(
             live_keys() - live0,
             held(&back),
@@ -1527,7 +1542,7 @@ mod tests {
         let (first, second) = (182, 182 + 68);
         broken.copy_within(first..first + 36, second);
         assert!(matches!(
-            DoubleRatchet::from_checkpoint(&broken),
+            DoubleRatchet::from_checkpoint_v3(&broken),
             Err(CheckpointError::DuplicateSkippedKey)
         ));
         assert_eq!(
@@ -1813,7 +1828,7 @@ mod tests {
         bob.decrypt(&h, &c, ad).unwrap();
         assert_eq!(bob.skipped.len(), 1500);
 
-        let mut restored = DoubleRatchet::from_checkpoint(&bob.to_checkpoint().unwrap()).unwrap();
+        let mut restored = DoubleRatchet::from_checkpoint_v3(&bob.to_checkpoint_v3().unwrap()).unwrap();
         let cap = restored.skipped.capacity();
         assert!(cap >= MAX_SKIPPED_KEYS, "restored store");
         let until = restored.nr + 1000;

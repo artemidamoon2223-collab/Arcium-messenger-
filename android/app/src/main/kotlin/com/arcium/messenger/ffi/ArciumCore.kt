@@ -158,9 +158,11 @@ class ArciumCoreWrapper {
      * Any later call with the same id encrypts nothing and returns the stored
      * message (`AlreadyPending`), `AlreadyAcknowledged` or `Abandoned` — so
      * after a crash or CoreException.CommitOutcomeUnknown, call again with
-     * the same id. Ids the network layer reserves (starting with `t`, `r` or
-     * `g`, or `o` alone or followed by 8 bytes) fail with
-     * CoreException.InvalidClientMessageId.
+     * the same id. Ids the network layer reserves (starting with `t`, `r`,
+     * `g` or `q`, or `o` alone or followed by 8 bytes) fail with
+     * CoreException.InvalidClientMessageId. On a session the version floor
+     * holds (started below this build's own version and not yet confirmed
+     * by the contact) the call fails with CoreException.InvalidArgument.
      */
     fun sendMessage(
         sessionId: ULong,

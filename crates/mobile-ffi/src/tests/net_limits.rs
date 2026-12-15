@@ -39,7 +39,7 @@ fn trickle_relay() -> String {
 }
 
 /// A transparent proxy to `relay` that holds every response for `delay`.
-fn slow_relay(relay: &str, delay: Duration) -> String {
+pub(super) fn slow_relay(relay: &str, delay: Duration) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let target = relay.to_string();
@@ -102,7 +102,11 @@ fn a_trickling_relay_cannot_hold_a_round_past_the_request_deadline() {
 fn a_slow_relay_ends_rounds_at_the_budget_and_every_text_still_arrives_once() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob) = connected(&addr);
+    // The device that starts the session is the one that offers new keys
+    // (version 3), and it offers them once it has sent 50 messages. The
+    // sender of the many texts here is therefore the one that accepted the
+    // session, so no rekey message joins the ones this test counts.
+    let (bob, alice) = connected(&addr);
     const N: usize = 300;
     for i in 0..N {
         alice.send(&bob, &format!("m{i}"), &format!("text {i}"));
@@ -156,7 +160,7 @@ fn a_cut_round_continues_past_a_page_of_kept_envelopes() {
     let carol_key: [u8; 32] = carol.pk.as_slice().try_into().unwrap();
     const KEPT: u32 = MAX_FETCH as u32;
     for i in 0..KEPT {
-        let wire = [&i.to_be_bytes()[..], &[7u8; 80]].concat();
+        let wire = [&i.to_be_bytes()[..], &[7u8; 36 + FORGED_BODY]].concat();
         inject(&addr, &bob, Envelope::Message { sender: carol_key, wire }.encode());
     }
     alice.send(&bob, "a1", "behind the kept page");

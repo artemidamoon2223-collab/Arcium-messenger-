@@ -11,11 +11,13 @@ fn replacement(p: &Peers) -> (Session, Session) {
     let alice = Session {
         ad: ad.clone(),
         peer_identity_pk: p.bob_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
         ..fresh.alice
     };
     let bob = Session {
         ad,
         peer_identity_pk: p.alice_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
         ..fresh.bob
     };
     (alice, bob)

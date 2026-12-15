@@ -76,7 +76,7 @@ fn first_contact(mut a: EncryptedStore, mut b: EncryptedStore) -> Fc {
         bm,
         alice_pk: p.alice_pk,
         bob_pk: p.bob_pk,
-        bob_ratchet: p.bob.ratchet.to_checkpoint().unwrap().to_vec(),
+        bob_ratchet: p.bob.ratchet.to_checkpoint_v3().unwrap().to_vec(),
         ad: p.bob.ad.clone(),
     }
 }
@@ -94,9 +94,10 @@ impl Fc {
         FirstContact {
             handle: BOB_HANDLE,
             session: Session {
-                ratchet: DoubleRatchet::from_checkpoint(&self.bob_ratchet).unwrap(),
+                ratchet: DoubleRatchet::from_checkpoint_v3(&self.bob_ratchet).unwrap(),
                 ad: self.ad.clone(),
                 peer_identity_pk: self.alice_pk,
+                protocol_version: SESSION_PROTOCOL_VERSION,
             },
             provisional: provisional(&self.alice_pk, recorded),
             extra: vec![SideWrite::replace(

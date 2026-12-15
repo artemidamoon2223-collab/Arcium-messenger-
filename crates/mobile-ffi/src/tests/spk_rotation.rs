@@ -36,13 +36,13 @@ fn served(addr: &str, d: &Device) -> PrekeyBundleV2 {
         .get_bundle(key(d))
         .unwrap()
         .expect("a bundle on the relay");
-    unpack_prekey_bundle(&bundle).unwrap()
+    unpack_prekey_bundle(&bundle).unwrap().bundle
 }
 
 /// The pair the relay's bundle for `d` names.
 fn served_spk(addr: &str, d: &Device) -> [u8; PREKEY_ID_V2_LEN] {
     let bundle = served(addr, d);
-    prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
+    prekey_id_for(WIRE_VERSION, &bundle.signed_prekey_pk, &bundle.pq_prekey_pk)
 }
 
 /// Removes everything waiting in `to`'s mailbox and returns it, as a relay
@@ -97,7 +97,8 @@ fn forge_restart(addr: &str, victim: &Device, pair: &PrekeyPair, posing_as: &Dev
     let mut ct = [0u8; PQ_CIPHERTEXT_LEN];
     OsRng.fill_bytes(&mut ct);
     let pq = pair.pq_secret();
-    let derived = x3dh_respond_v2(
+    let derived = x3dh_respond_for(
+        WIRE_VERSION,
         &identity.dh_key,
         &own_card(&identity),
         &ResponderPrekeysV2 {
@@ -111,44 +112,14 @@ fn forge_restart(addr: &str, victim: &Device, pair: &PrekeyPair, posing_as: &Dev
         &ct,
     )
     .unwrap();
-    let handshake = pack_initiator_handshake(&posing, &PublicKey::from(&ephemeral), &pair.id(), opk_id, &ct);
-    let session = Session {
-        ratchet: DoubleRatchet::init_alice(&derived.root_key, spk_pk),
-        ad: derived.ad.clone(),
-        peer_identity_pk: key(victim),
-    };
-    // Encrypt the first message with that session on a scratch store. The
-    // store binds a session to "our" identity and the peer's, in the order
-    // of its associated data (initiator first): stored there under the
-    // victim's identity, which the copy holds, as a responder session.
-    let scratch = fresh_core(77);
-    scratch.save_identity(victim.core.load_identity().unwrap().unwrap()).unwrap();
-    let our = scratch.our_identity_pk().unwrap();
-    let session = Session {
-        peer_identity_pk: key(posing_as),
-        ..session
-    };
-    {
-        let (mut store, mut messenger) = scratch.lock().unwrap();
-        messenger
-            .create_session(
-                &mut store,
-                our,
-                NewSession {
-                    handle: 1,
-                    session,
-                    role: SessionRole::Responder,
-                    initial_outbound: Some(handshake.clone()),
-                    extra: Vec::new(),
-                },
-            )
-            .unwrap();
-    }
-    let body = Payload::Text([text.as_bytes(), CANARY].concat().into()).encode().unwrap().to_vec();
-    let wire = match scratch.send_message(1, b"forged".to_vec(), body).unwrap() {
-        SendResult::Sent { message } => message.wire,
-        other => panic!("{other:?}"),
-    };
+    let handshake = pack_initiator_handshake(WIRE_VERSION, &posing, &PublicKey::from(&ephemeral), &pair.id(), opk_id, &ct);
+    // The first message under that handshake, as the initiator's ratchet
+    // makes it: a version-3 ratchet on the initiator's side, the payload
+    // filled as the network layer fills a text.
+    let mut ratchet = DoubleRatchet::init_alice_v3(&derived.root_key, spk_pk, 0);
+    let body = Payload::Text([text.as_bytes(), CANARY].concat().into()).encode().unwrap();
+    let (header, ciphertext) = ratchet.encrypt(&body, &derived.ad).unwrap();
+    let wire = [&header.to_bytes()[..], &ciphertext[..]].concat();
     [handshake, wire]
 }
 

@@ -144,11 +144,8 @@ impl NetworkMessenger {
                 continue;
             }
             let confirmed = self.confirmed(*handle)?;
-            // This session's own OPEN, the one message the hold lets through.
-            let mut own_open = None;
             if !confirmed {
                 if let Some(hs) = self.core.initiator_handshake(*handle)? {
-                    own_open = Some(client_id::open(&hs));
                     let key: [u8; 32] = Sha256::digest(&hs).into();
                     if self.due(&key) {
                         let env = Envelope::Handshake {
@@ -169,12 +166,13 @@ impl NetworkMessenger {
             // nothing else, until the contact has confirmed it. The rest
             // stays committed and goes once it is confirmed, in its order;
             // if the contact refuses the session, it never left through
-            // here. Never in a build that knows one version. (The exported
-            // `send_message` and `pending_outgoing` hand a message's wire to
-            // their caller, outside this outbox: the hold does not cover
-            // them.)
-            let held = version_floor::held(self.core.versions(), version_floor::SESSION_VERSION, confirmed);
-            for m in self.core.pending_outgoing(*handle)? {
+            // here. Never in a build that knows one version. The session's
+            // version is the one its record names (`ArciumCore::hold`,
+            // which the exported `send_message` and `pending_outgoing` ask
+            // too, so no message of a held session leaves the core another
+            // way).
+            let hold = self.core.hold(*handle)?;
+            for m in self.core.pending_outgoing_all(*handle)? {
                 // A text the user cancelled is never sent again: abandoned
                 // here instead (`chat::cancel_text`; R-15).
                 if let Some((&client_id::TEXT, app_id)) = m.client_message_id.split_first() {
@@ -183,7 +181,7 @@ impl NetworkMessenger {
                         continue;
                     }
                 }
-                if held && own_open.as_deref() != Some(m.client_message_id.as_slice()) {
+                if hold.as_ref().is_some_and(|open| *open != m.client_message_id) {
                     continue;
                 }
                 let id: [u8; 32] = m.message_id.as_slice().try_into().expect("32-byte id");

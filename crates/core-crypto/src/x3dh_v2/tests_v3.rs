@@ -1,6 +1,9 @@
 //! Version 3 of the first contact (`docs/PQ-REKEY-V3-DESIGN.md`, 4.1): the
 //! two bytes and the four labels, and that no object of one version is a
-//! valid input of the other. The version-2 tests in `tests.rs` are unchanged.
+//! valid input of the other. Version 2 exists here only: `HandshakeVersion::V2`
+//! and its bytes and labels are compiled for this crate's tests alone, so
+//! that these tests can make the version-2 objects a version-3 build must
+//! refuse.
 
 use super::*;
 use crate::ratchet::DoubleRatchet;
@@ -19,12 +22,10 @@ fn secret() -> StaticSecret {
 
 // ─── Fixed inputs ───────────────────────────────────────────────────────────
 
-/// The fixed patterns of `tests.rs`'s `Fixture`, so the version-2 golden
-/// values there and the version-3 golden values here share their inputs. The
-/// golden values were computed by an independent Python script (standard
-/// library `hashlib`/`hmac`, written from the design text, not from this
-/// code), recorded in the pull request that added this file; the same script
-/// reproduces the version-2 values of `tests.rs`.
+/// The fixed patterns of `tests.rs`'s `Fixture`. The golden values were
+/// computed by an independent Python script (standard library
+/// `hashlib`/`hmac`, written from the design text, not from this code),
+/// recorded in the pull request that added this file.
 struct Fixture {
     dh: [[u8; 32]; 4],
     ss: [u8; 32],
@@ -91,14 +92,6 @@ fn version_bytes_and_labels_are_as_designed() {
     assert_eq!(p.prekey_id_domain, b"arcium/x3dh-prekey-id/v3");
     assert_eq!(p.transcript_domain, b"arcium/x3dh-transcript/v3");
     assert_eq!(p.root_info_domain, b"arcium/x3dh-root/v3");
-
-    // Version 2 is the version the application's `_v2` calls use.
-    assert_eq!((V2.protocol_version(), V2.cipher_suite()), (PROTOCOL_VERSION_V2, CIPHER_SUITE_V2));
-    let p = V2.params();
-    assert_eq!(p.spk_object_domain, b"arcium/x3dh-spk/v2");
-    assert_eq!(p.prekey_id_domain, b"arcium/x3dh-prekey-id/v2");
-    assert_eq!(p.transcript_domain, b"arcium/x3dh-transcript/v2");
-    assert_eq!(p.root_info_domain, b"arcium/x3dh-root/v2");
 }
 
 /// Golden values of version 3 from the independent Python computation, on
@@ -126,52 +119,10 @@ fn golden_v3_prekey_id() {
     );
 }
 
-/// The `_v2` entry points the application calls are the version-2 values
-/// of the `_for` functions, and the version-2 golden values of `tests.rs`
-/// come out of the version-aware path too.
-#[test]
-fn v2_entry_points_are_version_2() {
-    let f = Fixture::new();
-    assert_eq!(
-        hex(&Sha256::digest(f.transcript(V2.params()))),
-        "aa3a6955ac8c70b4d087a56b9d67740546b2b4c7813f74150186b21190db19af"
-    );
-    assert_eq!(
-        hex(&f.root(V2.params())),
-        "6fbe0a2d1cc888fe53adec0ec5b0bff61d5baba60827050f8b711ca48898a839"
-    );
-
-    let o = Outputs::of(V2.params());
-    assert_eq!(o.object, signed_prekey_object_v2(&o.ik, &o.signing, &o.spk, &o.pq));
-    assert_eq!(o.prekey_id, prekey_id_v2(&o.spk, &o.pq));
-}
-
-/// Same layout in both versions: the version-3 signed object and transcript
-/// differ from version 2's only in the label and the two bytes before the
-/// first key.
-#[test]
-fn v3_layouts_are_version_2_layouts() {
-    let (v2, v3) = (Outputs::of(V2.params()), Outputs::of(V3.params()));
-    assert_eq!(&v3.object[0..18], b"arcium/x3dh-spk/v3");
-    assert_eq!(&v3.object[18..21], &[0x03, 0x03, 0x01]);
-    assert_eq!(&v3.object[20..], &v2.object[20..]);
-    assert_ne!(&v3.object[..20], &v2.object[..20]);
-
-    let f = Fixture::new();
-    let (t2, t3) = (f.transcript(V2.params()), f.transcript(V3.params()));
-    assert_eq!(&t3[0..25], b"arcium/x3dh-transcript/v3");
-    assert_eq!(&t3[25..28], &[0x03, 0x03, 0x01]);
-    assert_eq!(&t3[27..], &t2[27..]);
-}
-
 // ─── One test per label and per byte ────────────────────────────────────────
 
 /// Every value a version's bytes and labels enter, on fixed inputs.
 struct Outputs {
-    ik: PublicKey,
-    signing: VerifyingKey,
-    spk: PublicKey,
-    pq: PqPublicKey,
     object: [u8; SIGNED_PREKEY_OBJECT_V2_LEN],
     prekey_id: [u8; PREKEY_ID_V2_LEN],
     transcript: [u8; TRANSCRIPT_V2_LEN],
@@ -190,10 +141,6 @@ impl Outputs {
             prekey_id: prekey_id_with(p, &spk, &pq),
             transcript: f.transcript(p),
             root: f.root(p),
-            ik,
-            signing,
-            spk,
-            pq,
         }
     }
 }
@@ -394,13 +341,6 @@ fn a_bundle_of_one_version_makes_no_session_of_the_other() {
         assert!(matches!(verify_signed_prekey_for(used, &bundle), Err(X3dhV2Error::BadSignature)));
         assert!(matches!(alice.initiate(used, &bob, &bundle), Err(X3dhV2Error::BadSignature)));
     }
-    // The application's version-2 entry point refuses a version-3 bundle.
-    let bundle = bob.bundle(V3);
-    assert!(matches!(verify_signed_prekey_v2(&bundle), Err(X3dhV2Error::BadSignature)));
-    assert!(matches!(
-        x3dh_initiate_v2(&alice.identity_sk, &alice.card, &bob.card, &bundle),
-        Err(X3dhV2Error::BadSignature)
-    ));
 }
 
 /// A handshake made under one version and answered under the other gives
@@ -424,15 +364,15 @@ fn a_first_message_of_one_version_does_not_open_the_other() {
     let (alice, bob) = (Alice::new(), Bob::new());
     for (made, answered) in [(V2, V3), (V3, V2)] {
         let a = alice.initiate(made, &bob, &bob.bundle(made)).expect("initiate");
-        let mut sender = DoubleRatchet::init_alice(&a.root_key, a.their_signed_prekey_pk);
+        let mut sender = DoubleRatchet::init_alice_v3(&a.root_key, a.their_signed_prekey_pk, 0);
         let (header, ct) = sender.encrypt(b"first", &a.ad).expect("encrypt");
 
         let same = bob.respond(made, &alice.card, &a);
-        let mut ok = DoubleRatchet::init_bob(&same.root_key, bob.spk_sk.clone());
+        let mut ok = DoubleRatchet::init_bob_v3(&same.root_key, bob.spk_sk.clone());
         assert_eq!(&ok.decrypt(&header, &ct, &same.ad).expect("same version")[..], b"first");
 
         let other = bob.respond(answered, &alice.card, &a);
-        let mut wrong = DoubleRatchet::init_bob(&other.root_key, bob.spk_sk.clone());
+        let mut wrong = DoubleRatchet::init_bob_v3(&other.root_key, bob.spk_sk.clone());
         assert!(wrong.decrypt(&header, &ct, &other.ad).is_err());
     }
 }
@@ -444,7 +384,6 @@ fn the_two_versions_name_a_pair_by_different_ids() {
     let bob = Bob::new();
     let (spk, pq) = (PublicKey::from(&bob.spk_sk), bob.pq_sk.public_key());
     assert_ne!(prekey_id_for(V2, &spk, &pq), prekey_id_for(V3, &spk, &pq));
-    assert_eq!(prekey_id_for(V2, &spk, &pq), prekey_id_v2(&spk, &pq));
 }
 
 // ─── Known answers through the public calls ─────────────────────────────────
@@ -494,14 +433,13 @@ fn h32(s: &str) -> [u8; 32] {
     super::ml_kem_1024_vectors::unhex(s).try_into().expect("32 bytes")
 }
 
-/// Known answer for the version-3 responder, on the inputs of `tests.rs`'s
-/// `responder_known_answer`: fixed X25519 secrets, Wycheproof ML-KEM-1024
-/// decapsulation case tcId 2 as the PQ part, RFC 8032 public keys as the two
-/// signing keys. The expected root was computed by two independent Python
-/// scripts (stdlib only, pure-Python X25519 checked against RFC 7748, HKDF
-/// against RFC 5869 case 1), one by the author and one by a reviewer, both
-/// reproducing the version-2 answer of `tests.rs`; the author's is in the
-/// pull request that added this test.
+/// Known answer for the version-3 responder: fixed X25519 secrets,
+/// Wycheproof ML-KEM-1024 decapsulation case tcId 2 as the PQ part, RFC 8032
+/// public keys as the two signing keys. The expected root was computed by
+/// two independent Python scripts (stdlib only, pure-Python X25519 checked
+/// against RFC 7748, HKDF against RFC 5869 case 1), one by the author and
+/// one by a reviewer; the author's is in the pull request that added this
+/// test.
 #[test]
 fn responder_v3_known_answer() {
     use super::ml_kem_1024_vectors::{cases, unhex, WP_DECAPS};
@@ -534,6 +472,7 @@ fn responder_v3_known_answer() {
         one_time_prekey_sk: &bob_opk_sk,
     };
     let ek_a = PublicKey::from(&alice_ek_sk);
+    assert_eq!(hex(ek_a.as_bytes()), "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14");
     let ct = unhex(case["c"]);
 
     let b = x3dh_respond_for(V3, &bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &ct)
@@ -541,12 +480,5 @@ fn responder_v3_known_answer() {
     assert_eq!(
         hex(&*b.root_key),
         "db9251b358a2fcef1a95aaed2a30e4ec46705d872c076877c2508469fd1c2fc6"
-    );
-    // The same inputs as version 2 give version 2's answer of `tests.rs`.
-    let b2 = x3dh_respond_for(V2, &bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &ct)
-        .expect("respond");
-    assert_eq!(
-        hex(&*b2.root_key),
-        "9ddecbde77b91f4e580f445e2fc96c028eebc3368a40dc23c6255d35d7d290fd"
     );
 }

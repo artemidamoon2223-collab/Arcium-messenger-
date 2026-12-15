@@ -9,10 +9,12 @@ use super::*;
 // The prekey record. Its key has not moved since `ARCIUM_X3DH_FORMAT_V1`:
 // every writer, the one-time-prekey replacement of option B and the
 // conditional writes name this one record. Only `PERSISTED_PREKEY_RECORD_V4`
-// is read: the switch to version 2 deletes the V2 or V3 record a version-1
-// build wrote (`switch.rs`), and the first maintenance makes a V4 one
-// (`ArciumCore::maintain_prekeys`). A record of another version is refused
-// as corrupt.
+// is read, and only one this build made: the switch to version 3 deletes
+// the record an earlier build wrote (`switch.rs`: a version-1 build's V2 or
+// V3 record, and a version-2 build's V4 record, whose signature covers a
+// version-2 object and whose prekey ids are version 2's), and the first
+// maintenance makes a new one (`ArciumCore::maintain_prekeys`). A record of
+// another record version is refused as corrupt.
 pub(crate) const PREKEYS_KEY: &str = "prekeys/v2";
 
 /// The [`handshake_identity`] of the handshake this device's responder
@@ -29,8 +31,9 @@ pub(crate) fn accepted_handshake_key(peer: &[u8; 32]) -> String {
 }
 
 /// What makes two initiator handshakes the same for [`accepted_handshake_key`]:
-/// their bytes. In version 2 every byte of the handshake but the fixed
-/// header enters the transcript `T` (the ephemeral key as its bytes), so a
+/// their bytes. Since version 2 every byte of the handshake enters the
+/// transcript `T` (the ephemeral key as its bytes, the header's version and
+/// suite as the version the handshake is answered under), so a
 /// relay that puts another encoding of the initiator's ephemeral key in its
 /// place, which X25519 reads as the same point, changes `T` and makes no
 /// session (docs/PQ-HANDSHAKE-V2-DESIGN.md, section 5): the session made
@@ -86,7 +89,7 @@ pub(crate) const PREKEY_RENEWED_KEY: &str = "prekeys/renewed-b0";
 ///   0   1  record_version = 0x03
 ///   1  32  signed_prekey_sk        of the current pair
 ///  33  64  prekey_signature        of the current pair, over
-///                                  SIGNED_PREKEY_OBJECT_V2
+///                                  SIGNED_PREKEY_OBJECT_V3
 ///  97   1  flags   bit0 = opk_present, bit1 = prev_present, bit2 = born_present,
 ///                  bits 3..7 = 0
 ///  98   8  opk_id (u64 big-endian)   ┐ zero when opk_present = 0
@@ -184,7 +187,7 @@ impl PrekeyPair {
     fn derived(&self) -> &(PqPublicKey, [u8; PREKEY_ID_V2_LEN]) {
         self.derived.get_or_init(|| {
             let pq_public_key = self.pq_secret().public_key();
-            let id = prekey_id_v2(&self.signed_prekey_pk(), &pq_public_key);
+            let id = prekey_id_for(WIRE_VERSION, &self.signed_prekey_pk(), &pq_public_key);
             (pq_public_key, id)
         })
     }
@@ -218,7 +221,8 @@ impl PrekeyPair {
         self.derived().0.clone()
     }
 
-    /// The `prekey_id` a handshake names this pair by (`prekey_id_v2`).
+    /// The `prekey_id` a handshake of this build's version
+    /// ([`WIRE_VERSION`]) names this pair by (`prekey_id_for`).
     pub(crate) fn id(&self) -> [u8; PREKEY_ID_V2_LEN] {
         self.derived().1
     }
@@ -248,7 +252,7 @@ pub(crate) mod derivations {
 pub(crate) struct PrekeyRecord {
     /// The pair the published bundle names.
     pub(crate) current: PrekeyPair,
-    /// The current pair's signature over `SIGNED_PREKEY_OBJECT_V2`.
+    /// The current pair's signature over `SIGNED_PREKEY_OBJECT_V3`.
     pub(crate) signature: Signature,
     /// The currently published one-time prekey, if any.
     pub(crate) opk: Option<(u64, StaticSecret)>,
@@ -305,11 +309,13 @@ impl PrekeyRecord {
 }
 
 /// A new pair for `identity` and its signature over
-/// `SIGNED_PREKEY_OBJECT_V2`, which covers the signed prekey and the PQ
-/// prekey together.
+/// `SIGNED_PREKEY_OBJECT_V3` (the signed object of this build's version,
+/// [`WIRE_VERSION`]), which covers the signed prekey and the PQ prekey
+/// together, with the version and suite bytes.
 fn new_pair(identity: &Identity) -> (PrekeyPair, Signature) {
     let pair = PrekeyPair::generate();
-    let object = signed_prekey_object_v2(
+    let object = signed_prekey_object_for(
+        WIRE_VERSION,
         &PublicKey::from(&identity.dh_key),
         &identity.signing_key.verifying_key(),
         &pair.signed_prekey_pk(),
@@ -347,9 +353,9 @@ pub(crate) fn pack_prekeys(record: &PrekeyRecord) -> Zeroizing<Vec<u8>> {
     out
 }
 
-/// Parses a `PERSISTED_PREKEY_RECORD_V4`. A record of any other version or
-/// length is corrupt: version 1's V2 and V3 records are never read
-/// (`PREKEYS_KEY`).
+/// Parses a `PERSISTED_PREKEY_RECORD_V4`. A record of any other record
+/// version or length is corrupt: version 1's V2 and V3 records are never
+/// read (`PREKEYS_KEY`).
 pub(crate) fn unpack_prekeys(bytes: &[u8]) -> Result<PrekeyRecord, CoreError> {
     let corrupt = |msg: String| CoreError::Storage { msg };
     match bytes.first() {

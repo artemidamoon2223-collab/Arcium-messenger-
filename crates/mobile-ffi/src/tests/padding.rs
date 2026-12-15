@@ -29,9 +29,10 @@ fn stored_sizes(relay: &RelayHandle, to: &Device) -> Vec<(u8, usize)> {
 
 /// The envelope a text of `n` bytes should make, worked out apart from the
 /// code under test: 37 clear bytes, 40 of ratchet header, 24 of nonce, 16 of
-/// tag, 3 of `type || len`, then the next power of two from 256.
+/// tag, 1 of control prefix (version 3), 3 of `type || len`, then the next
+/// power of two from 256.
 fn want_text_envelope(n: usize) -> usize {
-    (120 + n).next_power_of_two().max(256)
+    (121 + n).next_power_of_two().max(256)
 }
 
 /// Alice starts a session with Bob and sends texts at both edges of every
@@ -52,7 +53,7 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
 
     let mut lens = vec![1, 2, 27, 1000, MAX_TEXT_LEN, MAX_CONTENT];
     for b in BUCKETS {
-        lens.extend([b - 120, b - 119].into_iter().filter(|n| (1..=MAX_CONTENT).contains(n)));
+        lens.extend([b - 121, b - 120].into_iter().filter(|n| (1..=MAX_CONTENT).contains(n)));
     }
     lens.sort_unstable();
     lens.dedup();
@@ -75,7 +76,7 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
     // One round of Alice's: her handshake, her OPEN and every text.
     alice.sync();
     let first = relay.stored(&key(&bob));
-    // The handshake (version 2, 1652 bytes) fills the 2048-byte bucket.
+    // The handshake (version 3, 1652 bytes) fills the 2048-byte bucket.
     let mut want: Vec<(u8, usize)> = vec![(1, 2048), (2, 256)];
     want.extend(lens.iter().map(|&n| (2, want_text_envelope(n))));
     let mut got = stored_sizes(&relay, &bob);
@@ -220,10 +221,13 @@ fn malformed_handshake_and_refusal_envelopes_are_dropped_and_deleted() {
     relay.stop();
 }
 
-/// Through the relay, with the real session keys: messages whose plaintext
-/// has a fill that is not zero, or is not a bucket long, are authenticated,
-/// then discarded as unknown payloads with no receipt (they stay pending at
-/// the sender), and an honest text after them still arrives.
+/// Through the relay, with the real session keys: a message whose plaintext
+/// has a fill that is not zero is authenticated, then discarded as an
+/// unknown payload; one whose plaintext is not a bucket long makes an
+/// envelope that is not a bucket long, which is deleted before any key
+/// touches it (version 3: the size is a rule of the envelope). Neither gets
+/// a receipt (they stay pending at the sender), and an honest text after
+/// them still arrives.
 #[test]
 fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
     let relay = start_relay();
@@ -243,8 +247,9 @@ fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
     }
     alice.sync();
     let r = bob.sync();
-    assert_eq!(r.accepted, 2, "{r:?}");
-    assert_eq!(r.errors, ["unknown payload type discarded"; 2]);
+    assert_eq!((r.fetched, r.accepted), (2, 1), "{r:?}");
+    assert_eq!(r.errors, ["unknown payload type discarded"]);
+    assert!(relay.stored(&key(&bob)).is_empty(), "both deleted from the mailbox");
 
     alice.send(&bob, "after", "honest");
     for _ in 0..3 {
@@ -294,5 +299,96 @@ fn a_refused_over_long_send_text_takes_no_id() {
     let refused = alice.net.send_text(bob.pk.clone(), b"big".to_vec(), vec![b'x'; MAX_CONTENT + 1]);
     assert!(matches!(refused, Err(CoreError::InvalidArgument { .. })), "{refused:?}");
     alice.net.chat_send(bob.pk.clone(), b"big".to_vec(), "fits".into()).unwrap();
+    relay.stop();
+}
+
+/// A text payload of 134 bytes with no fill: 137 bytes of plaintext, so its
+/// message envelope is 118 + 137 = 255 bytes, one short of a bucket.
+fn unpadded_text() -> (Vec<u8>, Vec<u8>) {
+    let content: Vec<u8> = CANARY.iter().copied().cycle().take(134).collect();
+    let plaintext = [&[5u8, 0, 134][..], &content].concat();
+    (content, plaintext)
+}
+
+/// Version 3's size rule is the envelope's (design section 4.3): a message
+/// envelope that is not one of the eight sizes is deleted before any key
+/// touches it. A real message of the session, 255 bytes long (sent by the
+/// exported `send_message`, which pads nothing), is dropped: no receipt,
+/// the session's state (its generation and its rekey state) unchanged. The
+/// gap it leaves is skipped by the next message, which is read.
+#[test]
+fn an_envelope_that_is_not_a_bucket_long_is_dropped_before_decryption() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let (_, plaintext) = unpadded_text();
+    match alice.core.send_message(handle(&bob), b"app-h".to_vec(), plaintext).unwrap() {
+        SendResult::Sent { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    alice.sync();
+    assert_eq!(stored_sizes(&relay, &bob), [(2, 255)]);
+    let generation = bob.generation_with(&alice);
+    let rekey = bob.core.rekey_status(handle(&alice), 0).unwrap();
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.fetched, r.dropped, r.accepted, r.published), (1, 1, 0, 0), "{r:?}");
+    assert!(relay.stored(&key(&bob)).is_empty(), "deleted");
+    assert!(relay.stored(&key(&alice)).is_empty(), "no receipt");
+    assert_eq!(bob.generation_with(&alice), generation, "no key was used");
+    assert_eq!(bob.core.rekey_status(handle(&alice), 0).unwrap(), rekey);
+
+    // Not `settle`: the dropped message stays in Alice's outbox (no
+    // receipt) and goes out again in each of her rounds.
+    alice.send(&bob, "after", "honest");
+    for _ in 0..2 {
+        alice.sync();
+        bob.sync();
+    }
+    assert_eq!(bob.texts(&alice), ["honest"]);
+    relay.stop();
+}
+
+/// A message that enters the inbox through the exported `receive_message`
+/// has no envelope, so no size rule (design section 4.3): the 255-byte
+/// message of the test above, which the network layer dropped, is
+/// accepted that way under the key its gap left, read as a text, and a
+/// second call is a duplicate that uses no key.
+#[test]
+fn a_message_given_to_receive_message_has_no_size_rule() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    let (content, plaintext) = unpadded_text();
+    let wire = match alice.core.send_message(handle(&bob), b"app-i".to_vec(), plaintext.clone()).unwrap() {
+        SendResult::Sent { message } => message.wire,
+        other => panic!("{other:?}"),
+    };
+    alice.sync();
+    bob.sync(); // drops the 255-byte envelope
+    // Not `settle`: the dropped message stays in Alice's outbox (no
+    // receipt) and goes out again in each of her rounds.
+    alice.send(&bob, "after", "honest");
+    for _ in 0..2 {
+        alice.sync();
+        bob.sync();
+    }
+
+    let id = match bob.core.receive_message(handle(&alice), wire.clone()).unwrap() {
+        ReceiveResult::Accepted { message } => {
+            assert_eq!(message.plaintext.0, plaintext);
+            message.message_id
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(id, core_protocol::messaging::message_id(&wire).to_vec());
+    let texts = bob.net.received_texts(alice.pk.clone()).unwrap();
+    assert!(texts.iter().any(|t| t.message_id == id && t.text.0 == content), "read as a text");
+    let generation = bob.generation_with(&alice);
+    assert!(matches!(
+        bob.core.receive_message(handle(&alice), wire).unwrap(),
+        ReceiveResult::Duplicate { .. }
+    ));
+    assert_eq!(bob.generation_with(&alice), generation, "a duplicate uses no key");
     relay.stop();
 }

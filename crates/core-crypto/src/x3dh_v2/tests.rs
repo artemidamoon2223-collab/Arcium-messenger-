@@ -1,6 +1,15 @@
+//! The first contact: the transcript, the signed object, both sides of the
+//! exchange and what each refuses. These tests were written for version 2
+//! and run version 3 since version 2's entry points were removed (owner's
+//! decision Р75 а): the layouts are the same, the label and the two bytes
+//! are version 3's. Version 3's golden values and known answers, and what
+//! separates it from version 2, are in `tests_v3.rs`.
+
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use std::ops::Range;
+
+const V3: HandshakeVersion = HandshakeVersion::V3;
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -12,10 +21,8 @@ fn secret() -> StaticSecret {
 
 // ─── Fixed inputs of the derivation ─────────────────────────────────────────
 
-/// Fixed patterns for every input of the derivation. The golden values below
-/// were computed from these by an independent Python script (stdlib
-/// `hashlib`/`hmac`, written from the design text, not from this code); it
-/// is recorded in the pull request that added this file.
+/// Fixed patterns for every input of the derivation (the golden values on
+/// them are in `tests_v3.rs`).
 struct Fixture {
     dh: [[u8; 32]; 4],
     ss: [u8; 32],
@@ -62,12 +69,12 @@ impl Fixture {
             ek_a: &self.ek_a,
             ct: &self.ct,
         }
-        .encode()
+        .encode_with(V3.params())
     }
 
     fn root_of(&self, transcript: &[u8; TRANSCRIPT_V2_LEN]) -> [u8; 32] {
         let [d1, d2, d3, d4] = &self.dh;
-        *derive_root_v2([d1, d2, d3, d4], &self.ss, transcript)
+        *derive_root(V3.params(), [d1, d2, d3, d4], &self.ss, transcript)
     }
 
     fn root(&self) -> [u8; 32] {
@@ -77,41 +84,13 @@ impl Fixture {
 
 #[test]
 fn domains_and_lengths_are_as_designed() {
-    assert_eq!(SPK_OBJECT_DOMAIN_V2.len(), 18);
-    assert_eq!(PREKEY_ID_DOMAIN_V2.len(), 24);
-    assert_eq!(TRANSCRIPT_DOMAIN_V2.len(), 25);
-    assert_eq!(ROOT_INFO_DOMAIN_V2.len(), 19);
+    assert_eq!(SPK_OBJECT_DOMAIN_V3.len(), 18);
+    assert_eq!(PREKEY_ID_DOMAIN_V3.len(), 24);
+    assert_eq!(TRANSCRIPT_DOMAIN_V3.len(), 25);
+    assert_eq!(ROOT_INFO_DOMAIN_V3.len(), 19);
     assert_eq!(SIGNED_PREKEY_OBJECT_V2_LEN, 18 + 2 + 33 + 33 + 33 + 1 + 1568);
     assert_eq!(TRANSCRIPT_V2_LEN, 25 + 2 + 66 + 66 + 33 + 1569 + 8 + 33 + 33 + 1568);
     assert_eq!(TRANSCRIPT_V2_LEN, 3403);
-}
-
-/// Golden values from the independent Python computation (`sha256(T)`,
-/// `root`) on the inputs of [`Fixture`].
-#[test]
-fn golden_transcript_hash_and_root() {
-    let f = Fixture::new();
-    let t = f.transcript();
-    assert_eq!(
-        hex(&Sha256::digest(t)),
-        "aa3a6955ac8c70b4d087a56b9d67740546b2b4c7813f74150186b21190db19af"
-    );
-    assert_eq!(
-        hex(&f.root()),
-        "6fbe0a2d1cc888fe53adec0ec5b0bff61d5baba60827050f8b711ca48898a839"
-    );
-}
-
-/// Golden `prekey_id` from the same Python computation, on `SPK = 0xB3×32`,
-/// `PQPK = 0xB4×1568` (a valid encapsulation key: every 12-bit coefficient,
-/// 0x4B4 or 0xB4B, is below q = 3329).
-#[test]
-fn golden_prekey_id() {
-    let pq = PqPublicKey::from_bytes(&[0xB4; PQ_PUBLIC_KEY_LEN]).expect("valid ek");
-    assert_eq!(
-        hex(&prekey_id_v2(&PublicKey::from([0xB3; 32]), &pq)),
-        "82868e70fd7d40b3"
-    );
 }
 
 /// The root depends on `SS`: a different KEM secret, all else equal, gives
@@ -188,18 +167,18 @@ fn assert_constant_field(at: usize, expected: &[u8], replacement: u8) {
 
 #[test]
 fn field_domain() {
-    assert_constant_field(DOMAIN.start, b"arcium/x3dh-transcript/v2", b'A');
+    assert_constant_field(DOMAIN.start, b"arcium/x3dh-transcript/v3", b'A');
     assert_eq!(DOMAIN.len(), 25);
 }
 
 #[test]
 fn field_version() {
-    assert_constant_field(VERSION, &[0x02], 0x01);
+    assert_constant_field(VERSION, &[0x03], 0x01);
 }
 
 #[test]
 fn field_suite() {
-    assert_constant_field(SUITE, &[0x02], 0x01);
+    assert_constant_field(SUITE, &[0x03], 0x01);
 }
 
 #[test]
@@ -326,7 +305,8 @@ impl Bob {
     }
 
     fn object(&self) -> [u8; SIGNED_PREKEY_OBJECT_V2_LEN] {
-        signed_prekey_object_v2(
+        signed_prekey_object_for(
+            V3,
             &self.card.identity_pk,
             &self.card.signing_pk,
             &PublicKey::from(&self.spk_sk),
@@ -361,7 +341,8 @@ impl Bob {
         session: &AliceSessionV2,
         ct: &[u8],
     ) -> Result<BobSessionV2, X3dhV2Error> {
-        x3dh_respond_v2(
+        x3dh_respond_for(
+            V3,
             &self.identity_sk,
             &self.card,
             &self.prekeys(),
@@ -405,7 +386,7 @@ impl Alice {
         their_card: &PinnedIdentity,
         bundle: &PrekeyBundleV2,
     ) -> Result<AliceSessionV2, X3dhV2Error> {
-        x3dh_initiate_v2(&self.identity_sk, &self.card, their_card, bundle)
+        x3dh_initiate_for(V3, &self.identity_sk, &self.card, their_card, bundle)
     }
 }
 
@@ -415,8 +396,8 @@ fn signed_object_layout_is_as_designed() {
     let bob = Bob::new();
     let o = bob.object();
     assert_eq!(o.len(), 1688);
-    assert_eq!(&o[0..18], b"arcium/x3dh-spk/v2");
-    assert_eq!(&o[18..21], &[0x02, 0x02, 0x01]);
+    assert_eq!(&o[0..18], b"arcium/x3dh-spk/v3");
+    assert_eq!(&o[18..21], &[0x03, 0x03, 0x01]);
     assert_eq!(&o[21..53], bob.card.identity_pk.as_bytes());
     assert_eq!(o[53], 0x02);
     assert_eq!(&o[54..86], bob.card.signing_pk.as_bytes());
@@ -428,12 +409,11 @@ fn signed_object_layout_is_as_designed() {
 
 #[test]
 fn a_correctly_signed_bundle_verifies() {
-    assert!(verify_signed_prekey_v2(&Bob::new().bundle()).is_ok());
+    assert!(verify_signed_prekey_for(V3, &Bob::new().bundle()).is_ok());
 }
 
 /// A signature over the version-1 object (it covers only the signed
-/// prekey), over the bare signed prekey, or over a version-2 object of
-/// another PQ prekey does not verify as version 2.
+/// prekey) or over the bare signed prekey does not verify.
 #[test]
 fn signatures_that_do_not_cover_the_pq_prekey_fail() {
     let bob = Bob::new();
@@ -445,12 +425,12 @@ fn signatures_that_do_not_cover_the_pq_prekey_fail() {
         &bob.card.signing_pk,
         &spk,
     ));
-    assert!(matches!(verify_signed_prekey_v2(&v1), Err(X3dhV2Error::BadSignature)));
+    assert!(matches!(verify_signed_prekey_for(V3, &v1), Err(X3dhV2Error::BadSignature)));
     assert!(matches!(Alice::new().initiate(&v1), Err(X3dhV2Error::BadSignature)));
 
     let mut raw = bob.bundle();
     raw.signed_prekey_signature = bob.signing_sk.sign(spk.as_bytes());
-    assert!(matches!(verify_signed_prekey_v2(&raw), Err(X3dhV2Error::BadSignature)));
+    assert!(matches!(verify_signed_prekey_for(V3, &raw), Err(X3dhV2Error::BadSignature)));
 }
 
 /// Each signed part of the bundle is bound: replacing the identity key, the
@@ -470,7 +450,7 @@ fn substituting_any_signed_part_fails() {
     for swap in swaps {
         let mut bundle = bob.bundle();
         swap(&mut bundle, &other);
-        assert!(matches!(verify_signed_prekey_v2(&bundle), Err(X3dhV2Error::BadSignature)));
+        assert!(matches!(verify_signed_prekey_for(V3, &bundle), Err(X3dhV2Error::BadSignature)));
         assert!(matches!(Alice::new().initiate(&bundle), Err(X3dhV2Error::BadSignature)));
     }
 }
@@ -479,11 +459,11 @@ fn substituting_any_signed_part_fails() {
 fn prekey_id_names_the_pair_on_both_sides() {
     let bob = Bob::new();
     let bundle = bob.bundle();
-    let from_bundle = prekey_id_v2(&bundle.signed_prekey_pk, &bundle.pq_prekey_pk);
-    let from_secrets = prekey_id_v2(&PublicKey::from(&bob.spk_sk), &bob.pq_sk.public_key());
+    let from_bundle = prekey_id_for(V3, &bundle.signed_prekey_pk, &bundle.pq_prekey_pk);
+    let from_secrets = prekey_id_for(V3, &PublicKey::from(&bob.spk_sk), &bob.pq_sk.public_key());
     assert_eq!(from_bundle, from_secrets);
     let other = Bob::new();
-    assert_ne!(from_bundle, prekey_id_v2(&bundle.signed_prekey_pk, &other.pq_sk.public_key()));
+    assert_ne!(from_bundle, prekey_id_for(V3, &bundle.signed_prekey_pk, &other.pq_sk.public_key()));
 }
 
 // ─── Round trip ─────────────────────────────────────────────────────────────
@@ -557,7 +537,8 @@ fn a_different_pinned_card_or_opk_id_gives_a_different_root() {
 
     let mut prekeys = bob.prekeys();
     prekeys.one_time_prekey_id ^= 1;
-    let b = x3dh_respond_v2(
+    let b = x3dh_respond_for(
+        V3,
         &bob.identity_sk,
         &bob.card,
         &prekeys,
@@ -578,7 +559,8 @@ fn the_responder_card_is_bound() {
     let other_signing = SigningKey::generate(&mut os_rng());
     let mut bundle = bob.bundle();
     bundle.signing_pk = other_signing.verifying_key();
-    bundle.signed_prekey_signature = other_signing.sign(&signed_prekey_object_v2(
+    bundle.signed_prekey_signature = other_signing.sign(&signed_prekey_object_for(
+        V3,
         &bundle.identity_pk,
         &bundle.signing_pk,
         &bundle.signed_prekey_pk,
@@ -624,7 +606,8 @@ fn low_order_keys() -> Vec<PublicKey> {
 fn initiator_refuses_a_low_order_bundle_key() {
     let (alice, bob) = (Alice::new(), Bob::new());
     let resign = |mut b: PrekeyBundleV2| {
-        b.signed_prekey_signature = bob.signing_sk.sign(&signed_prekey_object_v2(
+        b.signed_prekey_signature = bob.signing_sk.sign(&signed_prekey_object_for(
+        V3,
             &b.identity_pk,
             &b.signing_pk,
             &b.signed_prekey_pk,
@@ -642,7 +625,7 @@ fn initiator_refuses_a_low_order_bundle_key() {
             let mut bundle = bob.bundle();
             swap(&mut bundle, bad);
             let bundle = resign(bundle);
-            assert!(verify_signed_prekey_v2(&bundle).is_ok());
+            assert!(verify_signed_prekey_for(V3, &bundle).is_ok());
             assert!(
                 matches!(alice.initiate(&bundle), Err(X3dhV2Error::LowOrderKey)),
                 "{:02x?} must be refused",
@@ -664,7 +647,8 @@ fn responder_refuses_a_low_order_initiator_key() {
             signing_pk: alice.card.signing_pk,
         };
         for (card, eph) in [(bad_card, a.ephemeral_pk), (alice.card, bad), (bad_card, bad)] {
-            let r = x3dh_respond_v2(
+            let r = x3dh_respond_for(
+                V3,
                 &bob.identity_sk,
                 &bob.card,
                 &bob.prekeys(),
@@ -736,13 +720,14 @@ fn a_bundle_that_differs_from_the_pinned_card_is_refused() {
     // card check stands between this bundle and a session.
     let mut b = bob.bundle();
     b.signing_pk = other.card.signing_pk;
-    b.signed_prekey_signature = other.signing_sk.sign(&signed_prekey_object_v2(
+    b.signed_prekey_signature = other.signing_sk.sign(&signed_prekey_object_for(
+        V3,
         &b.identity_pk,
         &b.signing_pk,
         &b.signed_prekey_pk,
         &b.pq_prekey_pk,
     ));
-    assert!(verify_signed_prekey_v2(&b).is_ok());
+    assert!(verify_signed_prekey_for(V3, &b).is_ok());
     assert!(matches!(
         alice.initiate_pinned(&bob.card, &b),
         Err(X3dhV2Error::IdentityMismatch)
@@ -775,7 +760,8 @@ fn the_identity_point_signature_is_refused() {
     let mut bundle = bob.bundle();
     bundle.signing_pk = signing_pk;
     bundle.signed_prekey_signature = signature;
-    let object = signed_prekey_object_v2(
+    let object = signed_prekey_object_for(
+        V3,
         &bundle.identity_pk,
         &bundle.signing_pk,
         &bundle.signed_prekey_pk,
@@ -786,7 +772,7 @@ fn the_identity_point_signature_is_refused() {
         "non-strict verification must accept this, or the test proves nothing"
     );
 
-    assert!(matches!(verify_signed_prekey_v2(&bundle), Err(X3dhV2Error::BadSignature)));
+    assert!(matches!(verify_signed_prekey_for(V3, &bundle), Err(X3dhV2Error::BadSignature)));
     let card = PinnedIdentity {
         identity_pk: bundle.identity_pk,
         signing_pk,
@@ -795,99 +781,4 @@ fn the_identity_point_signature_is_refused() {
         Alice::new().initiate_pinned(&card, &bundle),
         Err(X3dhV2Error::BadSignature)
     ));
-}
-
-// ─── Wiring of each side, checked on its own ────────────────────────────────
-
-/// The initiator's root, recomputed from the responder's secrets with the
-/// DH roles and the transcript slots written out here (design section 5),
-/// not taken from `x3dh_respond_v2`.
-#[test]
-fn initiator_root_matches_a_recomputation_with_named_roles() {
-    let (alice, bob) = (Alice::new(), Bob::new());
-    let a = alice.initiate_pinned(&bob.card, &bob.bundle()).unwrap();
-
-    let ik_a = alice.card.identity_pk;
-    let ek_a = a.ephemeral_pk;
-    let dh1 = bob.spk_sk.diffie_hellman(&ik_a); // DH(SPK_B, IK_A)
-    let dh2 = bob.identity_sk.diffie_hellman(&ek_a); // DH(IK_B, EK_A)
-    let dh3 = bob.spk_sk.diffie_hellman(&ek_a); // DH(SPK_B, EK_A)
-    let dh4 = bob.opk_sk.diffie_hellman(&ek_a); // DH(OPK_B, EK_A)
-    let ss = decapsulate(&bob.pq_sk.decapsulation_key(), &a.kem_ciphertext).unwrap();
-
-    let spk_b = PublicKey::from(&bob.spk_sk);
-    let opk_b = PublicKey::from(&bob.opk_sk);
-    let pqpk_b = bob.pq_sk.public_key();
-    let t = Transcript {
-        ik_a: ik_a.as_bytes(),
-        signing_pk_a: alice.card.signing_pk.as_bytes(),
-        ik_b: bob.card.identity_pk.as_bytes(),
-        signing_pk_b: bob.card.signing_pk.as_bytes(),
-        spk_b: spk_b.as_bytes(),
-        pqpk_b: pqpk_b.as_bytes(),
-        opk_id: bob.opk_id,
-        opk_b: opk_b.as_bytes(),
-        ek_a: ek_a.as_bytes(),
-        ct: &a.kem_ciphertext,
-    }
-    .encode();
-    let expected = derive_root_v2(
-        [dh1.as_bytes(), dh2.as_bytes(), dh3.as_bytes(), dh4.as_bytes()],
-        &ss,
-        &t,
-    );
-    assert_eq!(*a.root_key, *expected);
-}
-
-fn h32(s: &str) -> [u8; 32] {
-    super::ml_kem_1024_vectors::unhex(s).try_into().expect("32 bytes")
-}
-
-/// Known answer for the responder: fixed X25519 secrets, Wycheproof
-/// ML-KEM-1024 decapsulation case tcId 2 as the PQ part, and RFC 8032 public
-/// keys as the two signing keys. The expected root was computed by an
-/// independent Python script (stdlib only, pure-Python X25519 checked
-/// against RFC 7748, HKDF against RFC 5869 case 1, DH roles and transcript
-/// slots written out from the design text); it is in the pull request that
-/// added this test.
-#[test]
-fn responder_known_answer() {
-    use super::ml_kem_1024_vectors::{cases, unhex, WP_DECAPS};
-    let case = cases(WP_DECAPS).into_iter().find(|c| c["tcId"] == "2").expect("tcId 2");
-
-    let alice_ik_sk =
-        StaticSecret::from(h32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"));
-    let bob_ik_sk =
-        StaticSecret::from(h32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"));
-    let bob_spk_sk = StaticSecret::from([0x31; 32]);
-    let bob_opk_sk = StaticSecret::from([0x32; 32]);
-    let alice_ek_sk = StaticSecret::from([0x33; 32]);
-    let signing = |s: &str| VerifyingKey::from_bytes(&h32(s)).expect("RFC 8032 public key");
-    let alice_card = PinnedIdentity {
-        identity_pk: PublicKey::from(&alice_ik_sk),
-        signing_pk: signing("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
-    };
-    let bob_card = PinnedIdentity {
-        identity_pk: PublicKey::from(&bob_ik_sk),
-        signing_pk: signing("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
-    };
-    let pq_sk = PqPrekeySecret::from_seed(Zeroizing::new(
-        unhex(case["seed"]).try_into().expect("64-byte seed"),
-    ));
-    assert_eq!(pq_sk.public_key().as_bytes().as_slice(), unhex(case["ek"]));
-    let prekeys = ResponderPrekeysV2 {
-        signed_prekey_sk: &bob_spk_sk,
-        pq_prekey_sk: &pq_sk,
-        one_time_prekey_id: 0x1122_3344_5566_7788,
-        one_time_prekey_sk: &bob_opk_sk,
-    };
-    let ek_a = PublicKey::from(&alice_ek_sk);
-    assert_eq!(hex(ek_a.as_bytes()), "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14");
-
-    let b = x3dh_respond_v2(&bob_ik_sk, &bob_card, &prekeys, &alice_card, ek_a, &unhex(case["c"]))
-        .expect("respond");
-    assert_eq!(
-        hex(&*b.root_key),
-        "9ddecbde77b91f4e580f445e2fc96c028eebc3368a40dc23c6255d35d7d290fd"
-    );
 }

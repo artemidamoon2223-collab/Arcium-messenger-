@@ -321,7 +321,7 @@ private fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Uni
             ChatSessionState.AwaitingPeerSession -> add("Waiting for ${c.name}'s secure session.")
             ChatSessionState.None, ChatSessionState.Established -> {}
         }
-        if (c.note.isNotEmpty()) add(noteText(c.note, queued))
+        if (c.note.isNotEmpty()) add(noteText(c.note, notePrefixedQueued(queued, c.session)))
     }
     if (warnings.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("sessionBanner")) {
@@ -367,6 +367,15 @@ internal fun hasQueued(entries: List<ChatEntry>): Boolean =
  */
 internal fun noteText(note: String, queued: Boolean): String =
     if (queued) "Messages are queued: $note." else note.replaceFirstChar { it.uppercase() } + "."
+
+/**
+ * Whether the note is headed "Messages are queued:". Not on an established
+ * session: its one note (the keys have not been renewed for a while,
+ * version 3) does not hold texts back, though one may be queued for a
+ * moment.
+ */
+internal fun notePrefixedQueued(queued: Boolean, session: ChatSessionState): Boolean =
+    queued && session != ChatSessionState.Established
 
 /** Whether the user may give up on [entry]: an own text not yet final. */
 internal fun cancellable(entry: ChatEntry): Boolean =

@@ -113,7 +113,7 @@ fn forged_handshake(addr: &str, from: &Device, to: &Device) -> Vec<u8> {
 /// A "first message" from `from` anyone can make: a well-formed header
 /// (a random ratchet key, message number 0) and random ciphertext.
 fn forged_message(from: &Device) -> Vec<u8> {
-    let mut wire = vec![0u8; 40 + 48];
+    let mut wire = vec![0u8; 40 + FORGED_BODY];
     OsRng.fill_bytes(&mut wire);
     wire[32..40].fill(0);
     Envelope::Message {

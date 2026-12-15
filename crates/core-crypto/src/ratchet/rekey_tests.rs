@@ -105,8 +105,7 @@ fn raw(from: &mut DoubleRatchet, plaintext: &[u8], ad: &[u8]) -> (Header, Vec<u8
 /// prefix included, without changing `to`.
 fn open_raw(to: &DoubleRatchet, h: &Header, c: &[u8]) -> Vec<u8> {
     let mut copy = to.staged_copy();
-    copy.rekey = None;
-    copy.decrypt(h, c, &AD).expect("an ordinary message").to_vec()
+    copy.decrypt_inner(h, c, &AD, MAX_SKIP, false).expect("an ordinary message").to_vec()
 }
 
 fn seed_ek(r: &DoubleRatchet) -> [u8; PQ_PUBLIC_KEY_LEN] {
@@ -330,17 +329,34 @@ fn the_mixing_step_depends_on_ss_epoch_and_th() {
 // ─── The control prefix ─────────────────────────────────────────────────────
 
 /// The three control types are none of the payload type bytes of either
-/// payload layout (1 to 4 and 5 to 8), and the bodies have the designed
-/// lengths.
+/// payload layout (1 to 4 and 5 to 9: 9 is the carrier's, REKEY), and the
+/// bodies have the designed lengths.
 #[test]
 fn control_types_and_lengths_are_as_designed() {
     assert_eq!((CTL_NONE, CTL_PQ_OFFER, CTL_PQ_ANSWER), (0x00, 0x11, 0x12));
     for ctl in [CTL_NONE, CTL_PQ_OFFER, CTL_PQ_ANSWER] {
-        assert!(!(1..=8).contains(&ctl));
+        assert!(!(1..=9).contains(&ctl));
     }
     assert_eq!((PQ_OFFER_BODY_LEN, PQ_ANSWER_BODY_LEN), (1573, 1572));
     assert_eq!((REKEY_AFTER_MESSAGES, REKEY_AFTER_SECS, REOFFER_AFTER_SECS), (50, 604_800, 86_400));
     assert_eq!(REKEY_OVERDUE_OFFERS, 3);
+}
+
+/// A ratchet says which side of its session it is: the one made by
+/// `init_alice_v3` the initiator, the one made by `init_bob_v3` the
+/// responder, before and after messages.
+#[test]
+fn a_ratchet_names_its_role() {
+    let (a, b) = pair();
+    assert_eq!(a.rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(b.rekey_role(), Some(RekeyRole::Responder));
+    let (a, b) = established();
+    assert_eq!(a.rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(b.rekey_role(), Some(RekeyRole::Responder));
+    // The role is the record's too.
+    let restored = |r: &DoubleRatchet| DoubleRatchet::from_checkpoint_v3(&r.to_checkpoint_v3().unwrap()).unwrap();
+    assert_eq!(restored(&a).rekey_role(), Some(RekeyRole::Initiator));
+    assert_eq!(restored(&b).rekey_role(), Some(RekeyRole::Responder));
 }
 
 #[test]
@@ -1181,7 +1197,7 @@ fn ss_is_wiped_in_the_state_at_the_switch() {
 
 /// Dropping a version-3 ratchet wipes the seed and the pending secret it
 /// holds inline, observed as `tests::secret_fields_wipe_on_drop` observes the
-/// version-2 fields: the ratchet is dropped in place inside a `MaybeUninit`
+/// other fields: the ratchet is dropped in place inside a `MaybeUninit`
 /// local, whose storage outlives the drop, and only inline arrays are read
 /// back. (No state the rules allow holds a seed and a pending secret at
 /// once; the fields are set by hand here.)
@@ -1290,58 +1306,6 @@ fn dropping_a_ratchet_drops_its_rekey_secrets() {
     assert!(take_log().contains(&ss));
 }
 
-// ─── Version 2 is not processed by these rules ──────────────────────────────
-
-#[test]
-fn a_version_2_ratchet_has_no_prefix_no_offers_and_no_version_3_record() {
-    let root = [7u8; 32];
-    let spk = StaticSecret::random_from_rng(&mut os_rng());
-    let mut a = DoubleRatchet::init_alice(&root, PublicKey::from(&spk));
-    let mut b = DoubleRatchet::init_bob(&root, spk);
-    assert!(!a.is_v3() && !b.is_v3());
-    assert_eq!((a.pq_epoch(), b.pq_epoch()), (None, None));
-
-    // The plaintext goes out as given, and comes back as given even when
-    // it begins like a control block.
-    let like_an_offer = [&offer_block(1, 0x03, &SOME_EK)[..], b"pay"].concat();
-    let (h, c) = a.encrypt(&like_an_offer, &AD).unwrap();
-    assert_eq!(c.len(), NONCE_SIZE + like_an_offer.len() + 16);
-    assert_eq!(&b.decrypt(&h, &c, &AD).unwrap()[..], &like_an_offer[..]);
-    assert!(!b.answer_owed());
-    let like_an_answer = [&answer_block(1, &[0x5A; PQ_CIPHERTEXT_LEN])[..], b"pay"].concat();
-    let (h, c) = b.encrypt(&like_an_answer, &AD).unwrap();
-    assert_eq!(&a.decrypt(&h, &c, &AD).unwrap()[..], &like_an_answer[..]);
-    let (h, c) = a.encrypt(&[], &AD).unwrap();
-    assert!(b.decrypt(&h, &c, &AD).unwrap().is_empty());
-
-    for _ in 0..60 {
-        let (h, c) = a.encrypt(b"m", &AD).unwrap();
-        b.decrypt(&h, &c, &AD).unwrap();
-        let (h, c) = b.encrypt(b"m", &AD).unwrap();
-        a.decrypt(&h, &c, &AD).unwrap();
-    }
-    for r in [&mut a, &mut b] {
-        assert!(!r.offer_due(u64::MAX) && !r.answer_owed() && !r.offer_outstanding());
-        assert!(!r.pending_secret_held() && !r.rekey_overdue());
-        assert!(matches!(r.encrypt_offer(b"o", &AD, u64::MAX), Err(RatchetError::NoOfferDue)));
-        assert!(matches!(r.encrypt_answer(b"a", &AD), Err(RatchetError::NoAnswerOwed)));
-        assert_eq!(r.to_checkpoint_v3().err(), Some(CheckpointError::UnsupportedVersion(2)));
-        assert_eq!(r.to_checkpoint().unwrap()[0], 2);
-    }
-}
-
-/// A version-3 ratchet and a version-2 ratchet on the same keys do not read
-/// each other's messages as their own: the prefix is in the way.
-#[test]
-fn a_version_2_receiver_sees_the_prefix_of_a_version_3_sender() {
-    let root = [7u8; 32];
-    let spk = StaticSecret::random_from_rng(&mut os_rng());
-    let mut a = DoubleRatchet::init_alice_v3(&root, PublicKey::from(&spk), T0);
-    let mut b = DoubleRatchet::init_bob(&root, spk);
-    let (h, c) = a.encrypt(&[5, 1, 2], &AD).unwrap();
-    assert_eq!(&b.decrypt(&h, &c, &AD).unwrap()[..], &[CTL_NONE, 5, 1, 2]);
-}
-
 // ─── The record ─────────────────────────────────────────────────────────────
 
 /// States of a rekey, for the record tests: the name, Alice, Bob.
@@ -1381,7 +1345,6 @@ fn every_phase_round_trips_through_its_record() {
         let mut a2 = DoubleRatchet::from_checkpoint_v3(&ra).unwrap_or_else(|e| panic!("{name}: {e}"));
         let mut b2 = DoubleRatchet::from_checkpoint_v3(&rb).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((state(&a2), state(&b2)), (ra, rb), "{name}");
-        assert!(a2.is_v3() && b2.is_v3());
         if name == "answered" {
             send(&mut a2, &mut b2, b"1");
             send(&mut b2, &mut a2, b"2");
@@ -1402,15 +1365,6 @@ fn tail_at(record: &[u8]) -> usize {
 #[test]
 fn the_record_is_laid_out_as_documented() {
     for (name, a, b) in phases() {
-        // The version-2 part is the version-2 record of the same state.
-        for r in [&a, &b] {
-            let rec = state(r);
-            let mut v2 = r.staged_copy();
-            v2.rekey = None;
-            let v2 = v2.to_checkpoint().unwrap();
-            assert_eq!(tail_at(&rec), v2.len(), "{name}");
-            assert_eq!(&rec[1..v2.len()], &v2[1..], "{name}");
-        }
         let rec = state(&a);
         let t = &rec[tail_at(&rec)..];
         let (k, i) = (rekey_of(&a), ini(&a));
@@ -1459,7 +1413,6 @@ fn the_record_is_laid_out_as_documented() {
 /// responder with a pending secret that owes an answer.
 #[test]
 fn the_size_bound_is_the_longest_record() {
-    assert_eq!(RATCHET_CHECKPOINT_MAX_LEN, 137_335, "the version-2 bound is unchanged");
     assert_eq!(RATCHET_CHECKPOINT_V3_MAX_LEN, 137_335 + 6 + 68 + 4 + 1572);
     let (_, _, b) = phases().into_iter().find(|(n, _, _)| *n == "pending and owed").unwrap();
     let rec = state(&b);
@@ -1471,28 +1424,18 @@ fn the_size_bound_is_the_longest_record() {
     );
 }
 
-/// A record of one version is not processed as the other, in either
-/// direction, on encode and on decode.
+/// A version-2 record is not read. What a version-2 build stored for the
+/// same state is the first part of the record under the version byte 2:
+/// it is refused as it is, relabelled as version 3 (it has no rekey part),
+/// and so is the whole record relabelled as version 2. A ratchet without a
+/// rekey state has no record.
 #[test]
-fn a_record_of_one_version_is_not_read_as_the_other() {
+fn a_version_2_record_is_not_read() {
     for (name, a, b) in phases() {
         for r in [&a, &b] {
             let v3 = state(r);
-            assert_eq!(
-                DoubleRatchet::from_checkpoint(&v3).err(),
-                Some(CheckpointError::UnsupportedVersion(3)),
-                "{name}"
-            );
-            assert_eq!(r.to_checkpoint().err(), Some(CheckpointError::UnsupportedVersion(3)), "{name}");
-            // The same bytes relabelled as version 2 are not a version-2
-            // record either: the rekey part is in the way.
-            let mut relabelled = v3.clone();
-            relabelled[0] = 2;
-            assert!(DoubleRatchet::from_checkpoint(&relabelled).is_err(), "{name}");
-
-            let mut v2 = r.staged_copy();
-            v2.rekey = None;
-            let v2 = v2.to_checkpoint().unwrap().to_vec();
+            let mut v2 = v3[..tail_at(&v3)].to_vec();
+            v2[0] = 2;
             assert_eq!(
                 DoubleRatchet::from_checkpoint_v3(&v2).err(),
                 Some(CheckpointError::UnsupportedVersion(2)),
@@ -1501,6 +1444,17 @@ fn a_record_of_one_version_is_not_read_as_the_other() {
             let mut relabelled = v2.clone();
             relabelled[0] = 3;
             assert!(DoubleRatchet::from_checkpoint_v3(&relabelled).is_err(), "{name}");
+            let mut relabelled = v3.clone();
+            relabelled[0] = 2;
+            assert_eq!(
+                DoubleRatchet::from_checkpoint_v3(&relabelled).err(),
+                Some(CheckpointError::UnsupportedVersion(2)),
+                "{name}"
+            );
+
+            let mut bare = r.staged_copy();
+            bare.rekey = None;
+            assert_eq!(bare.to_checkpoint_v3().err(), Some(CheckpointError::UnsupportedVersion(2)), "{name}");
         }
     }
 }

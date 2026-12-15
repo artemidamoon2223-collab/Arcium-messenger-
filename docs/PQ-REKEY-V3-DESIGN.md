@@ -1,15 +1,24 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
-**Status: design; implemented in part.** Step 3 of section 15 is in
-`core-crypto`, and nothing outside `core-crypto` calls it yet: section 4.1
-(the version-3 bytes and labels of the first contact), except the bundle
-and handshake wire bytes, in `crates/core-crypto/src/x3dh_v2.rs` (the
-`_for` functions with `HandshakeVersion::V3`); and the rekey inside the
-ratchet (sections 4.2, 5, 5.1, 6, 7, 8.1 and the count of 8.5) in
-`crates/core-crypto/src/ratchet/rekey.rs` and
-`ratchet/checkpoint/v3.rs`, for ratchets made by `init_alice_v3` and
-`init_bob_v3`. The rest (step 4: the carrier, the session's version byte,
-the switch) is not implemented. Written against `main`
+**Status: implemented; step 5 (the network document and the findings
+tracker) is not done.** The PR of step 4 (#321) lists where the code
+departs from the text below. Step 3 of
+section 15 is in `core-crypto` (`x3dh_v2.rs`, the `_for` functions with
+`HandshakeVersion::V3`; `ratchet/rekey.rs`, `ratchet/checkpoint/v3.rs`).
+Step 4, the switch, is in the PR that adds this paragraph: the bundle,
+handshake and prekey signature of version 3, with the version taken from
+the parsed wire bytes and stored in the session record's version byte
+(section 7); the carrier, the schedule, the single pending carrier, GONE
+and the overdue note in the network layer (`crates/mobile-ffi/src/network/rekey.rs`,
+`network/chat.rs`); the size rule on the envelope (`network/wire.rs`); the
+gate and the migration (`crates/mobile-ffi/src/switch.rs`) with the
+owner's answers for version 3: Р71 а, Р72 а and Р73 а (as Р57 а, Р58 а,
+Р63 б and Р64 б), Р74 б ("delete for everyone" and disappearing messages
+not in this update) and Р75 а (the version-2 entry points removed). Not
+implemented: the notice that section 10 says each chat shows once after
+the switch (no such notice exists; an open question for the owner). The
+text below is the design as reviewed; where it and the code differ, the
+code and its PR say which is meant. Written against `main`
 `409d89b`; every `path:line` below was read at that commit. It is the
 "version 3" that `docs/PQ-HANDSHAKE-V2-DESIGN.md` (section 9) and
 `docs/PQ-VERSION-FLOOR-DESIGN.md` (sections 9 and 10) leave open.
@@ -706,10 +715,14 @@ The two time rules (7 days, 24 hours) read this device's wall clock and
 compare the distance between two readings in either direction, as the signed
 prekey's rotation does (`prekeys.rs:452-457`; `docs/NET-MESSAGING.md`
 section 8, "Clocks"). A steady offset changes nothing. A step of the clock
-in either direction makes an offer due earlier, never later, as long as the
-step is as large as the period; a smaller step back delays it by that much;
-a clock that stands still stops the time rules, and the 50-message rule does
-not depend on it. An offer that comes early after a step of the clock costs
+forward makes an offer due earlier, never later. A step back can delay
+it: the distance to the stored time is counted, so after 6 of the 7 days a
+step back of 7 days leaves a distance of 1 day, and the offer comes after
+8 more days instead of 1 (the 24-hour rule likewise); a step back as large
+as twice the period or more makes it due at once. (Corrected in the code
+PR of step 4: this sentence said a step in either direction only made an
+offer earlier.) A clock that stands still stops the time rules, and the
+50-message rule does not depend on it. An offer that comes early after a step of the clock costs
 two carriers; one that replaces an outstanding offer early also makes the
 answer already on its way useless, so that rekey takes at least one more
 round trip, and it counts towards the overdue rule of 8.5. Rule A and the

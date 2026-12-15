@@ -51,7 +51,7 @@ fn forged_far(peer: &Device, k: u8) -> Vec<u8> {
         pn: 0,
         n: MAX_SKIP + 10,
     };
-    message_from(peer, [&far.to_bytes()[..], &[0u8; 40][..]].concat())
+    message_from(peer, [&far.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat())
 }
 
 /// Gives up the session `handle` of `d` as a reset does, from inside a
@@ -363,7 +363,7 @@ fn at_most_four_far_skips_are_tried_per_round() {
         pn: 0,
         n: MAX_SKIP + 10,
     };
-    let wire = [&far.to_bytes()[..], &[0u8; 40][..]].concat();
+    let wire = [&far.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat();
     for p in &peers {
         inject(&addr, &alice, message_from(p, wire.clone()));
     }
@@ -371,7 +371,7 @@ fn at_most_four_far_skips_are_tried_per_round() {
     // a session is judged once per pass, also when the round is full.
     for k in [10u8, 11] {
         let other = Header { dh: [k; 32], ..far };
-        inject(&addr, &alice, message_from(&peers[5], [&other.to_bytes()[..], &[0u8; 40][..]].concat()));
+        inject(&addr, &alice, message_from(&peers[5], [&other.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat()));
     }
     let r = alice.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -621,7 +621,7 @@ fn a_forged_far_message_does_not_start_a_genuine_chains_wait() {
         pn: 0,
         n: MAX_SKIP + 10,
     };
-    inject(&addr, &alice, message_from(&bob, [&forged.to_bytes()[..], &[0u8; 40][..]].concat()));
+    inject(&addr, &alice, message_from(&bob, [&forged.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat()));
     assert!(alice.sync().errors.is_empty());
     std::thread::sleep(pause);
 
@@ -651,7 +651,7 @@ fn deleting_a_contact_forgets_its_far_waits() {
         pn: 0,
         n: MAX_SKIP + 10,
     };
-    inject(&addr, &alice, message_from(&bob, [&far.to_bytes()[..], &[0u8; 40][..]].concat()));
+    inject(&addr, &alice, message_from(&bob, [&far.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat()));
     assert!(alice.sync().errors.is_empty());
     assert_eq!(alice.net.far_waits(to_bob), 1);
     assert!(far_record(&alice, to_bob).is_some());
@@ -686,7 +686,7 @@ fn a_genuine_chain_that_keeps_arriving_keeps_its_wait() {
             pn: 0,
             n: MAX_SKIP + 10,
         };
-        message_from(&bob, [&h.to_bytes()[..], &[0u8; 40][..]].concat())
+        message_from(&bob, [&h.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat())
     };
     let round = |env: Vec<u8>| {
         inject(&addr, &alice, env);

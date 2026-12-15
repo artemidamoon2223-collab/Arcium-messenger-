@@ -184,7 +184,7 @@ fn deleting_each_other_ends_the_dead_end_of_a_false_conflict() {
     assert_eq!(session(g, s), ChatSessionState::AwaitingPeer);
 
     // A forged handshake "from" s raises nothing: anyone can make one.
-    let mut forged = vec![0u8; crate::INITIATOR_HANDSHAKE_V2_LEN];
+    let mut forged = vec![0u8; crate::INITIATOR_HANDSHAKE_LEN];
     forged[4..36].copy_from_slice(&s.pk);
     inject(
         &addr,
@@ -405,7 +405,7 @@ fn deleting_a_contact_clears_the_notes_of_forgotten_chains() {
         let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n: 0 };
         Envelope::Message {
             sender: key(&bob),
-            wire: [&header.to_bytes()[..], &[0u8; 40][..]].concat(),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
         }
         .encode()
     };

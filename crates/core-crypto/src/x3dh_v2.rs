@@ -1,15 +1,17 @@
-//! X3DH version 2: the version-1 key agreement with ML-KEM-1024 added the way
-//! PQXDH adds a KEM, and every public value bound through a transcript hash.
+//! The first contact of version 3: the version-1 key agreement with
+//! ML-KEM-1024 added the way PQXDH adds a KEM, and every public value bound
+//! through a transcript hash.
 //!
 //! This implements sections 4 and 5 of `docs/PQ-HANDSHAKE-V2-DESIGN.md`
-//! (step 2 of its section 10). The bundle and handshake wire formats, the
-//! prekey record, the pinned-card lookup and the switch from version 1 are
-//! in `crates/mobile-ffi`. Version 1 (`crate::x3dh`) is unchanged.
+//! with the bytes and labels of version 3 (`docs/PQ-REKEY-V3-DESIGN.md`,
+//! section 4.1). The bundle and handshake wire formats, the prekey record,
+//! the pinned-card lookup and the switch from an earlier version are in
+//! `crates/mobile-ffi`. Version 1 (`crate::x3dh`) is unchanged.
 //!
 //! What it adds to version 1:
 //!
 //! - an ML-KEM-1024 "PQ prekey" beside the signed prekey, covered by the same
-//!   signature ([`signed_prekey_object_v2`]);
+//!   signature ([`signed_prekey_object_for`]);
 //! - the KEM shared secret `SS` appended to the four X25519 outputs in the
 //!   HKDF input, so the root key stays secret if either part does (an
 //!   assumption about HKDF, not something this code shows: design section 5);
@@ -19,13 +21,15 @@
 //!
 //! The session AD stays `IK_A ‖ IK_B` (64 bytes), as in version 1.
 //!
-//! Version 3 (`docs/PQ-REKEY-V3-DESIGN.md`, section 4.1) keeps every layout
-//! and length of version 2 and changes only the version and suite bytes and
-//! the four labels. The functions ending in `_for` take the version as
-//! [`HandshakeVersion`]; the `_v2` functions are those with
-//! [`HandshakeVersion::V2`] and are what the application calls. Nothing
-//! outside `core-crypto` calls version 3 yet (step 3 of that design's
-//! section 15).
+//! Version 2 had every layout and length of version 3 and differed only in
+//! the version and suite bytes and the four labels. Its entry points are
+//! removed (owner's decision Р75 а; that design's sections 10 and 15): the
+//! functions ending in `_for` take the version as [`HandshakeVersion`], and
+//! version 3 is the only one a build can name. The module, and the types
+//! and lengths whose names end in `V2`, keep the names they got when
+//! version 2 introduced them. Version 2's bytes and labels remain in this
+//! crate's tests only, which show that no object of version 2 is a valid
+//! input of version 3.
 
 use crate::rng::os_rng;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -40,11 +44,12 @@ use thiserror::Error;
 use x25519_dalek::{PublicKey, SharedSecret, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
-/// `protocol_version` of version 2.
-pub const PROTOCOL_VERSION_V2: u8 = 0x02;
-/// `cipher_suite` of version 2: X25519 · Ed25519 · ML-KEM-1024 ·
-/// XChaCha20-Poly1305 · HKDF-SHA256. Version 2 has no other suite.
-pub const CIPHER_SUITE_V2: u8 = 0x02;
+/// `protocol_version` of version 2. Tests only.
+#[cfg(test)]
+const PROTOCOL_VERSION_V2: u8 = 0x02;
+/// `cipher_suite` of version 2. Tests only.
+#[cfg(test)]
+const CIPHER_SUITE_V2: u8 = 0x02;
 /// `protocol_version` of version 3 (`docs/PQ-REKEY-V3-DESIGN.md`, 4.1).
 pub const PROTOCOL_VERSION_V3: u8 = 0x03;
 /// `cipher_suite` of version 3: X25519 · Ed25519 · ML-KEM-1024 (first contact
@@ -65,39 +70,48 @@ pub const PQ_CIPHERTEXT_LEN: usize = 1568;
 /// Length of the ML-KEM seed `d ‖ z` a PQ prekey secret is kept as.
 pub const PQ_SEED_LEN: usize = 64;
 
-/// Length of [`signed_prekey_object_v2`]; the same in version 3.
+/// Length of [`signed_prekey_object_for`]'s result (the name is from
+/// version 2, which had the same length).
 pub const SIGNED_PREKEY_OBJECT_V2_LEN: usize = 1688;
-/// Length of [`prekey_id_v2`]; the same in version 3.
+/// Length of [`prekey_id_for`]'s result (the same in version 2).
 pub const PREKEY_ID_V2_LEN: usize = 8;
-/// Length of the transcript `T` (design section 5); the same in version 3.
+/// Length of the transcript `T` (design section 5; the same in version 2).
 pub const TRANSCRIPT_V2_LEN: usize = 3403;
 
-/// Domain of [`signed_prekey_object_v2`], 18 bytes.
+/// The four labels of version 2. Tests only.
+#[cfg(test)]
 const SPK_OBJECT_DOMAIN_V2: &[u8; 18] = b"arcium/x3dh-spk/v2";
-/// Domain of [`prekey_id_v2`], 24 bytes.
+#[cfg(test)]
 const PREKEY_ID_DOMAIN_V2: &[u8; 24] = b"arcium/x3dh-prekey-id/v2";
-/// Domain of the transcript `T`, 25 bytes.
+#[cfg(test)]
 const TRANSCRIPT_DOMAIN_V2: &[u8; 25] = b"arcium/x3dh-transcript/v2";
-/// First part of the HKDF `info` of the root key, 19 bytes.
+#[cfg(test)]
 const ROOT_INFO_DOMAIN_V2: &[u8; 19] = b"arcium/x3dh-root/v2";
 
-/// The four labels of version 3, the same lengths as version 2's (the array
-/// types hold them to that).
+/// Domain of [`signed_prekey_object_for`], 18 bytes.
 const SPK_OBJECT_DOMAIN_V3: &[u8; 18] = b"arcium/x3dh-spk/v3";
+/// Domain of [`prekey_id_for`], 24 bytes.
 const PREKEY_ID_DOMAIN_V3: &[u8; 24] = b"arcium/x3dh-prekey-id/v3";
+/// Domain of the transcript `T`, 25 bytes.
 const TRANSCRIPT_DOMAIN_V3: &[u8; 25] = b"arcium/x3dh-transcript/v3";
+/// First part of the HKDF `info` of the root key, 19 bytes.
 const ROOT_INFO_DOMAIN_V3: &[u8; 19] = b"arcium/x3dh-root/v3";
 
-/// A version of the first contact. Version 2 and version 3 share every
-/// layout; a version names the two bytes and the four labels that go into
-/// the signed object, the prekey id, the transcript and the root key's
-/// `info` (Rule V of `docs/PQ-VERSION-FLOOR-DESIGN.md`). The two versions
-/// give different signed objects, prekey ids, transcripts and root-key
-/// `info` for the same keys, so a bundle signed under one does not verify
-/// under the other and a handshake answered under the other gives another
-/// root key (tests in `x3dh_v2/tests_v3.rs`).
+/// A version of the first contact: it names the two bytes and the four
+/// labels that go into the signed object, the prekey id, the transcript and
+/// the root key's `info` (Rule V of `docs/PQ-VERSION-FLOOR-DESIGN.md`).
+/// Version 3 is the only one a build can name.
+///
+/// Version 2 shared every layout with version 3 and exists in this crate's
+/// tests only. The two give different signed objects, prekey ids,
+/// transcripts and root-key `info` for the same keys, so a bundle signed
+/// under version 2 does not verify under version 3 and a version-2
+/// handshake answered under version 3 gives another root key (tests in
+/// `x3dh_v2/tests_v3.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeVersion {
+    /// Tests only: no build makes or answers a version-2 first contact.
+    #[cfg(test)]
     V2,
     V3,
 }
@@ -115,6 +129,7 @@ impl HandshakeVersion {
 
     const fn params(self) -> &'static Params {
         match self {
+            #[cfg(test)]
             HandshakeVersion::V2 => &PARAMS_V2,
             HandshakeVersion::V3 => &PARAMS_V3,
         }
@@ -132,6 +147,7 @@ struct Params {
     root_info_domain: &'static [u8; 19],
 }
 
+#[cfg(test)]
 const PARAMS_V2: Params = Params {
     protocol_version: PROTOCOL_VERSION_V2,
     cipher_suite: CIPHER_SUITE_V2,
@@ -177,7 +193,7 @@ pub enum X3dhV2Error {
 /// The two identity keys of a pinned contact card: the X25519 identity key
 /// and the Ed25519 signing key a user verified out of band. Both cards of an
 /// exchange enter the transcript, taken from the cards, not from the bundle.
-/// [`x3dh_initiate_v2`] refuses a bundle whose keys differ from the
+/// [`x3dh_initiate_for`] refuses a bundle whose keys differ from the
 /// responder's card. Looking the card up in the store, and refusing a peer
 /// that is not pinned, is the caller's job (design section 5; not part of
 /// this step).
@@ -339,10 +355,11 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Builds the byte string the prekey signature covers (design section 4):
+/// Builds the byte string the prekey signature covers (design section 4),
+/// with the given version's label and two bytes. Version 3:
 ///
 /// ```text
-/// "arcium/x3dh-spk/v2"(18) ‖ 0x02 ‖ 0x02
+/// "arcium/x3dh-spk/v3"(18) ‖ 0x03 ‖ 0x03
 ///     ‖ 0x01 ‖ identity_dh_pk(32) ‖ 0x02 ‖ signing_pk(32)
 ///     ‖ 0x01 ‖ signed_prekey_pk(32) ‖ 0x03 ‖ pq_prekey_pk(1568)
 /// ```
@@ -351,24 +368,6 @@ impl<'a> Writer<'a> {
 /// signed prekey of one bundle cannot be combined with a PQ prekey of another
 /// (a departure from PQXDH, design section 9). Never transmitted: both sides
 /// rebuild it.
-pub fn signed_prekey_object_v2(
-    identity_dh_pk: &PublicKey,
-    signing_pk: &VerifyingKey,
-    signed_prekey_pk: &PublicKey,
-    pq_prekey_pk: &PqPublicKey,
-) -> [u8; SIGNED_PREKEY_OBJECT_V2_LEN] {
-    signed_prekey_object_for(
-        HandshakeVersion::V2,
-        identity_dh_pk,
-        signing_pk,
-        signed_prekey_pk,
-        pq_prekey_pk,
-    )
-}
-
-/// [`signed_prekey_object_v2`] of the given version: the same layout with
-/// that version's label and two bytes (version 3: `"arcium/x3dh-spk/v3"` ‖
-/// `0x03` ‖ `0x03` ‖ …).
 pub fn signed_prekey_object_for(
     version: HandshakeVersion,
     identity_dh_pk: &PublicKey,
@@ -408,20 +407,12 @@ fn signed_prekey_object_with(
     out
 }
 
-/// Identifier of a (signed prekey, PQ prekey) pair: the first 8 bytes of
-/// `SHA-256("arcium/x3dh-prekey-id/v2"(24) ‖ 0x01 ‖ signed_prekey_pk ‖ 0x03 ‖
-/// pq_prekey_pk)`, kept as bytes. Like `crate::spk_id`, it selects and does
-/// not authenticate.
-pub fn prekey_id_v2(
-    signed_prekey_pk: &PublicKey,
-    pq_prekey_pk: &PqPublicKey,
-) -> [u8; PREKEY_ID_V2_LEN] {
-    prekey_id_for(HandshakeVersion::V2, signed_prekey_pk, pq_prekey_pk)
-}
-
-/// [`prekey_id_v2`] of the given version: the same hash with that version's
-/// label (version 3: `"arcium/x3dh-prekey-id/v3"`). The id has no version
-/// byte of its own; the label alone separates the versions.
+/// Identifier of a (signed prekey, PQ prekey) pair under the given version:
+/// the first 8 bytes of `SHA-256(label(24) ‖ 0x01 ‖ signed_prekey_pk ‖ 0x03 ‖
+/// pq_prekey_pk)`, kept as bytes, with that version's label (version 3:
+/// `"arcium/x3dh-prekey-id/v3"`). The id has no version byte of its own; the
+/// label alone separates the versions. Like `crate::spk_id`, it selects and
+/// does not authenticate.
 pub fn prekey_id_for(
     version: HandshakeVersion,
     signed_prekey_pk: &PublicKey,
@@ -447,13 +438,13 @@ fn prekey_id_with(
         .expect("sha256 is 32 bytes")
 }
 
-/// A version-2 prekey bundle, as the initiator has it after parsing; a
-/// version-3 bundle has the same parts. The version is not a field: it is the
-/// argument of the `_for` call the bundle is used with. Every part is
-/// mandatory. `identity_pk` and `signing_pk` must equal the
-/// responder's pinned card: [`x3dh_initiate_v2`] refuses the bundle
+/// A prekey bundle, as the initiator has it after parsing (the name is from
+/// version 2, whose bundle had the same parts). The version is not a field:
+/// it is the argument of the `_for` call the bundle is used with. Every part
+/// is mandatory. `identity_pk` and `signing_pk` must equal the
+/// responder's pinned card: [`x3dh_initiate_for`] refuses the bundle
 /// otherwise, before the signature and before any key is derived (design
-/// section 5). [`verify_signed_prekey_v2`] alone checks only the signature,
+/// section 5). [`verify_signed_prekey_for`] alone checks only the signature,
 /// under the bundle's own signing key.
 pub struct PrekeyBundleV2 {
     pub identity_pk: PublicKey,
@@ -465,14 +456,9 @@ pub struct PrekeyBundleV2 {
     pub pq_prekey_pk: PqPublicKey,
 }
 
-/// Verifies a bundle's signature over [`signed_prekey_object_v2`] with
-/// `verify_strict`, as version 1 does.
-pub fn verify_signed_prekey_v2(bundle: &PrekeyBundleV2) -> Result<(), X3dhV2Error> {
-    verify_signed_prekey_for(HandshakeVersion::V2, bundle)
-}
-
-/// [`verify_signed_prekey_v2`] over the signed object of the given version. A
-/// bundle signed under one version does not verify under the other.
+/// Verifies a bundle's signature over [`signed_prekey_object_for`] of the
+/// given version with `verify_strict`, as version 1 does. A bundle signed
+/// under another version does not verify.
 pub fn verify_signed_prekey_for(
     version: HandshakeVersion,
     bundle: &PrekeyBundleV2,
@@ -505,23 +491,17 @@ struct Transcript<'a> {
 }
 
 impl Transcript<'_> {
-    /// `T` of design section 5, fixed length 3403 bytes:
+    /// `T` of design section 5, fixed length 3403 bytes, with the label and
+    /// two bytes of `p`. Version 3:
     ///
     /// ```text
-    /// "arcium/x3dh-transcript/v2"(25) ‖ 0x02 ‖ 0x02
+    /// "arcium/x3dh-transcript/v3"(25) ‖ 0x03 ‖ 0x03
     ///     ‖ 0x01 ‖ IK_A(32) ‖ 0x02 ‖ signing_pk_A(32)
     ///     ‖ 0x01 ‖ IK_B(32) ‖ 0x02 ‖ signing_pk_B(32)
     ///     ‖ 0x01 ‖ SPK_B(32) ‖ 0x03 ‖ PQPK_B(1568)
     ///     ‖ opk_id(8, big-endian) ‖ 0x01 ‖ OPK_B(32)
     ///     ‖ 0x01 ‖ EK_A(32) ‖ ct(1568)
     /// ```
-    ///
-    /// Version 3: the same with `"arcium/x3dh-transcript/v3"(25) ‖ 0x03 ‖ 0x03`.
-    #[cfg(test)]
-    fn encode(&self) -> [u8; TRANSCRIPT_V2_LEN] {
-        self.encode_with(&PARAMS_V2)
-    }
-
     fn encode_with(&self, p: &Params) -> [u8; TRANSCRIPT_V2_LEN] {
         let mut out = [0u8; TRANSCRIPT_V2_LEN];
         let mut w = Writer::new(&mut out);
@@ -574,22 +554,12 @@ impl std::fmt::Debug for AliceSessionV2 {
     }
 }
 
-/// Starts a version-2 session: refuses a bundle whose identity key or
-/// signing key differs from the responder's pinned card `their_card`,
+/// Starts a session of the given version: refuses a bundle whose identity
+/// key or signing key differs from the responder's pinned card `their_card`,
 /// verifies the bundle's signature, refuses low-order X25519 keys,
 /// encapsulates to the PQ prekey and derives the root key. `our_card` is the
 /// initiator's own pinned card (`IK_A`, its signing key). Returns the
-/// ciphertext to send with the ephemeral key.
-pub fn x3dh_initiate_v2(
-    our_identity_sk: &StaticSecret,
-    our_card: &PinnedIdentity,
-    their_card: &PinnedIdentity,
-    bob: &PrekeyBundleV2,
-) -> Result<AliceSessionV2, X3dhV2Error> {
-    x3dh_initiate_for(HandshakeVersion::V2, our_identity_sk, our_card, their_card, bob)
-}
-
-/// [`x3dh_initiate_v2`] of the given version: the bundle's signature is
+/// ciphertext to send with the ephemeral key. The bundle's signature is
 /// checked over that version's signed object, and the transcript and root key
 /// use that version's bytes and labels.
 pub fn x3dh_initiate_for(
@@ -675,34 +645,13 @@ impl std::fmt::Debug for BobSessionV2 {
     }
 }
 
-/// Answers a version-2 handshake. `their_card` is the initiator's pinned
-/// card, looked up by the caller from the handshake's identity key. A
-/// ciphertext of the wrong length is refused; one of the right length that
-/// was modified gives a different root key, and the first message then fails
-/// to authenticate.
-pub fn x3dh_respond_v2(
-    our_identity_sk: &StaticSecret,
-    our_card: &PinnedIdentity,
-    our_prekeys: &ResponderPrekeysV2<'_>,
-    their_card: &PinnedIdentity,
-    their_ephemeral_pk: PublicKey,
-    kem_ciphertext: &[u8],
-) -> Result<BobSessionV2, X3dhV2Error> {
-    x3dh_respond_for(
-        HandshakeVersion::V2,
-        our_identity_sk,
-        our_card,
-        our_prekeys,
-        their_card,
-        their_ephemeral_pk,
-        kem_ciphertext,
-    )
-}
-
-/// [`x3dh_respond_v2`] of the given version. Nothing in a handshake's two
-/// keys names a version: an answer under another version than the
-/// initiator's gives another root key, and the first message then fails to
-/// authenticate.
+/// Answers a handshake under the given version. `their_card` is the
+/// initiator's pinned card, looked up by the caller from the handshake's
+/// identity key. A ciphertext of the wrong length is refused; one of the
+/// right length that was modified gives a different root key, and the first
+/// message then fails to authenticate. Nothing in a handshake's two keys
+/// names a version: an answer under another version than the initiator's
+/// gives another root key, and the first message then fails to authenticate.
 pub fn x3dh_respond_for(
     version: HandshakeVersion,
     our_identity_sk: &StaticSecret,
@@ -765,8 +714,8 @@ fn session_ad(initiator_ik: &PublicKey, responder_ik: &PublicKey) -> Vec<u8> {
 }
 
 /// Refuses the handshake if any of the four Diffie-Hellman outputs is all
-/// zeros, as version 1's `check_contributory` does (R-24); in version 2 all
-/// four are always present.
+/// zeros, as version 1's `check_contributory` does (R-24); here all four are
+/// always present.
 fn check_contributory(outputs: [&SharedSecret; 4]) -> Result<(), X3dhV2Error> {
     if outputs.iter().all(|dh| dh.was_contributory()) {
         Ok(())
@@ -775,24 +724,14 @@ fn check_contributory(outputs: [&SharedSecret; 4]) -> Result<(), X3dhV2Error> {
     }
 }
 
-/// The version-2 root key (design section 5):
+/// The root key (design section 5), with the label and two bytes of `p`.
+/// Version 3:
 ///
 /// ```text
 /// HKDF-SHA256(salt = 0x00×32,
 ///             ikm  = 0xFF×32 ‖ DH1 ‖ DH2 ‖ DH3 ‖ DH4 ‖ SS,          192 bytes
-///             info = "arcium/x3dh-root/v2"(19) ‖ 0x02 ‖ 0x02 ‖ SHA-256(T))
+///             info = "arcium/x3dh-root/v3"(19) ‖ 0x03 ‖ 0x03 ‖ SHA-256(T))
 /// ```
-///
-/// Version 3: `info = "arcium/x3dh-root/v3"(19) ‖ 0x03 ‖ 0x03 ‖ SHA-256(T)`.
-#[cfg(test)]
-fn derive_root_v2(
-    dh: [&[u8; 32]; 4],
-    ss: &[u8; 32],
-    transcript: &[u8; TRANSCRIPT_V2_LEN],
-) -> Zeroizing<[u8; 32]> {
-    derive_root(&PARAMS_V2, dh, ss, transcript)
-}
-
 fn derive_root(
     p: &Params,
     dh: [&[u8; 32]; 4],

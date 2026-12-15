@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.arcium_core.ChatEntry
 import uniffi.arcium_core.ChatEntryState
+import uniffi.arcium_core.ChatSessionState
 
 /**
  * The banner put "Messages are queued:" before every note, also before a note
@@ -27,6 +28,18 @@ class NoteTextTest {
             "This contact uses a newer version of the app: update this app to talk to them.",
             noteText(note, queued = false),
         )
+    }
+
+    /**
+     * The note of an established session (the keys have not been renewed for
+     * a while) holds no text back: it is never headed "Messages are queued:".
+     */
+    @Test
+    fun theNoteOfAnEstablishedSessionIsNotHeadedQueued() {
+        assertFalse(notePrefixedQueued(queued = true, session = ChatSessionState.Established))
+        assertFalse(notePrefixedQueued(queued = false, session = ChatSessionState.None))
+        assertTrue(notePrefixedQueued(queued = true, session = ChatSessionState.None))
+        assertTrue(notePrefixedQueued(queued = true, session = ChatSessionState.AwaitingPeerSession))
     }
 
     @Test

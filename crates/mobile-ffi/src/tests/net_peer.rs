@@ -110,7 +110,7 @@ fn pin_new_senders(core: &ArciumCore, relay: &str, me: &[u8; 32]) {
             continue;
         }
         if let Ok(Some(bundle)) = conn.get_bundle(sender) {
-            if let Ok(b) = unpack_prekey_bundle(&bundle) {
+            if let Ok(b) = unpack_prekey_bundle(&bundle).map(|b| b.bundle) {
                 if b.identity_pk.to_bytes() == sender {
                     let card = Card {
                         dh_pk: sender,

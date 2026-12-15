@@ -640,9 +640,10 @@ fn creating_a_session_survives_every_store_fault() {
     let spk_public = PublicKey::from(&spk);
     let root = [9u8; 32];
     let bob = Session {
-        ratchet: DoubleRatchet::init_bob(&root, spk),
+        ratchet: DoubleRatchet::init_bob_v3(&root, spk),
         ad: ad.clone(),
         peer_identity_pk: alice_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
     };
     let mut b = EncryptedStore::open_in_memory(KEY).unwrap();
     Messenger::new()
@@ -660,9 +661,10 @@ fn creating_a_session_survives_every_store_fault() {
     };
     let create = |p: &mut Peers| {
         let session = Session {
-            ratchet: DoubleRatchet::init_alice(&root, spk_public),
+            ratchet: DoubleRatchet::init_alice_v3(&root, spk_public, SESSION_START),
             ad: ad.clone(),
             peer_identity_pk: bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         };
         p.am.create_session(
             &mut p.a,
@@ -715,9 +717,10 @@ fn creating_a_session_with_its_first_message_survives_every_store_fault() {
     let spk_public = PublicKey::from(&spk);
     let root = [9u8; 32];
     let bob = Session {
-        ratchet: DoubleRatchet::init_bob(&root, spk),
+        ratchet: DoubleRatchet::init_bob_v3(&root, spk),
         ad: ad.clone(),
         peer_identity_pk: alice_pk,
+        protocol_version: SESSION_PROTOCOL_VERSION,
     };
     let mut b = EncryptedStore::open_in_memory(KEY).unwrap();
     Messenger::new()
@@ -735,9 +738,10 @@ fn creating_a_session_with_its_first_message_survives_every_store_fault() {
     };
     let create = |p: &mut Peers| {
         let session = Session {
-            ratchet: DoubleRatchet::init_alice(&root, spk_public),
+            ratchet: DoubleRatchet::init_alice_v3(&root, spk_public, SESSION_START),
             ad: ad.clone(),
             peer_identity_pk: bob_pk,
+            protocol_version: SESSION_PROTOCOL_VERSION,
         };
         p.am.create_session_with_first(
             &mut p.a,

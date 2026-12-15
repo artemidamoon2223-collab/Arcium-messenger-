@@ -89,7 +89,7 @@ impl NetworkMessenger {
             }
             // A handshake of a version or suite this build does not
             // support, from a pinned contact: the contact runs an earlier
-            // build (version 1) or a later one. It is refused with reason 4,
+            // build (version 1 or 2) or a later one. It is refused with reason 4,
             // never answered with a session of that version (design section
             // 8, rule 2), so that build learns why (instead of
             // retransmitting into silence), within the same per-contact
@@ -357,8 +357,8 @@ impl NetworkMessenger {
     /// that restart up and makes it again from the current bundle. Without
     /// the refusal it would wait for good. Never refused: a late
     /// retransmission of the handshake our responder session came from,
-    /// byte for byte (`ArciumCore::is_accepted_handshake`; in version 2 a
-    /// session is made from exactly the bytes of its handshake), whose
+    /// byte for byte (`ArciumCore::is_accepted_handshake`; a session is
+    /// made from exactly the bytes of its handshake), whose
     /// one-time prekey we consumed when we accepted it. The contact
     /// retransmits it until our receipt arrives, and a refusal naming it
     /// would end the session the contact has just made. A copy whose bytes
@@ -470,6 +470,18 @@ impl NetworkMessenger {
                     .acknowledge_incoming(handle, id.to_vec())
                     .map(|_| ())
             }
+            // A rekey carrier (docs/PQ-REKEY-V3-DESIGN.md, section 4.3): the
+            // ratchet applied its control block when it decrypted it; here
+            // it is answered with a receipt, as OPEN is, so that it leaves
+            // the contact's outbox. One without a control block changed
+            // nothing and is answered the same.
+            Some(Payload::Rekey) => {
+                self.receipt(handle, &id32, 0)?;
+                crash_point("rekey_receipted");
+                self.core
+                    .acknowledge_incoming(handle, id.to_vec())
+                    .map(|_| ())
+            }
             Some(Payload::Receipt(ids)) => {
                 for acked in ids {
                     if self.core.acknowledge_outgoing(handle, acked.to_vec())? {
@@ -483,13 +495,22 @@ impl NetworkMessenger {
             }
             // The contact cannot read these: a text of ours still pending
             // among them is abandoned, so it is not sent again and shows
-            // NotDelivered (R-21). Any other id is ignored.
+            // NotDelivered (R-21); so is a rekey carrier, which would
+            // otherwise be sent until it is replaced (design section 8.3:
+            // the offer stays outstanding in the state and is made again
+            // after a day; an answer's secret stays until the next offer is
+            // answered). Any other id is ignored.
             Some(Payload::Gone(ids)) => {
                 let texts: Vec<Vec<u8>> = self
                     .core
-                    .pending_outgoing(handle)?
+                    .pending_outgoing_all(handle)?
                     .into_iter()
-                    .filter(|m| m.client_message_id.first() == Some(&client_id::TEXT))
+                    .filter(|m| {
+                        matches!(
+                            m.client_message_id.first(),
+                            Some(&client_id::TEXT) | Some(&client_id::CARRIER)
+                        )
+                    })
                     .map(|m| m.message_id)
                     .collect();
                 for gone in ids {
@@ -559,7 +580,8 @@ impl NetworkMessenger {
     /// per minute per message.
     ///
     /// Only a message that was answered when it was accepted is answered
-    /// again: a text or an OPEN, whose receipt `settle` committed under
+    /// again: a text, an OPEN or a rekey carrier, whose receipt `settle`
+    /// committed under
     /// `client_id::receipt(id, 0)`. A receipt, or a payload this build does
     /// not know, was never answered, so its duplicate is not either: a
     /// replayed receipt changes nothing (docs/NET-MESSAGING.md, section 5).

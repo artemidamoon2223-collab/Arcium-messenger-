@@ -2251,3 +2251,7 @@ D-382 (2026-12-15, AGENT record of "Arcium 1.10").
 D-383 (2026-12-15, AGENT record of "Arcium 1.10").
 - #322 head `e34da2b38e633f9265c7d454539b1d607e124cb8`: 6 of 6 check runs success (arcium-test, action-pins, ts-crypto, core-rust, qc-unit, arcium-build); marked ready, `clean`. #323 head `626a8dcb313b86be644f57a1c6f5f972fafed568`: 6 of 6 success; ready, `clean`. Not merged. Asked of the Owner: «Мерж 322» (then «Мерж 323»; #323 cites #322).
 - PR C: §9 check still running; not opened.
+
+D-384 (2026-12-15, AGENT record of "Arcium 1.10").
+- §9 fresh check of the tracker draft (Opus, read-only): accurate, no blocker; 3 should-fix (versionCode history — shallow clone; mutation count 27/26/1 by #321's table; R-41 cell: the one theft test covers the initiator's case only) and 3 nits, all fixed.
+- PR C opened as a draft: **#324** `docs/tracker-2026-12-15`, head `4625d025e68d65a34acc44c6f793cbc79d0b6b0e` on `fb8416e`. Subscribed. Merge order #322, #323, #324.

@@ -2320,3 +2320,15 @@ D-396 (2026-12-15, OWNER «Мерж 326» in session `013Fd9w2ia6ot7UAPp3ozZPq`;
 D-397 (2026-12-15, OWNER «Мерж 327» in session `013Fd9w2ia6ot7UAPp3ozZPq`; AGENT record of "Arcium 1.11" otherwise).
 - PR #327: fresh read `behind` (head `dba3426`, 9/9 success, base `03cf590`); updated by `update-branch` with `expected_head_sha` `dba3426` (§7 step 3): new head `63d5853847023c5f1df0659524c69c712248c105`, parents `dba3426` and `a1c9da2` (a base merge only; diff against `main`: the two comment files). 9 of 9 check runs success on it, `clean`; merged pinned to that head. **`main` = `34695528c98830dec9fa9622bf5e7f8c7848c63b`** (parents `a1c9da2`, `63d5853`; diff: `legacy_upgrade.rs`, `relay/src/protocol.rs` only), verified by a fresh fetch. Branch kept. (A worker restart came between the green checks and the merge; the merge was made after a fresh read.)
 - Open: #328 (draft; Р76–Р84; a second fresh read owed). Proposed, not started: a tracker PR narrowing G-2 (1).
+
+D-398 (2026-12-15, OWNER message in session `013Fd9w2ia6ot7UAPp3ozZPq`, verbatim: «Р76 б, Р77 а, Р78 а, Р79 а, Р80 в, Р81 б, Р82 а, Р83 а, Р84 а»; the Owner's answers to the questions of `docs/DELETE-AND-EXPIRY-DESIGN.md` section 13, PR #328 head `bab7199`; each is the Builder's recommendation).
+- **OWNER DECISION Р76 б**: "delete for everyone" offered for 24 hours after sending; the receiver accepts a DELETE for an entry it recorded at most 8 days ago (24 h + 7 days), by the either-direction clock rule.
+- **OWNER DECISION Р77 а**: a deleted message leaves a line "This message was deleted" on both phones.
+- **OWNER DECISION Р78 а**: tombstone: the entry keeps its place and ids, the text is removed, never collected; Deleted shown as a line, Expired hidden.
+- **OWNER DECISION Р79 а**: the timer is carried by each text only; each side's setting is local and applies to its own texts (no shared setting message).
+- **OWNER DECISION Р80 в**: the receiver's timer starts when the chat is marked seen, at the latest 7 days after arrival.
+- **OWNER DECISION Р81 б**: timers end by distance in either direction of the device clock, as the prekey, rekey and switch rules.
+- **OWNER DECISION Р82 а**: a new timer setting applies only to later texts.
+- **OWNER DECISION Р83 а**: no capability signal: both phones are updated first, the features are off by default; a capability signal is owed before anyone else installs the app.
+- **OWNER DECISION Р84 а**: an unanswered DELETE is retransmitted while the receiver could still apply it (8 days with Р76 б), then "deletion not confirmed".
+- Each is a design decision only; the code is a separate rung-4 task on the Owner's word (Р74 б, D-359). Next: bring #328's text in line with these decisions (with Р79 а the shared TIMER setting is not used), a second fresh read, then «Мерж 328» on the Owner's word.

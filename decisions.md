@@ -2191,3 +2191,8 @@ D-371 (2026-12-15, AGENT record of "Arcium 1.9").
 D-372 (2026-12-15, AGENT record of "Arcium 1.9").
 - CI on #321 at `ad37301`: all 10 check runs `completed success` (arcium-test, qc-unit, build, action-pins, core-rust, ts-crypto, bridge-compile-package, two-devices, connected-tests, arcium-build). PR #321 marked ready for review (`draft: false`, `mergeable_state: clean`). Not merged. Waiting for the Owner: «Проверка 321» (Arcium 2, paid) and later «Мерж 321»; the questions in the PR body (N-1, S-3, fault fixture, G-2).
 - Fable calls in this resumed step: three (Р75 removal, N-1 options, fresh reviewer), as the Owner listed; no other.
+
+D-373 (2026-12-15, OWNER «Проверяем» in session `013Fd9vzfcTGEYfnSvpAZLrc`, the answer to "run the paid Arcium 2 review of PR 321?"; AGENT record of "Arcium 1.9" otherwise).
+- Created "Arcium 2 · проверка PR #321" `session_013Fd9w2Hz14THYeSU4THjmb`: model "opus" and effort "high" passed explicitly (D-343), environment "Default" (`env_01KAR8fP1y4vVGbGVug8vmGk`), reliability-system `main`, outcome branch `review/pr-321`; the D-165 §4 brief (values of D-167) with head `ad37301716b2e257370220c36473f2ebdd51e26f`, base `287eebea05bdc4f2875df28c453254ee7497c2af` (verified: `git merge-base` of the head and `origin/main`; PR open, not a draft, `clean`), report `workspace/reviews/PR-321-ad37301.md`, REVIEW-RESULT to this Builder.
+- NOT_VERIFIED: reliability-system `main` and its SHA256SUMS hash (this session has no GitHub access to that repository: HTTP 403); the brief uses `70c287e` and its hash as before; a moved `main` makes the pre-check report a mismatch and stop (D-167).
+- «Шаг 1», «Шаг 2» (paid, cap $10), «Шаг 3» only by the Owner in that chat. Merge only on «Мерж 321».

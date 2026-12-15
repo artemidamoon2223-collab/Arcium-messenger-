@@ -906,6 +906,81 @@ fn version_is_checked_before_length() {
     }
 }
 
+/// Two bytes are the shortest bundle or handshake that carries a version
+/// and a suite: one of another version is unsupported already at that
+/// length, and one of this version is invalid (too short). One byte is too
+/// short to carry a version (`version_is_checked_before_length`).
+#[test]
+fn two_bytes_already_carry_a_version() {
+    let (bob, _) = peer_with_prekeys(211);
+    let alice = fresh_core(212);
+    alice.save_identity(Identity::generate()).unwrap();
+
+    for (v, s) in [(2u8, 2u8), (4, WIRE_VERSION.cipher_suite()), (WIRE_VERSION.protocol_version(), 2)] {
+        let err = alice.establish_session_initiator(1, vec![v, s]).expect_err("refused");
+        assert!(
+            matches!(err, CoreError::UnsupportedProtocolVersion { version, suite } if (version, suite) == (v, s)),
+            "bundle {v}/{s} of 2 bytes: {err:?}"
+        );
+        let err = bob.establish_session_responder(1, vec![v, s]).expect_err("refused");
+        assert!(
+            matches!(err, CoreError::UnsupportedProtocolVersion { version, suite } if (version, suite) == (v, s)),
+            "handshake {v}/{s} of 2 bytes: {err:?}"
+        );
+    }
+    let this = vec![WIRE_VERSION.protocol_version(), WIRE_VERSION.cipher_suite()];
+    let err = alice.establish_session_initiator(1, this.clone()).expect_err("refused");
+    assert!(matches!(err, CoreError::InvalidPrekeyBundle { .. }), "bundle of 2 bytes: {err:?}");
+    let err = bob.establish_session_responder(1, this).expect_err("refused");
+    assert!(matches!(err, CoreError::InvalidHandshake { .. }), "handshake of 2 bytes: {err:?}");
+}
+
+/// A refusal whose fields name another refuser, or another initiator, does
+/// not open, even with a tag that checks: the refuser can make that tag over
+/// any fields. Each of the two keys is compared on its own.
+#[test]
+fn a_refusal_naming_another_refuser_or_initiator_does_not_open() {
+    let public = |sk: &StaticSecret| PublicKey::from(sk).to_bytes();
+    let (alice, bob, carol) = (
+        StaticSecret::from([1; 32]),
+        StaticSecret::from([2; 32]),
+        StaticSecret::from([3; 32]),
+    );
+    let (alice_pk, bob_pk, carol_pk) = (public(&alice), public(&bob), public(&carol));
+    // Bob's refusal of a handshake from Alice, with the keys `fields` names
+    // and his genuine tag over those fields.
+    let refusal = |refuser_dh_pk: [u8; 32], initiator_dh_pk: [u8; 32]| {
+        let fields = HandshakeRefusal {
+            refuser_dh_pk,
+            initiator_dh_pk,
+            handshake_hash: [7; 32],
+            reason: RefusalReason::StaleSignedPrekey,
+        }
+        .fields();
+        let tag = core_crypto::refusal_mac::refusal_tag(&bob, &alice_pk, &bob_pk, &alice_pk, &fields)
+            .expect("not of low order");
+        [&fields[..], &tag[..]].concat()
+    };
+
+    let genuine = refusal(bob_pk, alice_pk);
+    let another_refuser = refusal(carol_pk, alice_pk);
+    let another_initiator = refusal(bob_pk, carol_pk);
+    // Each tag checks under the key `open` uses for a refusal by Bob of
+    // Alice's handshake: only the keys named in the fields differ.
+    let tag_checks = |bytes: &[u8]| {
+        let (fields, tag) = bytes.split_at(bytes.len() - core_crypto::refusal_mac::REFUSAL_TAG_LEN);
+        core_crypto::refusal_mac::verify_refusal_tag(&alice, &bob_pk, &bob_pk, &alice_pk, fields, tag)
+    };
+    assert!(tag_checks(&genuine), "genuine tag");
+    assert!(tag_checks(&another_refuser), "tag naming another refuser");
+    assert!(tag_checks(&another_initiator), "tag naming another initiator");
+
+    let opened = HandshakeRefusal::open(&genuine, &alice, &bob_pk).expect("opens");
+    assert_eq!((opened.refuser_dh_pk, opened.initiator_dh_pk), (bob_pk, alice_pk));
+    assert!(HandshakeRefusal::open(&another_refuser, &alice, &bob_pk).is_none(), "another refuser named");
+    assert!(HandshakeRefusal::open(&another_initiator, &alice, &bob_pk).is_none(), "another initiator named");
+}
+
 /// The reserved byte and every flag bit are refused rather than ignored:
 /// version 2 defines no flag (not even version 1's "one-time prekey
 /// present"), and a future version that uses them must not be silently

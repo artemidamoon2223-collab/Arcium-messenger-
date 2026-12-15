@@ -8,6 +8,9 @@
 //! - the copy of a record's version-2 part that `from_checkpoint_v3` hands to
 //!   the version-2 decoder (`ratchet/checkpoint/v3.rs`).
 //!
+//! And one outside the ratchet: the ML-KEM seed that the `Drop` of
+//! `HybridSecretKey` wipes with `Vec::zeroize` (`hybrid.rs`).
+//!
 //! How. This test binary installs its own global allocator. While a thread
 //! has armed it, every block that thread frees is searched, before it goes
 //! back to the system allocator, for a byte string the test chose (the
@@ -31,8 +34,10 @@
 //!   copies and frees through it, so the old block of a grown buffer is
 //!   searched; `System` alone might grow a block in place);
 //! - that the bytes of the needle are the only secret in the buffer: each
-//!   test searches for one known string, and a buffer is either wiped as a
-//!   whole or not at all by `Zeroizing`.
+//!   ratchet test searches for one known string and the hybrid test for each
+//!   half of the seed in turn, so a wipe that missed only part of a string
+//!   would pass unseen; the code wipes each buffer as a whole (`Zeroizing`
+//!   in the ratchet, `Vec::zeroize` in the `Drop` of `HybridSecretKey`).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -136,7 +141,7 @@ fn established() -> (DoubleRatchet, DoubleRatchet) {
 }
 
 /// The detector itself: a buffer freed without a wipe is found, a wiped one
-/// is not. Without this, the two tests below would pass on an allocator that
+/// is not. Without this, the tests below would pass on an allocator that
 /// never searched.
 #[test]
 fn the_search_finds_an_unwiped_buffer_and_not_a_wiped_one() {
@@ -184,4 +189,25 @@ fn from_checkpoint_v3_wipes_its_copy_of_the_version_2_part() {
 
     // The record decodes to the same state.
     assert_eq!(&decoded.to_checkpoint_v3().unwrap()[..], &record[..]);
+}
+
+/// Dropping a `HybridSecretKey` wipes its ML-KEM seed before the buffer is
+/// freed (`hybrid.rs`, `impl Drop for HybridSecretKey`). Found by mutation
+/// testing: the unit test `hybrid::tests::drop_zeroizes_hybrid_secret_key`
+/// only drops a key, so an empty `Drop` passed every test. Each half of the
+/// seed (`d`, then `z`) is searched for on a key of its own, so a wipe of
+/// only one half fails too.
+#[test]
+fn dropping_a_hybrid_secret_key_wipes_its_ml_kem_seed() {
+    for half in [0..32, 32..64] {
+        let (_pk, sk) = core_crypto::hybrid::hybrid_keygen();
+        // The seed has a heap block of its own; were it stored inline, this
+        // search would have nothing to find and would pass.
+        let _: &Vec<u8> = &sk.ml_kem;
+        let needle: [u8; 32] = sk.ml_kem[half.clone()].try_into().expect("32 bytes");
+        assert_ne!(needle, [0u8; 32], "the needle is not zeros, which a wipe leaves");
+
+        let (hits, ()) = freed_blocks_holding(&needle, || drop(sk));
+        assert_eq!(hits, 0, "a freed block still held bytes {half:?} of the seed");
+    }
 }

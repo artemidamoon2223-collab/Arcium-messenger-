@@ -1,7 +1,8 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
-**Status: implemented; step 5 (the network document and the findings
-tracker) is not done.** The PR of step 4 (#321) lists where the code
+**Status: implemented; step 5 under way (2026-12-15): the network document
+(PR #322) and the storage document (`docs/S2-B2-DURABLE-MESSAGING.md`) are
+updated, the findings tracker follows in its own PR.** The PR of step 4 (#321) lists where the code
 departs from the text below. Step 3 of
 section 15 is in `core-crypto` (`x3dh_v2.rs`, the `_for` functions with
 `HandshakeVersion::V3`; `ratchet/rekey.rs`, `ratchet/checkpoint/v3.rs`).
@@ -16,7 +17,16 @@ owner's answers for version 3: Р71 а, Р72 а and Р73 а (as Р57 а, Р58 а
 Р63 б and Р64 б), Р74 б ("delete for everyone" and disappearing messages
 not in this update) and Р75 а (the version-2 entry points removed). Not
 implemented: the notice that section 10 says each chat shows once after
-the switch (no such notice exists; an open question for the owner). The
+the switch (no such notice exists; question S-3 of PR #321: the owner
+decided on 2026-12-15 to build it with the release preparation). *(Note
+2026-12-15: names in the body written before step 4: the ratchet
+constructors `init_alice` and `init_bob` are now `init_alice_v3` and
+`init_bob_v3` (`crates/core-crypto/src/ratchet/rekey.rs`); `RATCHET_STATE_V2`
+is no longer written or read on its own, only as the first part of
+`RATCHET_STATE_V3`; the version-2 entry points (`x3dh_initiate_v2`,
+`x3dh_respond_v2`) were removed by Р75 а, and the calls are
+`x3dh_initiate_for` and `x3dh_respond_for` with `HandshakeVersion::V3`.
+The facts table of section 2 keeps the snapshot of `409d89b` it cites.)* The
 text below is the design as reviewed; where it and the code differ, the
 code and its PR say which is meant. Written against `main`
 `409d89b`; every `path:line` below was read at that commit. It is the

@@ -8,6 +8,11 @@ where each state transition happens, and what each piece of evidence shows.
 Cryptography is unchanged: X3DH, the Double Ratchet, XChaCha20-Poly1305, KDF
 contexts, nonce generation and every on-wire structure are the same as before.
 Only local persistence and the order of local operations change.
+*(Note 2026-12-15: that was S2-B2's own scope. The protocol has changed since:
+version 2 of the first contact (`docs/PQ-HANDSHAKE-V2-DESIGN.md`, PR #309)
+and version 3, which adds a post-quantum rekey inside the ratchet
+(`docs/PQ-REKEY-V3-DESIGN.md`, PR #321). The record names and sizes below are
+those of `main` after PR #321; section 9 lists what changed.)*
 
 ## 1. Authority
 
@@ -33,7 +38,7 @@ here is transmitted.
 
 | key | record | written by |
 |---|---|---|
-| `session:v1/<peer>` | `SESSION_CHECKPOINT_V1` (unchanged, S2-B1) | every transition |
+| `session:v1/<peer>` | `SESSION_CHECKPOINT_V2` (`crates/core-protocol/src/checkpoint.rs`: format byte 2, the session's protocol version byte, 3, and the ratchet as `RATCHET_STATE_V3`; since PR #321); a `SESSION_CHECKPOINT_V1` record (which held a version-2 session) is refused, as is one naming another protocol version | every transition |
 | `handle:v1/<handle>` | `HANDLE_RECORD_V1`: peer identity key the local handle belongs to | session creation |
 | `hsout:v1/<peer>` | initiator handshake bytes (public) | initiator session creation |
 | `hsin:v1/<handle>` | `PROVISIONAL_HANDSHAKE_RECORD_V1`: peer identity key and the handshake a responder received (public), not yet authenticated | responder: handshake receipt; deleted by the first authenticated message. Also beside this device's own unconfirmed initiator session (section 4c), deleted when that session is confirmed, removed or forgotten; and beside an established session as a possible restart (option B, section 4c), deleted when that session is removed or forgotten, kept when it is retired |
@@ -41,7 +46,7 @@ here is transmitted.
 | `sendid:v1/<peer>/<client id>` | `SENDID_RECORD_V1`: the message id a logical message produced, sent or abandoned | send, abandon outgoing |
 | `inbox:v1/<peer>/<id>` | `INBOX_RECORD_V1`: generation, message id, plaintext; only while undelivered | receive |
 | `seen:v1/<peer>/<id>` | `SEEN_RECORD_V1`: id of an acknowledged incoming message | acknowledge incoming |
-| `prekeys/v2` | `PERSISTED_PREKEY_RECORD_V3` (186 bytes: the current signed prekey and its signature, the one-time prekey, when the relay first accepted the current signed prekey, the one-time prekey it was made with, at most one previous signed prekey; tracker R-6); a `PERSISTED_PREKEY_RECORD_V2` value (138 bytes) is still read, as published long ago with no previous key, and replaced by V3 at its first write | the round's maintenance (create if absent, or rotate the signed prekey when due) and its record of the relay's acceptance; responder session creation from the first authenticated message (same transaction); the confirm hook (4c); the one-time replacement of option B; `establish_prekeys` (a hard reset). Every write that replaces the one-time prekey drops the previous signed prekey |
+| `prekeys/v2` | `PERSISTED_PREKEY_RECORD_V4` (314 bytes, `crates/mobile-ffi/src/prekeys.rs`: the first 186 bytes have the layout of `PERSISTED_PREKEY_RECORD_V3` (the current signed prekey and its signature, the one-time prekey, when the relay first accepted the current signed prekey, the one-time prekey it was made with, at most one previous signed prekey; tracker R-6), then the ML-KEM seeds of the current and the previous PQ prekey); only a V4 record this build made is read: the switch to version 3 deletes the record an earlier build wrote (V2, V3, or a version-2 build's V4, whose signature covers a version-2 object) and the first round's maintenance makes a new one | the round's maintenance (create if absent, or rotate the signed prekey when due) and its record of the relay's acceptance; responder session creation from the first authenticated message (same transaction); the confirm hook (4c); the one-time replacement of option B; `establish_prekeys` (a hard reset). Every write that replaces the one-time prekey drops the previous signed prekey |
 | `prekeys/renewed-b0` | one byte: the one-time prekey was replaced once for option B (`ArciumCore::replace_prekey_once`) | the first round of a build with option B, in the transaction that replaces the prekey |
 | `hsacc:v1/<peer>` | 32 bytes identifying the handshake the latest responder session with the peer came from by the keys it derives (option B, section 4c): SHA-256 over a label, the initiator identity key, the ephemeral key's X25519 with a fixed public scalar, the signed-prekey id and the one-time-prekey id | responder session creation from the first authenticated message (same transaction, a side write); replaced by the next one; kept when the session is removed or retired; deleted when the peer is forgotten |
 
@@ -165,6 +170,11 @@ No output of a transition leaves Rust before its `COMMIT` returned `Ok`.
   role is an explicit error. It is never replaced by a new session.
 
 ## 4b. Responder sessions stored by earlier builds
+
+*(Note 2026-12-15: since PR #321 such a record cannot remain: the switch to
+version 3 deletes every session record an earlier build wrote
+(`crates/mobile-ffi/src/switch.rs`), and a `SESSION_CHECKPOINT_V1` record is
+refused when read. The ratchet constructor named below is now `init_bob_v3`.)*
 
 Builds up to `590c936e` stored a responder session on receipt of a handshake:
 `session:v1/<peer>` at generation 0 with the ratchet exactly as `init_bob`
@@ -674,6 +684,23 @@ and beyond, including across its removal (about 40 bytes of payload plus the sto
 message). They are never listed, so they cost disk space, not time.
 
 ## 9. Compatibility
+
+*Since PR #321 (2026-12-15), version 3:* the session record is
+`SESSION_CHECKPOINT_V2` (format byte 2, a protocol version byte, 3, and a
+`RATCHET_STATE_V3` ratchet whose role must equal the record's;
+`crates/core-protocol/src/checkpoint.rs`); a `SESSION_CHECKPOINT_V1` record,
+and a `RATCHET_STATE_V1` or `V2` ratchet, are refused (`UnsupportedVersion`).
+The bundle and handshake are those of version 3 (1,773 and 1,652 bytes,
+`crates/mobile-ffi/src/handshake.rs`); the prekey record is
+`PERSISTED_PREKEY_RECORD_V4` (section 2's table). Nothing of an earlier build's
+sessions is read: the one-time switch to version 3 (`switch.rs`, marker
+`switch/v3`) deletes every session record with everything that existed for
+it, and the prekey record, before any call that syncs, sends or receives;
+texts nobody acknowledged read `NotDelivered`. Going back to an earlier build
+is not supported: it cannot load these session records, and this build does
+not switch a store again once its marker exists (INFERRED, not tested;
+`docs/NET-MESSAGING.md` section 8). The paragraph below describes the
+version-1 and version-2 builds and stays as their record.
 
 `SESSION_CHECKPOINT_V1`, `PREKEY_BUNDLE_V1`, `INITIATOR_HANDSHAKE_V1` and
 the message format `header(40) || ciphertext` are unchanged. The prekey

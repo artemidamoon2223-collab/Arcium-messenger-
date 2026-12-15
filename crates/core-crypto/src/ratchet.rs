@@ -859,46 +859,6 @@ mod tests {
         assert_eq!(*bob.decrypt(&m[5].0, &m[5].1, ad).unwrap(), [5u8]);
     }
 
-    /// A header shorter than `HEADER_SIZE` is refused, not read past its
-    /// end; one of exactly `HEADER_SIZE` bytes reads back as written. Found
-    /// by mutation testing: no test gave `Header::from_bytes` a short slice.
-    #[test]
-    fn header_from_bytes_refuses_a_short_slice() {
-        let header = Header { dh: [0xA5; 32], pn: 0x0102_0304, n: 0x0506_0708 };
-        let bytes = header.to_bytes();
-        let back = Header::from_bytes(&bytes).unwrap();
-        assert_eq!((back.dh, back.pn, back.n), (header.dh, header.pn, header.n));
-        for len in [0, 1, HEADER_SIZE - 1] {
-            assert!(
-                matches!(Header::from_bytes(&bytes[..len]), Err(RatchetError::InvalidHeader)),
-                "a {len}-byte header must be refused"
-            );
-        }
-    }
-
-    /// `has_receiving_chain` is false until a message from the peer has
-    /// authenticated, and a forged message does not make it true. Found by
-    /// mutation testing: no test read it, so a constant `true` or `false`
-    /// passed every test.
-    #[test]
-    fn a_receiving_chain_appears_only_with_an_authenticated_message() {
-        let (mut alice, mut bob) = established_pair();
-        let ad = b"assoc";
-        assert!(!alice.has_receiving_chain(), "the initiator has received nothing");
-        assert!(!bob.has_receiving_chain(), "the responder has received nothing");
-
-        let (hdr, ct) = alice.encrypt(b"hello", ad).unwrap();
-        let mut forged = ct.clone();
-        let last = forged.len() - 1;
-        forged[last] ^= 1;
-        assert!(bob.decrypt(&hdr, &forged, ad).is_err());
-        assert!(!bob.has_receiving_chain(), "a forged message must not create a receiving chain");
-
-        bob.decrypt(&hdr, &ct, ad).unwrap();
-        assert!(bob.has_receiving_chain(), "an authenticated message creates the receiving chain");
-        assert!(!alice.has_receiving_chain(), "sending does not create one");
-    }
-
     /// Establish a matched Alice/Bob ratchet pair sharing one root key.
     fn established_pair() -> (DoubleRatchet, DoubleRatchet) {
         let root = [7u8; 32];

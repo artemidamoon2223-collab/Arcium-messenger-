@@ -2273,3 +2273,8 @@ D-387 (2026-12-15, OWNER «Мерж 324» in session `013Fd9w31pvoWVYrVSTyQgGd`;
 D-388 (2026-12-15, OWNER «Да, без Arcium 2» in session `013Fd9w31pvoWVYrVSTyQgGd`, the answer to "start the small PR in the rules (`.claude/`: version-2 names)?"; AGENT record of "Arcium 1.10" otherwise).
 - OWNER: start the `.claude/` PR (rung 3, AGENT_CONTROL); no Arcium 2 for it.
 - PR **#325** (draft) `rules/v3-names`, head `e365512319667180c201a7f95001d350b95ed99b` on `main` `73da608`: `threat-checklist.md` §1 "Where" names the version-3 files and structures (no longer the removed `PREKEY_BUNDLE_V2`/`INITIATOR_HANDSHAKE_V2`); `qc.py:73-74` comment says version 3. qc unit tests `Ran 86 tests` `OK`; classify → AGENT_CONTROL. Fresh-agent weakening check (model "opus") running. Subscribed.
+
+D-389 (2026-12-15, OWNER «Мерж 325» in session `013Fd9w31pvoWVYrVSTyQgGd`; AGENT record of "Arcium 1.10" otherwise).
+- #325 before the merge: fresh-agent weakening check (Opus) — **no weakening**, every file and check named before still named, new facts true, `qc.py` comment only; its should-fix (§3 Identity did not name `x3dh_v2.rs`, where `PinnedIdentity` lives; a gap from before) and nit (`PREKEY_BUNDLE_V3`) fixed in `166d04580c744435e769dc776d40b1cfcd6ec591` (qc tests `OK`).
+- Merged by §7: head `166d045` (base `73da608`, current), 6 of 6 check runs success, marked ready, `clean`; merge pinned. **`main` = `03cf5905b83ed54f0f4d6ea4975a28ade174d194`** (parents `73da608`, `166d045`; diff: `threat-checklist.md`, `qc.py` only), verified by a fresh fetch. Branch kept; unsubscribed; check-in deleted; work copy removed. No open PR.
+- Next on the Owner's word (D-379): the tests-only G-2 PR; N-1 code fix later; S-3 with the release preparation; then Р74 б (design first).

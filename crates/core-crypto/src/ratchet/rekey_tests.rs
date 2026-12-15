@@ -1424,6 +1424,31 @@ fn the_size_bound_is_the_longest_record() {
     );
 }
 
+/// A record of exactly the size bound decodes: the longest rekey part (a
+/// responder with a pending secret that owes an answer) after the largest
+/// first part (every skipped key and every earlier chain). Found by
+/// mutation testing: only a record one byte over the bound was tried, so a
+/// decoder that refused the bound itself passed every test.
+#[test]
+fn a_record_of_exactly_the_size_bound_decodes() {
+    let (_, _, mut b) = phases().into_iter().find(|(n, _, _)| *n == "pending and owed").unwrap();
+    let dh = [0x77u8; 32];
+    let mut n = 0u32;
+    while b.skipped.len() < MAX_SKIPPED_KEYS {
+        b.skipped.insert((dh, n), Zeroizing::new([1; 32]));
+        n += 1;
+    }
+    let mut i = 0u8;
+    while b.prev_chains.len() < MAX_PREV_CHAINS {
+        b.prev_chains.push(([0xA0 ^ i; 32], 1));
+        i += 1;
+    }
+    let rec = state(&b);
+    assert_eq!(rec.len(), RATCHET_CHECKPOINT_V3_MAX_LEN);
+    let back = DoubleRatchet::from_checkpoint_v3(&rec).expect("a record of the bound decodes");
+    assert_eq!(state(&back), rec);
+}
+
 /// A version-2 record is not read. What a version-2 build stored for the
 /// same state is the first part of the record under the version byte 2:
 /// it is refused as it is, relabelled as version 3 (it has no rekey part),

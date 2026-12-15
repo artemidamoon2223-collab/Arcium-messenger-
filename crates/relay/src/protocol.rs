@@ -595,9 +595,9 @@ mod tests {
 
     /// A frame of exactly `MAX_FRAME` bytes is written and read back: the
     /// limit is inclusive (`len <= MAX_FRAME`, module comment), and the
-    /// relay builds FETCH pages up to it. Found by mutation testing: only a
-    /// frame one byte over the limit was tried, so a `write_frame` that also
-    /// refused the limit itself passed every test.
+    /// relay builds FETCH pages up to it. Found by mutation testing:
+    /// `write_frame` was tried only with a frame one byte over the limit, so
+    /// a `write_frame` that also refused the limit itself passed every test.
     #[test]
     fn a_frame_of_exactly_the_limit_passes_both_ways() {
         let body = vec![0xA5u8; MAX_FRAME];
@@ -608,47 +608,14 @@ mod tests {
         assert!(back == body, "the frame reads back unchanged");
     }
 
-    /// Every error answer decodes to itself, whatever the request. Found by
-    /// mutation testing: only `Unauthorized` was decoded, so a decoder that
-    /// had lost the `TooLarge` code (it then reads as malformed) passed
-    /// every test.
-    #[test]
-    fn every_error_answer_round_trips() {
-        let reqs = [
-            Request::GetBundle { owner: [2; 32] },
-            Request::Send {
-                recipient: [3; 32],
-                envelope: vec![7; 10],
-            },
-            Request::Fetch {
-                recipient: [4; 32],
-                max: 10,
-            },
-        ];
-        for code in [
-            ErrorCode::BadRequest,
-            ErrorCode::TooLarge,
-            ErrorCode::Full,
-            ErrorCode::Unauthorized,
-        ] {
-            let answer = Response::Error(code);
-            for r in &reqs {
-                assert_eq!(Response::decode(r, &answer.encode()).unwrap(), answer, "{code:?}");
-            }
-        }
-    }
-
-    /// NOT_FOUND answers only GET_BUNDLE: to any other request the same byte
-    /// is malformed. Found by mutation testing: a decoder that accepted it
-    /// for every request passed every test.
-    #[test]
-    fn not_found_answers_only_get_bundle() {
-        let not_found = Response::NotFound.encode();
-        let others = [
+    /// One request of each kind.
+    fn one_of_each() -> [Request; 7] {
+        [
             Request::PutBundle {
                 owner: [1; 32],
                 bundle: vec![9; 4],
             },
+            Request::GetBundle { owner: [2; 32] },
             Request::Send {
                 recipient: [3; 32],
                 envelope: vec![7; 10],
@@ -670,9 +637,41 @@ mod tests {
                 owner: [7; 32],
                 tag: [8; 32],
             },
-        ];
-        for r in &others {
-            assert!(Response::decode(r, &not_found).is_err(), "{r:?}");
+        ]
+    }
+
+    /// Every error answer is the one byte of the table above, and it decodes
+    /// to that answer whatever the request. Found by mutation testing: no
+    /// test decoded `TooLarge`, so a decoder that had lost that code (it then
+    /// reads as malformed) passed every test.
+    #[test]
+    fn every_error_answer_round_trips() {
+        for (code, byte) in [
+            (ErrorCode::BadRequest, 2),
+            (ErrorCode::TooLarge, 3),
+            (ErrorCode::Full, 4),
+            (ErrorCode::Unauthorized, 5),
+        ] {
+            let answer = Response::Error(code);
+            assert_eq!(answer.encode(), [byte], "{code:?}");
+            for r in &one_of_each() {
+                assert_eq!(Response::decode(r, &[byte]).unwrap(), answer, "{code:?} to {r:?}");
+            }
+        }
+    }
+
+    /// NOT_FOUND answers only GET_BUNDLE: to any other request the same byte
+    /// is malformed. Found by mutation testing: a decoder that accepted it
+    /// for every request passed every test.
+    #[test]
+    fn not_found_answers_only_get_bundle() {
+        let not_found = Response::NotFound.encode();
+        for r in &one_of_each() {
+            if matches!(r, Request::GetBundle { .. }) {
+                assert_eq!(Response::decode(r, &not_found).unwrap(), Response::NotFound);
+            } else {
+                assert!(Response::decode(r, &not_found).is_err(), "{r:?}");
+            }
         }
     }
 }

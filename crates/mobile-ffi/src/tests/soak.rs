@@ -740,9 +740,11 @@ impl World {
         self.clocks();
         let r = self.phones[who.i()].dev().net.sync_conversations();
         if std::env::var("SOAK_TRACE").is_ok() {
+            let peer = self.phones[who.other().i()].pk.clone();
+            let conv = self.phones[who.i()].dev().net.conversation(peer).map(|c| c.session);
             eprintln!(
-                "round {who:?} pub {} fetch {} acc {} dup {} del {} drop {} def {} err {}",
-                r.published, r.fetched, r.accepted, r.duplicates, r.delivered, r.dropped, r.deferred, r.errors.len()
+                "round {who:?} pub {} fetch {} acc {} dup {} sess {} del {} drop {} def {} err {:?} -> {conv:?}",
+                r.published, r.fetched, r.accepted, r.duplicates, r.sessions_accepted, r.delivered, r.dropped, r.deferred, r.errors
             );
         }
         for e in &r.errors {
@@ -793,6 +795,9 @@ impl World {
             Err(e) => return fail("history-error", format!("{who:?} conversation: {e}")),
         };
         if conv.session == (ChatSessionState::Conflict { can_resolve: true }) {
+            if std::env::var("SOAK_TRACE").is_ok() {
+                eprintln!("{who:?} resolves a conflict");
+            }
             self.log.push(format!("{who:?} resolves a conflict"));
             self.count("conflicts resolved");
             if let Err(e) = self.phones[who.i()].dev().net.resolve_session_conflict(peer_pk.clone()) {

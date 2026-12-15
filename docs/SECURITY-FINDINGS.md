@@ -2589,8 +2589,8 @@ Not rows:
 **Snapshot:** `main` @ `963b24b9777e434e9791c653b977dad6cf450b8a`, the merge of PR #328 (parents `3469552` and
 `f7c182f`). After the previous section's SHA `fb8416e`, `main` merged, in this order (`git log --first-parent
 fb8416e..963b24b`): #322 (`b9bbfe1`, `docs/NET-MESSAGING.md` brought in line with version 3), #323 (`e01aee1`,
-`docs/S2-B2-DURABLE-MESSAGING.md` and dated notes in `docs/PQ-REKEY-V3-DESIGN.md` and
-`docs/PQ-VERSION-FLOOR-DESIGN.md`), #324 (`73da608`, the previous section itself), #325 (`03cf590`, version-3 names in
+`docs/S2-B2-DURABLE-MESSAGING.md`, the status line and a dated note of `docs/PQ-REKEY-V3-DESIGN.md`, and a dated note
+of `docs/PQ-VERSION-FLOOR-DESIGN.md`), #324 (`73da608`, the previous section itself), #325 (`03cf590`, version-3 names in
 `.claude/skills/arcium-security-review/references/threat-checklist.md` and a comment of `.claude/qc/qc.py`), #326
 (`a1c9da2`, one new test file, `crates/core-crypto/tests/heap_wipes.rs`), #327 (`3469552`, two comments) and #328
 (`963b24b`, `docs/DELETE-AND-EXPIRY-DESIGN.md`, a design with nothing implemented). This section records #326's effect
@@ -2605,13 +2605,14 @@ repository's tree).
 **Runtime evidence.** On #326's head `b06147f` all 9 check runs concluded `success` (`core-rust`, `arcium-build`,
 `arcium-test`, `ts-crypto`, `qc-unit`, `action-pins`, `bridge-compile-package`, `connected-tests`, `two-devices`),
 read with `gh api repos/…/commits/b06147f…/check-runs`; only the conclusions were read. #326's description reports,
-from runs in its work copy (the PR's report; `NOT_VERIFIED` by this section): at `e99039c`, the commit before its last,
-which changed only the test file, `cargo test --workspace --locked` with 15 `test result: ok.` lines, 1112 passed and
-0 failed; at `b06147f`, `cargo test -p core-crypto --locked --test heap_wipes` `test result: ok. 3 passed; 0 failed`,
-and two mutations, each caught: without the `Zeroizing` at `rekey.rs:360`, `encrypt_wipes_the_joined_plaintext`
-fails; without the one at `checkpoint/v3.rs:279`, `from_checkpoint_v3_wipes_its_copy_of_the_version_2_part` fails.
-Its fresh reviewer reports running both mutations and the tests in a debug and a `--release` build. Not run here: any
-test, a phone, a release build of the app.
+from runs in its work copy (the PR's report; `NOT_VERIFIED` by this section; its evidence list names no commit):
+`cargo test --workspace --locked` with 15 `test result: ok.` lines, 1112 passed and 0 failed; `cargo test -p
+core-crypto --locked --test heap_wipes` `test result: ok. 3 passed; 0 failed`; and two mutations, each caught: without
+the `Zeroizing` at `rekey.rs:360`, `encrypt_wipes_the_joined_plaintext` fails; without the one at
+`checkpoint/v3.rs:279`, `from_checkpoint_v3_wipes_its_copy_of_the_version_2_part` fails. After its review fix in
+`b06147f` it reports the three tests and both mutations run again with the same results. Its fresh reviewer reports
+re-running the tests, also with `--release`, and both mutations. Not run here: any test, a phone, a release build of
+the app.
 
 **Status changes.** None. H-7 stays **OPEN — narrowed**: its G-2 item (1) narrows, item (2) is unchanged. R-9 is
 unchanged (a note). Dated notes point here from the H-7 note of the previous section, from the paragraph on R-9 in
@@ -2622,7 +2623,7 @@ stale texts. No other row changes.
 
 | ID | Note | Evidence (`main` @ `963b24b`) | Label |
 |----|------|-------------------------------|-------|
-| **H-7** (its note in the previous section: G-2) | Item (1), three wipes pinned by no test: **two are pinned now.** A test binary installs its own global allocator, which zeroes each block it hands out and, while a thread has armed it, searches every block that thread frees for a chosen 64-byte string before it returns the block to the system allocator; the library in that binary is built as it ships, with the real `zeroize::Zeroizing` (the unit tests' counting stand-in records only 32- and 64-byte containers, so it never covered these buffers). Pinned: the joined plaintext of `encrypt_with_prefix` and the copy of the version-2 part in `from_checkpoint_v3`; a third test checks the search itself (an unwiped `Vec` is found, a `Zeroizing<Vec>` is not). **Not pinned:** the pseudorandom key of `kdf_rk_pq`, a local array on the stack and not a `Zeroizing` container, so neither the allocator nor the stand-in sees it; #326 claims no test for it. Item (2), the moved-from snapshot after a failed decrypt, is **unchanged**: `restore` moves each field back and the key fields and the rekey state are stored inline, so the moved-from bytes would stay in the caller's stack frame, which no safe test reads; closing it would change crypto code (a fix, not a test), a separate task on the Owner's word. The tests do not show anything about copies outside the heap, swapped pages, blocks not freed while armed, a release build of the app or a phone. | `crates/core-crypto/tests/heap_wipes.rs:64`, `:76`, `:94` (the allocator), `:142`, `:154`, `:175` (the tests); `crates/core-crypto/src/ratchet/rekey.rs:360`, `:198`; `crates/core-crypto/src/ratchet/checkpoint/v3.rs:279`; `crates/core-crypto/src/ratchet/probe.rs:117`, `:131`; `crates/core-crypto/src/ratchet.rs:496-526` | the wipes and the tests `SOURCE_VERIFIED`; their results #326's report and CI on `b06147f`; item (2) `INFERRED` (memory not scanned) |
+| **H-7** (its note in the previous section: G-2) | Item (1), three wipes pinned by no test: **two are pinned now.** A test binary installs its own global allocator, which zeroes each block it hands out and, while a thread has armed it, searches every block that thread frees for a chosen 64-byte string before it returns the block to the system allocator; the library in that binary is built as it ships, with the real `zeroize::Zeroizing` (the unit tests' counting stand-in records only `[u8; 32]` and `[u8; 64]` containers, and `rekey.rs:360` names `zeroize::Zeroizing` directly, so the stand-in never covered these buffers). Pinned: the joined plaintext of `encrypt_with_prefix` and the copy of the version-2 part in `from_checkpoint_v3`; a third test checks the search itself (an unwiped `Vec` is found, a `Zeroizing<Vec>` is not). **Not pinned:** the pseudorandom key of `kdf_rk_pq`, a local array on the stack and not a `Zeroizing` container, so neither the allocator nor the stand-in sees it; #326 claims no test for it. Item (2), the moved-from snapshot after a failed decrypt, is **unchanged**: `restore` moves each field back and the key fields and the rekey state are stored inline, so the moved-from bytes would stay in the caller's stack frame, which no safe test reads; closing it would change crypto code (a fix, not a test), a separate task on the Owner's word. The tests do not show anything about copies outside the heap, swapped pages, blocks not freed while armed, a release build of the app or a phone. | `crates/core-crypto/tests/heap_wipes.rs:64`, `:76`, `:94` (the allocator), `:142`, `:154`, `:175` (the tests); `crates/core-crypto/src/ratchet/rekey.rs:360`, `:198`; `crates/core-crypto/src/ratchet/checkpoint/v3.rs:279`; `crates/core-crypto/src/ratchet/probe.rs:117`, `:131`; `crates/core-crypto/src/ratchet.rs:496-526` | the wipes and the tests `SOURCE_VERIFIED`; their results #326's report and CI on `b06147f`; item (2) `INFERRED` (memory not scanned) |
 | **R-9** (the Owner's decisions D-213, in "Update 2026-11-28") | "Delete for everyone" there is a rule for the app's mailbox, the Owner's deferred choice of 2026-11-19: delete every message that has no session, whatever its sender, so that keeping or deleting it no longer shows whom the owner pinned. It is unrelated to the messaging feature of the same name that #328 designs, in which a sender asks the contact's app to remove a text it sent. Status unchanged (**OPEN — narrowed further**). | `docs/SECURITY-FINDINGS.md:1371`, `:1994-1996`, `:2004-2006` (lines at `963b24b`, before the notes this section adds); `docs/DELETE-AND-EXPIRY-DESIGN.md:89-95` | `SOURCE_VERIFIED` |
 
 Not rows:
@@ -2631,7 +2632,11 @@ Not rows:
   replaced the version-2 names in `threat-checklist.md` and the comment at `.claude/qc/qc.py:73-74`. #327 fixed the
   comment on the relay's bundle limit (`crates/relay/src/protocol.rs:141-146`, now naming `PREKEY_BUNDLE_V3`, 1773
   bytes) and the module text of `crates/mobile-ffi/src/tests/legacy_upgrade.rs:1-12` (the switch to version 3). That
-  closes the previous section's list of stale texts. Documentation and comments only; none bears on a row.
+  closes the previous section's list of stale texts. Documentation and comments only; none bears on a row. Version-2
+  names that were never on that list remain in comments: `crates/core-protocol/src/messaging/records.rs:79`, `:283`
+  (`INITIATOR_HANDSHAKE_V2`, 1652 bytes, the length version 3's handshake has too) and
+  `crates/mobile-ffi/src/tests/mod.rs:755` (`PREKEY_BUNDLE_V2` and `INITIATOR_HANDSHAKE_V2` for the layouts version 3
+  shares).
 - #328 is a design and nothing in it is implemented, so it adds no row. The limits it states (its sections 2 and 12;
   among them, a relay that withholds both a text and every request to delete it until the sender gives up, after
   8 days, can then deliver the text) become rows when code exists. Its section 1 cites this file at `:2002-2003` for

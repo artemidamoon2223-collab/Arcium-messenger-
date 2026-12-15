@@ -782,3 +782,17 @@ fn the_identity_point_signature_is_refused() {
         Err(X3dhV2Error::BadSignature)
     ));
 }
+
+/// `Writer::finish` refuses a layout that leaves part of its buffer
+/// unwritten, so a field missing from a fixed layout is a panic rather than
+/// zero bytes in what is signed or hashed. Found by mutation testing: every
+/// layout in use fills its buffer, so a `finish` that checked nothing passed
+/// every test.
+#[test]
+#[should_panic(expected = "layout does not fill its buffer")]
+fn a_layout_that_does_not_fill_its_buffer_is_refused() {
+    let mut buf = [0u8; 4];
+    let mut w = Writer::new(&mut buf);
+    w.put(&[1, 2, 3]);
+    w.finish();
+}

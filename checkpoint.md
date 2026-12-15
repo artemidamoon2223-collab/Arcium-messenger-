@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-15 (after D-403), by the Builder chat "Arcium 1.11" (013Fd9w2ia6ot7UAPp3ozZPq); #326–#328 merged; tracker PR #329 open
+Updated: 2026-12-15 (after D-405), by the Builder chat "Arcium 1.12" (013Fd9w2PYNomYHuDbwn8zGF) beside "Arcium 1.11" (013Fd9w2ia6ot7UAPp3ozZPq); test-only PRs #330–#335 and tracker PR #329 open
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -13,31 +13,32 @@ Keep this file under about 7,000 bytes.
 
 ## How to write to the Owner (D-086)
 OWNER RULE (D-282, latest, wins over the header below): first one line: what to type; then 2–3 short sentences in plain words, no terms, no commit numbers; details only when asked.
-Russian, plain words, result first, one step at a time. Since D-178: the Owner's eight answer rules (answer or step first, 2 minutes to read, "Что я опустил:", sparring before final plans); an adapted paste-in text was given (D-179): header "Твой шаг / Проверено / Сомнение" instead of the closing next-step line. The Owner's step and exact text go in the header, not at the end; a simple question gets a one-line answer.
+Russian, plain words, result first, one step at a time. The Owner's answer rules (D-178, D-179): header «Твой шаг / Проверено / Сомнение» carrying the step and the exact text, 2 minutes to read, «Что я опустил:», sparring before final plans; a simple question gets a one-line answer.
 
 ## Resume procedure
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-405.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-406.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `963b24b9777e434e9791c653b977dad6cf450b8a` (merge of PR #328, design «удалить у всех» / disappearing messages with Owner decisions Р76–Р85, D-401; #327 `3469552` two stale comments, D-397; #326 `a1c9da2` G-2 heap-wipe tests, D-396; #325 `03cf590` `.claude/` version-3 names, D-389; #324 `73da608` tracker update, D-387; #323 `e01aee1` S2-B2 and design notes, D-386; #322 `b9bbfe1` NET-MESSAGING, D-385; #321 `fb8416e`, step 4: the switch to version 3, version 2 removed, 2026-12-15, D-375; #320 `287eebe` (D-357); #319 `23747b5` (D-349); #318 `6fe40d2` (D-340); #317 `92d4c93` (D-334); earlier merges: D-201 to D-324)
+- `main` = `963b24b9777e434e9791c653b977dad6cf450b8a` (merge of PR #328, design «удалить у всех» / disappearing messages, Owner decisions Р76–Р85, D-401; before it #327 `3469552` D-397, #326 `a1c9da2` D-396; earlier merges: `decisions.md`, D-201 to D-389)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Open: #329 tracker update (G-2 narrowed, R-9 name; D-402..D-404), ready, 6/6 green, merge only on «Мерж 329». Before it (D-401): #326 G-2 tests, #327 comments, #328 design `docs/DELETE-AND-EXPIRY-DESIGN.md` (Owner decisions Р76–Р84 D-398, Р85 б D-400) merged. Merge only on «Мерж N».  Builder: "Arcium 1.11". Step 5 and the `.claude/` names done (#322-#325, D-385..D-389). Later on the Owner's word: N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
+- Open (Arcium 1.12, D-405): test-only PRs #330–#335 from mutation testing (rung 2, fresh Opus review each), all ready, checks green; merge only on «Мерж N». Fuzzing found no crash; no real bug found.
+- Open: #329 tracker update (G-2 narrowed, R-9 name; D-402..D-404), ready, 6/6 green, merge only on «Мерж 329». Builder: "Arcium 1.11". Step 5 and the `.claude/` names done (#322-#325, D-385..D-389). Later on the Owner's word: N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chat of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.
 - Version 3 code order (design section 15): floor and hold («Р66 б») → core-crypto → the switch → NET-MESSAGING and tracker. Later: «Законы и выпуск»; fuzz targets PR if useful, not in CI.
 - PQ decisions «К1 а»–«К4 а» (D-259). Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
 - After that, «Р52 а» (D-258): "laws and release" section (Duet research received, D-285: Play CSS, reports under E2EE; report contents = Owner decision), facts re-checked (plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); Duet's stage B anti-spam research against the code, read-only; home phone test options with prices.
 - Owner decisions (D-258): text only, no pictures or attachments (security rule); emoji are plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints with stages B and C.
-- Merged before (#274 to #301): D-201 to D-257. Accepted with them: update both devices before chatting (D-243, D-244); relay and phone updated together (D-246); relay redeploy by the Owner when a server exists (D-249); guard.py has four known gaps (D-235); `main` protection binds admins (D-237).
+- Merged before (#274 to #301): D-201 to D-257; accepted with them: D-243, D-244 (update both devices first), D-246, D-249 (relay and phone together, redeploy by the Owner), D-235 (guard.py gaps), D-237 (protection binds admins).
 - Branch deletes are the Owner's, on github.com (proxy 403, D-219).
 - Working scheme (D-172, accepted D-173, page https://claude.ai/artifact/JzLLzbnkCuVN13PYVi9nVD). Board https://claude.ai/artifact/WRCc8usLjLaR8urG9z8TAV, New York time (D-181): republish whenever this file changes. Duet on request only, no GitHub (D-176, D-177). Review chats have no add_repo tool (D-184).
-- Tor 4.1 done in code (decisions D-189 to D-195; #274 to #279). Stage 2 (app on the phone) when the Owner is home (D-188; the APK artifact expired: rebuild with `workflow_dispatch` of `android-ci.yml`, D-222; stage 2 has no relay, D-187). One Android phone. Open: push test; server and computer.
+- Tor 4.1 done in code (D-189 to D-195; #274 to #279). Stage 2 (app on the phone) when the Owner is home (D-188; the APK artifact expired: rebuild with `workflow_dispatch` of `android-ci.yml`, D-222; stage 2 has no relay, D-187). One Android phone. Open: push test; server and computer.
 
 ## Standing rule
 Models: `CLAUDE.md` «Режим работы» on `main` is the rule (since D-319): only the Owner switches a session or child session to Fable; subagents on a model no dearer than Opus, named explicitly; Fable for a subagent only on a hard task.

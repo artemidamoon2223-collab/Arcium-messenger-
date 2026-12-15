@@ -2275,10 +2275,13 @@ mod tests {
 
     /// `commit_with` reports a side precondition that fails by its position
     /// in `side`, which callers match on (in `messaging.rs`, a conflict at
-    /// side index 0 or 1 is a duplicate message). Found by mutation testing:
-    /// the step from the store's write index (the session record is 0) to the
-    /// side index was never checked, so `index - 1` turned into `index + 1`
-    /// or `index / 1` passed every test.
+    /// side index 0 or 1 is a duplicate message). Both positions are tried on
+    /// the same instance: the second pass also shows that a side conflict
+    /// leaves the instance usable, and it catches an index fixed at 0. Found
+    /// by mutation testing: the step from the store's write index (the
+    /// session record is 0) to the side index was never checked, so
+    /// `index - 1` turned into `index + 1` or `index / 1` passed every test
+    /// of this crate.
     #[test]
     fn a_side_conflict_names_the_side_write_that_conflicted() {
         let p = pair();

@@ -138,11 +138,12 @@ pub const MAX_ENVELOPE: usize = 64 * 1024;
 /// the largest envelopes always fit.
 pub const MIN_PAGE: usize = (MAX_FRAME - 3) / (12 + MAX_ENVELOPE);
 const _: () = assert!(MIN_PAGE >= 1);
-/// Largest prekey bundle a relay stores. 2048 bytes leaves room for a version-2
-/// bundle with an ML-KEM-1024 key (1773 bytes, `docs/PQ-HANDSHAKE-V2-DESIGN.md`
-/// sections 4 and 7); today's version-1 bundle is 204 bytes. A relay with a
-/// smaller limit answers a larger PUT_BUNDLE with TOO_LARGE, so the relay is
-/// updated before the phones.
+/// Largest prekey bundle a relay stores. 2048 bytes leaves room for the app's
+/// bundle with an ML-KEM-1024 key: `PREKEY_BUNDLE_V3` is 1773 bytes
+/// (`PREKEY_BUNDLE_LEN` in `mobile-ffi`'s `handshake.rs`), the length the
+/// version-2 bundle had (`docs/PQ-HANDSHAKE-V2-DESIGN.md` sections 4 and 7).
+/// A relay with a smaller limit answers a larger PUT_BUNDLE with TOO_LARGE, so
+/// the relay is updated before the phones.
 pub const MAX_BUNDLE: usize = 2048;
 /// Most envelopes one FETCH or FETCH_AFTER returns.
 pub const MAX_FETCH: u16 = 256;

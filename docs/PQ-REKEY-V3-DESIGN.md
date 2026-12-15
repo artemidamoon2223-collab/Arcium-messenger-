@@ -1,8 +1,8 @@
 # Post-quantum rekey inside the ratchet, version 3: design
 
 **Status: implemented; step 5 under way (2026-12-15): the network document
-(PR #322) and the storage document (`docs/S2-B2-DURABLE-MESSAGING.md`) are
-updated, the findings tracker follows in its own PR.** The PR of step 4 (#321) lists where the code
+(PR #322, merged before this note) and the storage document
+(`docs/S2-B2-DURABLE-MESSAGING.md`) are updated, the findings tracker follows in its own PR.** The PR of step 4 (#321) lists where the code
 departs from the text below. Step 3 of
 section 15 is in `core-crypto` (`x3dh_v2.rs`, the `_for` functions with
 `HandshakeVersion::V3`; `ratchet/rekey.rs`, `ratchet/checkpoint/v3.rs`).

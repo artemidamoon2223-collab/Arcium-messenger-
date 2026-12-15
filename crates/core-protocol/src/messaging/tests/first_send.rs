@@ -191,3 +191,101 @@ fn an_unknown_outcome_of_the_combined_creation_is_settled_by_the_handle_record()
         assert_eq!(p.am.recover(&mut p.a, p.alice_pk, ALICE_HANDLE).unwrap(), None);
     }
 }
+
+/// A client id of the maximum length is taken; one byte more is refused
+/// before anything is staged, as `send` refuses it. Found by mutation
+/// testing: only an empty client id was tried here, so a check that also
+/// refused the maximum length, or let a longer id through, passed every
+/// test.
+#[test]
+fn the_combined_creation_takes_a_client_id_up_to_the_maximum_length() {
+    let (mut p, session) = fresh();
+    let too_long = [7u8; MAX_CLIENT_MESSAGE_ID_LEN + 1];
+    assert!(matches!(
+        p.am.create_session_with_first(&mut p.a, p.alice_pk, initiator(session), &too_long, b"OPEN"),
+        Err(MessagingError::InvalidClientMessageId)
+    ));
+    assert!(layout(&p.a).iter().all(|(_, lens)| lens.is_empty()), "nothing written");
+
+    let (mut p, session) = fresh();
+    let longest = [7u8; MAX_CLIENT_MESSAGE_ID_LEN];
+    let first = p
+        .am
+        .create_session_with_first(&mut p.a, p.alice_pk, initiator(session), &longest, b"OPEN")
+        .unwrap();
+    assert_eq!(first.client_message_id, longest);
+}
+
+/// A session that cannot be stored is refused as invalid, with nothing
+/// written. Found by mutation testing: no test gave the combined creation
+/// an invalid session, so reporting one as an inconsistent store passed
+/// every test.
+#[test]
+fn the_combined_creation_of_an_invalid_session_is_refused_as_invalid() {
+    let (mut p, mut session) = fresh();
+    session.protocol_version = SESSION_PROTOCOL_VERSION + 1;
+    assert!(matches!(
+        p.am.create_session_with_first(&mut p.a, p.alice_pk, initiator(session), b"open", b"OPEN"),
+        Err(MessagingError::InvalidSession(
+            SessionCheckpointError::UnsupportedProtocolVersion(_)
+        ))
+    ));
+    assert!(layout(&p.a).iter().all(|(_, lens)| lens.is_empty()), "nothing written");
+}
+
+/// A refused combined creation names the record that was already there:
+/// a record of `new.extra` by its index there, and the initial outbound
+/// handshake or a record of the first message, neither of which can exist
+/// without a session, as an inconsistent store. Nothing is written. Found
+/// by mutation testing: only a taken session was tried here, so changes to
+/// how these conflicts are told apart passed every test.
+#[test]
+fn a_refused_combined_creation_names_the_record_that_was_there() {
+    // `new.extra` of one record and of two, the conflict at each position.
+    for (len, at) in [(1, 0), (2, 0), (2, 1)] {
+        let (mut p, session) = fresh();
+        p.a.put("extra:taken", b"stored").unwrap();
+        let mut new = initiator(session);
+        new.extra = (1..len)
+            .map(|i| SideWrite::insert(format!("extra:free{i}"), Zeroizing::new(b"new".to_vec())).unwrap())
+            .collect();
+        new.extra.insert(at, SideWrite::require_absent("extra:taken".into()).unwrap());
+        let before = layout(&p.a);
+        assert!(
+            matches!(
+                p.am.create_session_with_first(&mut p.a, p.alice_pk, new, b"open", b"OPEN"),
+                Err(MessagingError::ExtraConflict {
+                    index,
+                    conflict: Conflict::RecordExists
+                }) if index == at
+            ),
+            "the conflict is reported at extra index {at} of {len}"
+        );
+        assert_eq!(layout(&p.a), before, "nothing written");
+        assert!(p.a.list_keys_with_prefix("extra:free").unwrap().is_empty(), "nothing written");
+    }
+
+    // The initial outbound handshake record, then the first message's
+    // send-id record.
+    for (handshake, reason) in [
+        (true, "initial outbound record exists without a session"),
+        (false, "a record of the first message exists without a session"),
+    ] {
+        let (mut p, session) = fresh();
+        let key = if handshake {
+            handshake_key(&p.bob_pk)
+        } else {
+            sendid_key(&p.bob_pk, b"open")
+        };
+        p.a.put(&key, b"left behind").unwrap();
+        let before = layout(&p.a);
+        assert!(
+            matches!(
+                p.am.create_session_with_first(&mut p.a, p.alice_pk, initiator(session), b"open", b"OPEN"),
+                Err(MessagingError::InconsistentStore(r)) if r == reason
+            ),
+            "{reason}"
+        );
+        assert_eq!(layout(&p.a), before, "nothing written");
+    }
+}

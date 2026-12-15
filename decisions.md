@@ -2416,3 +2416,8 @@ D-414 (2026-12-15, OWNER in session `013Fd9w3wzXs1nkfY39gjNAj` (Arcium 1.14): «
 - Seen at the start: `main` = `9f329096829b5d2e1b474f4fc0b0f4dd56c9efe9`, the merge of #341 (merged 2026-12-15 21:37 UTC; "Arcium 1.15"'s PR, not recorded by this chat). `CLAUDE.md` and `.claude/` unchanged since `96cefa8`.
 - Done: PR #342 (branch `claude/quirky-lamport-g0lixz`, head `45ebd900af84466877e1bcca9f8f4fb9b01595c9`, base `9f32909`, rung 1, `qc.py classify` → DOCS), not merged: `docs/HOME-DEPLOY.md` only, +5, a "Do not deploy" notice at the top citing D-410 and the F-4 note at `78e6f0d`. No other file.
 - Asked of the Owner: whether to merge #342 («Мерж 342»). Open PRs besides it: #340 ("Arcium 1.15"), #336 and #338 (another chat's, not touched).
+
+D-415 (2026-12-15, OWNER «Мерж 342» and «Мерж 340» in session `013Fd9w3wzXs1nkfY39gjNAj` (Arcium 1.14); AGENT record of "Arcium 1.14" otherwise).
+- «Мерж 342» came while CI ran (3 of 6 done); the merge waited until all were done. PR #342 merged by `repo-change-protocol` §7: fresh read (open, ready, `clean`, head `45ebd900af84466877e1bcca9f8f4fb9b01595c9`, base `9f32909` = `main`); 6 of 6 check runs success on that head, the same six that `branches/main` protection requires (rulesets empty); merge commit pinned to the head. **`main` = `8bd8e19b65055e10c3e3a6e3cd09be1e0f74f559`** (parents `9f32909`, `45ebd90`; diff: `docs/HOME-DEPLOY.md` +5), verified by a fresh fetch. Branch kept.
+- «Мерж 340» was typed in this chat, but #340 is "Arcium 1.15"'s PR. Not acted on here (`CLAUDE.md`: a «Мерж N» counts only in the chat it concerns); the Owner was told to type it in "Arcium 1.15". #340 not touched.
+- Open PRs after it: #340 ("Arcium 1.15"), #336, #338, #343 (another chat's, not touched).

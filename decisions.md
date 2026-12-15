@@ -2348,3 +2348,7 @@ D-401 (2026-12-15, OWNER «Мерж 328» in session `013Fd9w2ia6ot7UAPp3ozZPq`;
 
 D-402 (2026-12-15, OWNER «Да» in session `013Fd9w2ia6ot7UAPp3ozZPq`, the answer to "start a small PR in the findings tracker?" (record that the tests closed two of the three G-2 places, and the R-9 "delete for everyone" name collision); AGENT record of "Arcium 1.11" otherwise).
 - Task: one tracker PR (`docs/SECURITY-FINDINGS.md`, a new dated section by the file's practice), fresh-agent read-only check of every claim and `path:line` before opening (`repo-change-protocol` §9); rung 1 (DOCS). Merge only on «Мерж N».
+
+D-403 (2026-12-15, AGENT record of "Arcium 1.11"; the task of D-402).
+- PR **#329** (draft) `docs/tracker-2026-12-15-g2`, head `174d2a9f088c8bed27c24a4b578b52d0a8b441c6` on `main` `963b24b`: `docs/SECURITY-FINDINGS.md` only — new section "Update 2026-12-15: G-2 tests and a design for delete for everyone" (H-7's G-2 (1) narrowed: two of three wipes pinned by #326, `prk` not observable; G-2 (2) unchanged; R-9's "delete for everyone" named apart from #328's feature; the previous section's stale-text list closed; version-2 names left in comments at `records.rs:79`, `:283`, `tests/mod.rs:755` listed), one header line, three dated notes. No status change.
+- §9 fresh-agent check (subagent, model **Opus**, read-only, at `963b24b`): accurate; one should-fix (#326's description names no commit for its workspace run) and four nits, fixed before the PR opened. `qc.py classify` → DOCS; rung 1. Merge only on «Мерж 329».

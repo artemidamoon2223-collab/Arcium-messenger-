@@ -42,6 +42,7 @@ F-17 additionally keeps its own 2026-07-28 closure record, with a re-check note 
 **R-26 and R-27 fixed, R-28 and R-31 partial, R-33 and R-9 narrowed, 2026-12-06 against `main` @ `cf416af`** (PRs #290, #292–#299; see "Update 2026-12-06: stage A, R-26, R-27 and the hybrid KEM"), with notes on F-6, F-7 and the 1.2 C-4 item; no earlier row was changed beyond a dated note.
 **R-40 … R-48 added (R-40 as fixed), R-39 fixed and the 1.2 K-6 item narrowed, 2026-12-09 against `main` @ `7c42668`** (PRs #300, #302–#310; see "Update 2026-12-09: version 2 of the first contact, R-39 fixed, R-40 … R-48"), with notes on F-2, F-7, H-2, H-7, R-9, R-13, R-14, R-18, R-31 and R-38; no earlier row was changed beyond a dated note.
 **R-41 partial, R-31 narrowed and R-49 … R-53 added, 2026-12-15 against `main` @ `fb8416e`** (PRs #311–#321; see "Update 2026-12-15: version 3, R-41 partial, R-49 … R-53"), with notes on F-2, G3, H-7, R-14, R-21, R-44, R-45, R-48 and the 1.2 K-6 item; no earlier row was changed beyond a dated note.
+**H-7's G-2 item narrowed and R-9's "delete for everyone" named apart, 2026-12-15 against `main` @ `963b24b`** (PRs #322–#328; see "Update 2026-12-15: G-2 tests and a design for delete for everyone"): no status changed and no earlier row was changed beyond a dated note.
 
 ## What this file is — and is not
 
@@ -1993,7 +1994,8 @@ narrowed further**.
 **The Owner's decisions (D-213).**
 - R-9: keep-versus-delete stays as it is until before a relay serves anyone but the Owner, and only a relay
   built at or after `c2acfb6` (the V2 sender check, PR #215) may serve; "delete for everyone" (the Owner's
-  2026-11-19 choice, deferred) is the candidate then.
+  2026-11-19 choice, deferred) is the candidate then. *(Note 2026-12-15, `963b24b`: this "delete for everyone" is a
+  rule for the app's mailbox, not the messaging feature of the same name designed later; see "Update 2026-12-15: G-2 tests and a design for delete for everyone".)*
 - R-14: the MEDIUM residual (a relay that withholds the start of a run for longer than the wait makes those
   texts unreadable) and the LOWs (the far-wait record outliving an accepted message; the first far write as a
   timing signal; forged far messages holding a far skip back or starting a chain's wait early) are accepted
@@ -2540,7 +2542,7 @@ R-44, R-45, R-48, the 1.2 K-6 item and the F-2 and G3 notes (in the previous sec
 | **1.2 K-6** (its row in the previous section) | Its first remain, "the ratchet renews keys with X25519 only (R-41)", no longer holds as written: a version-3 session mixes a fresh ML-KEM-1024 secret into the root key at each completed rekey (R-41 above, with what remains). Its other remains stand: the PQ prekey of the first contact is reusable (N3), authentication is classical, and the `hybrid` module (ML-KEM-768) has no caller outside `core-crypto` (F-7; `grep` of `crates/`). Version 3's first contact is version 2's with its own bytes and labels (design 4.1). | `crates/core-crypto/src/ratchet.rs:583-612`; `crates/core-crypto/src/x3dh_v2.rs:1-9`, `:24-31` | `SOURCE_VERIFIED` |
 | **F-2** (its note in the previous section) | The note's anchors (`x3dh_v2.rs:259-279`, `:319-330`, `:422-426`, `lib.rs:412-416`) and its "version 2 signs" are stale: the version-2 entry points are removed (Р75 а), and version 2's bytes and labels exist only under `#[cfg(test)]`. What the note says holds for version 3: one signed object of domain `arcium/x3dh-spk/v3` covers both identity keys and both prekeys, checked with `verify_strict`, both pinned cards are in the transcript, and a bundle whose identity or signing key differs from the pinned card is refused before any key is derived. Status unchanged (FIXED). | `crates/core-crypto/src/x3dh_v2.rs:47-52`, `:81-89` (version 2, tests only), `:92` (the domain), `:462-477` (`verify_signed_prekey_for`, `verify_strict` `:475`), `:565-579` (`x3dh_initiate_for`; the card check `:574-578`); tests `x3dh_v2::tests::a_bundle_that_differs_from_the_pinned_card_is_refused` (`crates/core-crypto/src/x3dh_v2/tests.rs:706`), `tests::pinned_card::a_responder_that_pinned_another_signing_key_for_the_initiator_makes_no_session` (`crates/mobile-ffi/src/tests/pinned_card.rs:130`) | `SOURCE_VERIFIED`; tests in source, run only as far as CI's conclusion on `ad37301` shows |
 | **G3** (in "Notes: items without a row" of the previous section) | "Not done" no longer holds: the per-contact floor and the hold are built (#318), and #321 made them read the session's version from its record and refuse a handshake below the floor on every path that answers one (the limit #318 stated). In this build, which knows one version, they guard nothing: every contact's floor is 3, no floor record is written and no session is held; their behaviour is tested only on a core set to act as a build of versions 4 and 3 (design section 10 names this weak point). The crypto chat's N1 still cannot arise while a build parses one version. | `crates/mobile-ffi/src/version_floor.rs:12-18`, `:195` (`check_answer`); `crates/mobile-ffi/src/lib.rs:371`, `:618`, `:870`, `:576` (`set_versions_for_test`); `crates/mobile-ffi/src/responder.rs:199`; `crates/mobile-ffi/src/handshake.rs:37`, `:84-90` (one version); `docs/PQ-REKEY-V3-DESIGN.md:855-857` | `SOURCE_VERIFIED`; the two-version behaviour `NOT_VERIFIED` beyond those tests |
-| **H-7** (copies of secret arrays are not wiped) | Status unchanged (**OPEN — narrowed**). Version 3 adds secrets to the ratchet state (the initiator's 64-byte ML-KEM seed of an outstanding offer, the 32-byte pending secret `SS`), held in wiping containers. Open items #321 lists as G-2 (from #320's reviews; not taken; by the Owner's decision of 2026-12-15, journal D-379, a separate tests-only PR after step 5): (1) three wipes the code does are pinned by no test: the pseudorandom key in `kdf_rk_pq`, the joined plaintext buffer, the version-3 decoder's buffer of the version-2 part (the wipes read in source; that no test pins them is #320's statement, not checked here); (2) after a failed decrypt, `restore` moves the snapshot's fields back and the moved-from copy is not wiped; with version 3 the snapshot holds a clone of the rekey state, so that copy can hold the seed or `SS` (`INFERRED`; memory not scanned). The by-value seed copy into `DecapsulationKey1024::from_seed` (the previous section's note) now also runs at each offer the initiator makes and each answer it accepts. | `crates/core-crypto/src/ratchet/rekey.rs:198`, `:360`, `:222-224`, `:623`; `crates/core-crypto/src/ratchet/checkpoint/v3.rs:279`; `crates/core-crypto/src/ratchet.rs:496-510` (`snapshot`, `rekey` cloned `:508`), `:514-526` (`restore`); `crates/core-crypto/src/x3dh_v2.rs:226-233` | `SOURCE_VERIFIED`; the copies left in memory `INFERRED` (H-8) |
+| **H-7** (copies of secret arrays are not wiped) | Status unchanged (**OPEN — narrowed**). Version 3 adds secrets to the ratchet state (the initiator's 64-byte ML-KEM seed of an outstanding offer, the 32-byte pending secret `SS`), held in wiping containers. Open items #321 lists as G-2 (from #320's reviews; not taken; by the Owner's decision of 2026-12-15, journal D-379, a separate tests-only PR after step 5): (1) three wipes the code does are pinned by no test: the pseudorandom key in `kdf_rk_pq`, the joined plaintext buffer, the version-3 decoder's buffer of the version-2 part (the wipes read in source; that no test pins them is #320's statement, not checked here); (2) after a failed decrypt, `restore` moves the snapshot's fields back and the moved-from copy is not wiped; with version 3 the snapshot holds a clone of the rekey state, so that copy can hold the seed or `SS` (`INFERRED`; memory not scanned). The by-value seed copy into `DecapsulationKey1024::from_seed` (the previous section's note) now also runs at each offer the initiator makes and each answer it accepts. *(Note 2026-12-15, `963b24b`: item (1) narrowed, two of its three wipes pinned by tests; see "Update 2026-12-15: G-2 tests and a design for delete for everyone".)* | `crates/core-crypto/src/ratchet/rekey.rs:198`, `:360`, `:222-224`, `:623`; `crates/core-crypto/src/ratchet/checkpoint/v3.rs:279`; `crates/core-crypto/src/ratchet.rs:496-510` (`snapshot`, `rekey` cloned `:508`), `:514-526` (`restore`); `crates/core-crypto/src/x3dh_v2.rs:226-233` | `SOURCE_VERIFIED`; the copies left in memory `INFERRED` (H-8) |
 | **R-14** (its row of 2026-11-18) | While a responder holds a pending rekey secret, a far try may run twice, once per attempt (R-53), within the same limits (`FAR_TRIES_PER_ROUND` 4, one per session, `MAX_FAR_SKIP`). Status unchanged (**PARTIAL — narrowed**). | `crates/core-crypto/src/ratchet/rekey.rs:510-540`; `crates/mobile-ffi/src/network.rs:331`; `docs/PQ-REKEY-V3-DESIGN.md:791` | `SOURCE_VERIFIED`; the cost `INFERRED` |
 | **R-21** (its row of 2026-11-20) | A GONE now also abandons a rekey carrier it names, as it abandons a text; an abandoned offer stays outstanding and is made again after a day. Within the row's residual. Status unchanged (**PARTIAL — narrowed further**). | `crates/mobile-ffi/src/network/inbox.rs:496-520` (`:511`); `crates/mobile-ffi/src/network/rekey.rs:24-29`; test `tests::rekey::gone_abandons_an_answer_carrier_and_nothing_else` (`crates/mobile-ffi/src/tests/rekey.rs:349`) | `SOURCE_VERIFIED` |
 | **R-44** | Holds for the switch to version 3, which reuses the design of the switch to version 2 (owner's decisions Р71 а, Р72 а, Р73 а as Р57 а, Р58 а, Р63 б, Р64 б): the device with the greater identity key gets `FLAG_RESTART`, the other `FLAG_ACCEPT_ONLY` with `FLAG_SWITCH_WAIT`; the sighting is a bundle of version 3 carrying both keys of the pinned card, its signature still not checked, so (a) to (e) apply as written with "version 3" for "version 2". The switch deletes a sighting the version-2 wait left (`switchseen:`), so a store still waiting from the version-2 switch starts a new wait. Every store goes through this once more at the update to version 3. Status unchanged (OPEN). | `crates/mobile-ffi/src/network/chat.rs:61-107` (the flags, `SWITCH_WAIT_SECS`), `:779-818` (`switch_meta_writes`; who gets which flag `:800-804`), `:1392-1404` (the lift), `:1971-2004` (`switch_wait_over`; no signature check `:1987-1995`); `crates/mobile-ffi/src/switch.rs:41-50`, `:158`; tests `tests::switch::after_the_switch_one_device_starts_one_session_and_nothing_conflicts` (`crates/mobile-ffi/src/tests/switch.rs:686`), `…::the_switch_wait_expires_a_day_after_the_contact_is_seen_updated` (`:854`), `…::a_bundle_with_another_signing_key_is_not_a_sighting` (`:905`), `…::the_first_start_waits_for_a_version_3_bundle_and_a_reset_lifts_the_wait` (`:1160`), `…::a_sighting_of_the_version_2_wait_is_not_carried_over` (`:1250`) | `SOURCE_VERIFIED`; tests in source, run only as far as CI's conclusion on `ad37301` shows |
@@ -2572,6 +2574,7 @@ Not rows:
   the Owner decided on 2026-12-15 (its «Да» to the Builder's plan, journal D-379 on the `continuity` branch) to fix both in a small separate PR after step 5, with the Owner's word asked before it starts; `crates/relay/src/protocol.rs:141-143`
   still calls the bundle a version-2 one and the 204-byte version-1 bundle today's. The previous section's stale
   module comment of `crates/core-crypto/src/x3dh_v2.rs` is current now (`:1-31`: version 3, version 2 removed).
+  *(Note 2026-12-15, `963b24b`: all of these were brought in line since, by #322, #323, #325 and #327; see "Update 2026-12-15: G-2 tests and a design for delete for everyone".)*
 - Rows that cite lines in files these PRs changed (among them `crates/core-crypto/src/x3dh_v2.rs`, `ratchet.rs`,
   `crates/core-protocol/src/checkpoint.rs`, `crates/mobile-ffi/src/lib.rs`, `responder.rs`, `handshake.rs`,
   `prekeys.rs`, `switch.rs`, `network.rs`, `network/chat.rs`, `network/inbox.rs` and `network/wire.rs`) keep the lines
@@ -2580,6 +2583,61 @@ Not rows:
   relay (the switch's tests use stores the version-2 build `287eebe` wrote, `crates/mobile-ffi/fixtures/v2-287eebe/`,
   whose provenance #321's fresh reviewer checked by checksum only); any timing on a real network or Tor; ML-KEM-1024's
   cost on a phone; the models and the sketch of the design.
+
+## Update 2026-12-15: G-2 tests and a design for delete for everyone (`main` @ `963b24b`)
+
+**Snapshot:** `main` @ `963b24b9777e434e9791c653b977dad6cf450b8a`, the merge of PR #328 (parents `3469552` and
+`f7c182f`). After the previous section's SHA `fb8416e`, `main` merged, in this order (`git log --first-parent
+fb8416e..963b24b`): #322 (`b9bbfe1`, `docs/NET-MESSAGING.md` brought in line with version 3), #323 (`e01aee1`,
+`docs/S2-B2-DURABLE-MESSAGING.md` and dated notes in `docs/PQ-REKEY-V3-DESIGN.md` and
+`docs/PQ-VERSION-FLOOR-DESIGN.md`), #324 (`73da608`, the previous section itself), #325 (`03cf590`, version-3 names in
+`.claude/skills/arcium-security-review/references/threat-checklist.md` and a comment of `.claude/qc/qc.py`), #326
+(`a1c9da2`, one new test file, `crates/core-crypto/tests/heap_wipes.rs`), #327 (`3469552`, two comments) and #328
+(`963b24b`, `docs/DELETE-AND-EXPIRY-DESIGN.md`, a design with nothing implemented). This section records #326's effect
+on H-7 (its G-2 item), names apart the two meanings of "delete for everyone" (R-9's and #328's), and closes the
+previous section's list of stale texts. Every `path:line` below was read at `963b24b`. Nothing was run for this
+section beyond reading, `grep`, `git`, and reading the conclusions of check runs through the GitHub REST API.
+
+**Sources other than the code.** The descriptions of PRs #326 to #328 (reports, not evidence) and the Owner's
+decisions Р76 to Р85 on the design of #328 (journal entries D-398 and D-400 on the `continuity` branch, not in this
+repository's tree).
+
+**Runtime evidence.** On #326's head `b06147f` all 9 check runs concluded `success` (`core-rust`, `arcium-build`,
+`arcium-test`, `ts-crypto`, `qc-unit`, `action-pins`, `bridge-compile-package`, `connected-tests`, `two-devices`),
+read with `gh api repos/…/commits/b06147f…/check-runs`; only the conclusions were read. #326's description reports,
+from runs in its work copy (the PR's report; `NOT_VERIFIED` by this section): at `e99039c`, the commit before its last,
+which changed only the test file, `cargo test --workspace --locked` with 15 `test result: ok.` lines, 1112 passed and
+0 failed; at `b06147f`, `cargo test -p core-crypto --locked --test heap_wipes` `test result: ok. 3 passed; 0 failed`,
+and two mutations, each caught: without the `Zeroizing` at `rekey.rs:360`, `encrypt_wipes_the_joined_plaintext`
+fails; without the one at `checkpoint/v3.rs:279`, `from_checkpoint_v3_wipes_its_copy_of_the_version_2_part` fails.
+Its fresh reviewer reports running both mutations and the tests in a debug and a `--release` build. Not run here: any
+test, a phone, a release build of the app.
+
+**Status changes.** None. H-7 stays **OPEN — narrowed**: its G-2 item (1) narrows, item (2) is unchanged. R-9 is
+unchanged (a note). Dated notes point here from the H-7 note of the previous section, from the paragraph on R-9 in
+"Update 2026-11-28: R-14 tests and the Owner's decisions on R-9 and R-14", and from the previous section's list of
+stale texts. No other row changes.
+
+### Notes on rows above
+
+| ID | Note | Evidence (`main` @ `963b24b`) | Label |
+|----|------|-------------------------------|-------|
+| **H-7** (its note in the previous section: G-2) | Item (1), three wipes pinned by no test: **two are pinned now.** A test binary installs its own global allocator, which zeroes each block it hands out and, while a thread has armed it, searches every block that thread frees for a chosen 64-byte string before it returns the block to the system allocator; the library in that binary is built as it ships, with the real `zeroize::Zeroizing` (the unit tests' counting stand-in records only 32- and 64-byte containers, so it never covered these buffers). Pinned: the joined plaintext of `encrypt_with_prefix` and the copy of the version-2 part in `from_checkpoint_v3`; a third test checks the search itself (an unwiped `Vec` is found, a `Zeroizing<Vec>` is not). **Not pinned:** the pseudorandom key of `kdf_rk_pq`, a local array on the stack and not a `Zeroizing` container, so neither the allocator nor the stand-in sees it; #326 claims no test for it. Item (2), the moved-from snapshot after a failed decrypt, is **unchanged**: `restore` moves each field back and the key fields and the rekey state are stored inline, so the moved-from bytes would stay in the caller's stack frame, which no safe test reads; closing it would change crypto code (a fix, not a test), a separate task on the Owner's word. The tests do not show anything about copies outside the heap, swapped pages, blocks not freed while armed, a release build of the app or a phone. | `crates/core-crypto/tests/heap_wipes.rs:64`, `:76`, `:94` (the allocator), `:142`, `:154`, `:175` (the tests); `crates/core-crypto/src/ratchet/rekey.rs:360`, `:198`; `crates/core-crypto/src/ratchet/checkpoint/v3.rs:279`; `crates/core-crypto/src/ratchet/probe.rs:117`, `:131`; `crates/core-crypto/src/ratchet.rs:496-526` | the wipes and the tests `SOURCE_VERIFIED`; their results #326's report and CI on `b06147f`; item (2) `INFERRED` (memory not scanned) |
+| **R-9** (the Owner's decisions D-213, in "Update 2026-11-28") | "Delete for everyone" there is a rule for the app's mailbox, the Owner's deferred choice of 2026-11-19: delete every message that has no session, whatever its sender, so that keeping or deleting it no longer shows whom the owner pinned. It is unrelated to the messaging feature of the same name that #328 designs, in which a sender asks the contact's app to remove a text it sent. Status unchanged (**OPEN — narrowed further**). | `docs/SECURITY-FINDINGS.md:1371`, `:1994-1996`, `:2004-2006` (lines at `963b24b`, before the notes this section adds); `docs/DELETE-AND-EXPIRY-DESIGN.md:89-95` | `SOURCE_VERIFIED` |
+
+Not rows:
+
+- #322 and #323 brought `docs/NET-MESSAGING.md` and `docs/S2-B2-DURABLE-MESSAGING.md` in line with version 3. #325
+  replaced the version-2 names in `threat-checklist.md` and the comment at `.claude/qc/qc.py:73-74`. #327 fixed the
+  comment on the relay's bundle limit (`crates/relay/src/protocol.rs:141-146`, now naming `PREKEY_BUNDLE_V3`, 1773
+  bytes) and the module text of `crates/mobile-ffi/src/tests/legacy_upgrade.rs:1-12` (the switch to version 3). That
+  closes the previous section's list of stale texts. Documentation and comments only; none bears on a row.
+- #328 is a design and nothing in it is implemented, so it adds no row. The limits it states (its sections 2 and 12;
+  among them, a relay that withholds both a text and every request to delete it until the sender gives up, after
+  8 days, can then deliver the text) become rows when code exists. Its section 1 cites this file at `:2002-2003` for
+  the line that is at `:2004-2006` (both at `963b24b`).
+- Not established: anything on a phone or in a release build of the app; whether the bytes of the two pinned buffers
+  remain elsewhere in memory; any behaviour of the design (nothing is built).
 
 ---
 

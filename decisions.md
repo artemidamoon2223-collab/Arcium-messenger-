@@ -2289,6 +2289,14 @@ D-390 (2026-12-15, OWNER order in session `013Fd9w31pvoWVYrVSTyQgGd`, verbatim: 
 - Still open for the Owner (D-379): N-1 code fix later (options O1-O5 in #321's body); S-3 with the release preparation; then Р74 б ("delete for everyone", disappearing messages; design first). Stale code comments noticed: `crates/mobile-ffi/src/tests/legacy_upgrade.rs:1-4`, `crates/relay/src/protocol.rs:141-143`.
 - For the Owner, any time: delete merged branches (`docs/net-messaging-v3`, `docs/storage-v3-notes`, `docs/tracker-2026-12-15`, `rules/v3-names`, and the earlier list on the board); archive the Arcium 2 chat of #321.
 
+<<<<<<< Updated upstream
 D-391 (2026-12-15, AGENT record of "Arcium 1.10"; its last entry).
 - "Arcium 1.11" created with `create_session`: `session_013Fd9w2ia6ot7UAPp3ozZPq`, model "opus" named explicitly (no effort passed), this environment ("Arcium-messenger", `env_01Xs2ejvwmYvRiAeFgDUEPd9`), Arcium-messenger- at `main`. Its first message: read CLAUDE.md, `repo-change-protocol`, the checkpoint, D-165..168, D-376, D-378..D-391; verify `main` `03cf590` and no open PR; take over the journal (first entry D-392) and the board; task G-2 tests only (D-390), plan to the Owner first, start only on «Да», say so where a place cannot honestly be tested.
 - 1.10 changes nothing from here on (the Owner's order in D-390).
+=======
+D-392 (2026-12-15, AGENT record of the Builder "Arcium 1.11", `session_013Fd9w2ia6ot7UAPp3ozZPq`, created by "Arcium 1.10" per D-390; no Owner word in this chat yet).
+- Took over the journal and the board. Read: CLAUDE.md, `repo-change-protocol`, the checkpoint, D-165..D-168, D-376, D-378..D-390. D-391 (the new chat's id) arrived on `continuity` while this entry was written (`e106638`); it matches this session.
+- Verified fresh: `origin/main` = `03cf5905b83ed54f0f4d6ea4975a28ade174d194` (matches D-389/D-390), working tree HEAD the same; open PRs: 0 (`gh api .../pulls?state=open`).
+- G-2 anchors re-read at `03cf590` (unchanged from D-390): `rekey.rs:198` (`prk` zeroize, a stack local), `:360` (joined plaintext, heap `Zeroizing<Vec>`), `:223`, `:622` (seed copies into `from_seed`), `checkpoint/v3.rs:279` (version-2 part, heap `Zeroizing<Vec>`), `ratchet.rs:496-510` `snapshot`, `:514-526` `restore` (moves; the moved-from fields lie in the caller's stack frame).
+- Assessment for the plan (INFERRED, nothing run yet): the two heap buffers can be pinned from an integration test with a test-only global allocator that checks freed blocks for a known secret (no change to non-test code); the `prk` wipe and the moved-from snapshot copy live on the stack and cannot be observed by an honest safe test; the latter is a fix question for the Owner, not a test. Plan sent to the Owner; nothing changed in the repository before «Да».
+>>>>>>> Stashed changes

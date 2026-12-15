@@ -14,9 +14,11 @@ and `network/` (`NetworkMessenger`), `crates/mobile-ffi/src/contacts.rs` (contac
 the hybrid handshake of `docs/PQ-HANDSHAKE-V2-DESIGN.md` with the version-3
 bytes and labels: a 1,773-byte bundle and the 1,652-byte
 `INITIATOR_HANDSHAKE_V3`, both carrying an ML-KEM-1024 part. Inside a session
-the ratchet renews its keys with ML-KEM as well (section 4a). The highest
-version a session with a contact was made at is kept as that contact's
-floor, which only goes up (`docs/PQ-VERSION-FLOOR-DESIGN.md`). A store an
+the ratchet renews its keys with ML-KEM as well (section 4a). The per-contact
+version floor, which only goes up, and the hold before confirmation
+(`docs/PQ-VERSION-FLOOR-DESIGN.md`) are built but inert in this build, which
+knows one version: every floor is 3, no floor record is written and no
+session is held (`crates/mobile-ffi/src/version_floor.rs`). A store an
 earlier build wrote is switched to version 3 once, before anything is sent
 or received (section 10, "The switch to version 3").
 
@@ -491,8 +493,8 @@ ours.
 kind-1 envelope that is one of the eight sizes below and whose first two body
 bytes are not this build's version and suite (both 3; versions 1 and 2
 are refused like any other) is set apart before its
-length is checked: it is a later build's handshake, whatever its length and
-fill. From a pinned contact it is answered with a refusal of reason 4 and
+length is checked: it is an earlier or a later build's handshake, whatever
+its length and fill. From a pinned contact it is answered with a refusal of reason 4 and
 deleted (section 6); from anyone else it is deleted unanswered. A kind-1
 envelope with the supported header that is malformed (wrong length, a fill
 that is not zero), one of no listed size, and an envelope of an unknown kind
@@ -521,7 +523,7 @@ confirmed, as this one does: the answer and the note here are limited to
 one per contact per 10 minutes, so a single handshake may get neither. A
 bundle is likewise checked for its version and suite before its length (`unpack_prekey_bundle`; `unpack_initiator_handshake` the same): a
 bundle of another version is `UnsupportedProtocolVersion` at any length, a
-version-1 one of a wrong length still `InvalidPrekeyBundle`.
+version-3 one of a wrong length still `InvalidPrekeyBundle`.
 
 **Length padding** (`network/wire.rs`, `BUCKETS`). Every envelope the network
 layer sends is exactly 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768 bytes
@@ -531,8 +533,8 @@ which carries the caller's bytes as they are and which `publish_pending` sends
 like any other; the Android app's screens do not call it (its Kotlin wrapper,
 `MessageRepository.sendToPeer`, is called only from instrumentation tests,
 and `sendMessage` from a debug crash-test provider). The largest is half the relay's 64 KiB
-limit, so the relay takes every size unchanged. A handshake or a refusal is
-followed by zeros up to 256 bytes; a receiver drops one of any other length or
+limit, so the relay takes every size unchanged. A handshake is followed by
+zeros up to 2,048 bytes and a refusal up to 256; a receiver drops one of any other length or
 with a fill that is not zero, and uses the body of fixed length. A message is
 filled inside its ciphertext (`PAYLOAD_V2`, section 4), so the relay cannot
 tell the fill from the text. A text of up to 135 bytes, OPEN, a receipt, a
@@ -547,9 +549,12 @@ retransmission is the same bytes as before and the relay stores it once. A
 text longer than 32,647 bytes (32,648 before version 3; possible only through `send_text`) does not fit
 the largest size and is refused before it reaches the outbox; so is a
 plaintext of the raw `send_message` longer than that (tracker R-26), which
-keeps each of its unpadded messages within the relay's limit. A message an
-older build committed whose envelope is longer than the relay stores is
-given up unsent (section 7).
+keeps each of its unpadded messages within the relay's limit. A pending
+message whose envelope is longer than the relay stores is given up unsent
+(section 7); since the switch to version 3 deleted every outgoing message an
+earlier build committed (section 10), only one committed through the raw
+`send_message` before it was bounded could be such a message, and none
+remains after the switch.
 
 A receiver checks a message's size on its envelope: a kind-2 envelope that is
 not one of the eight sizes is dropped as malformed before anything is
@@ -561,15 +566,17 @@ is still checked as section 4 says.
 
 Padding hides from the relay and the network the exact length of a text, and
 whether an envelope of the smallest size is a short text, a receipt, OPEN, a
-small GONE, a handshake or a refusal, as far as sizes tell. It does not hide:
+small GONE or a refusal, and whether a 2,048-byte one is a text or a rekey
+carrier, as far as sizes tell (a handshake is 2,048 bytes and shows by its
+kind byte). It does not hide:
 the kind byte (offset 4, so a handshake or a refusal is still seen as one);
 the ratchet header, which travels in the clear (its ratchet key, the
 previous chain's length and the position: turns, gaps and positions show);
 timing (a receipt goes out in the round its text arrived, OPEN right after
 its handshake); how many envelopes there are; and which of the eight sizes a
-long text has. Messages an older build committed are sent as they were
-stored, unpadded (section 4), and so are messages committed through the raw
-`send_message` (above).
+long text has. Messages committed through the raw `send_message` are sent
+unpadded (above); messages an older build committed were too, until the
+switch to version 3 gave them up (section 4).
 
 **What the relay and the network see:** the recipient's and sender's X25519
 identity keys, when each device connects, envelope sizes (for what the
@@ -699,7 +706,8 @@ version 3 gave up every outgoing message of an earlier session, section 10.) Onl
 session's peer can produce one (the type byte is inside the AEAD), and it
 shows the relay only that peer's own lengths. Follow-up, not done here:
 remove the `PAYLOAD_V1` read once both of the Owner's devices run a build with
-padding and their inboxes and outboxes hold no `PAYLOAD_V1` record.
+padding and their inboxes hold no `PAYLOAD_V1` record (since the switch to
+version 3 no outbox can hold one).
 
 Mixed versions lose texts, so both devices must update before texting
 (SOURCE_VERIFIED from the source of the build before padding, `1d82c03`; not
@@ -833,7 +841,8 @@ section is how the network layer moves it (`network/rekey.rs`).
   (`REKEY_OVERDUE_OFFERS`; design section 8.5), the initiator's conversation
   shows the note "the keys of this chat have not been renewed for a while:
   if this note stays, reset the secure session" (`NOTE_REKEY_OVERDUE`). Each
-  round sets or clears it from the session's state; an accepted answer
+  `sync_conversations` round sets or clears it from the session's state (a
+  plain `sync` does not touch it); an accepted answer
   clears it. Only the initiator can know, so the responder shows nothing.
   Whoever can drop or delay messages (the relay first of all) can cause it,
   and so can a contact offline for two days, until its answer arrives. The
@@ -1045,7 +1054,10 @@ only the first can be accepted.
   carries nothing about this device's own version or build. When a refusal
   is queued (not for a handshake the limit leaves unanswered, so a flood
   writes nothing), the contact's conversation gets the note "this contact
-  uses a newer version of the app: update this app to talk to them" (the
+  uses a newer version of the app: update this app to talk to them", or for
+  an earlier version (1 or 2) "this contact uses an older version of the
+  app: they have to update it before you can talk to them" (`version_note`;
+  the
   app heads a note "Messages are queued:" only while an own text is queued,
   so this one usually stands alone); notes are cleared where they always are,
   so it does not stay while a session with the contact exists. So the note
@@ -1077,7 +1089,9 @@ only the first can be accepted.
   per accepted refusal. If the contact's current bundle is then of a version
   or suite this build does not support, no session starts and the contact's
   conversation gets the note "this contact uses a newer version of the app:
-  update this app to write to them"; queued texts stay `Queued`. A round that
+  update this app to write to them" (for an earlier version, "this contact
+  uses an older version of the app: they have to update it before you can
+  write to them"); queued texts stay `Queued`. A round that
   finds such a bundle when it would start a session does the same.
 - Compatibility of reason 4: a build without it drops a refusal of reason 4
   as one of unknown reason (its `HandshakeRefusal::open` accepts 1 to 3), so
@@ -1150,7 +1164,7 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 | round budget exhausted | processed envelopes are deleted, the report says so (not as a network error), the next round continues where the passes stopped |
 | relay unreachable, connection lost | `sync` reports it; nothing local changes; next sync repeats |
 | relay refuses to store an envelope for a recipient (its mailbox is full) | nothing more is sent to that recipient in this round; the round goes on for every other recipient and for this device's own mailbox. The report carries `relay refused N recipient(s): Full`, which is not a network error. Nothing is sent to that recipient until a wait has passed (as between retransmissions: `retransmit_after_ms`, doubling with each refusal in a row, at most 5 minutes; kept in memory), so its envelopes keep their order. The first envelope stored for it ends the wait. Texts stay pending; a refused receipt is not acknowledged and is sent later |
-| a pending message whose envelope is longer than the relay stores (`relay::protocol::MAX_ENVELOPE`, 64 KiB; possible only for a message an older build committed, through `send_text` or the raw `send_message`, before both were bounded; never a conversation text, since `chat_send` refuses one over 16 KiB; tracker R-26) | checked before it is sent: it is abandoned unsent, so a relay with this build's limit never refuses it (TOO_LARGE) and its frame never passes the 1 MiB limit (an error that would end the round before the mailbox is read). The messages after it to that contact go on in the same round. The report carries `gave up a pending message too large for the relay`, which is not a network error. Its send record reads abandoned: `send_text` with its id returns `Abandoned`, and so does the raw `send_message` with its id and a plaintext of at most 32,647 bytes (the original, longer plaintext is refused with `InvalidArgument` before the record is read). No history entry follows such a message, so the history's mapping of an abandoned text to `NotDelivered` is not reached by this path. Residual: a relay whose limit is smaller than this build's (but at least 32,768, the largest envelope this build sends) still answers TOO_LARGE for an older build's message whose envelope is 32,769 to 65,536 bytes long; that is handled as a FULL refusal, so the contact's queue waits behind it on every try, as before |
+| a pending message whose envelope is longer than the relay stores (`relay::protocol::MAX_ENVELOPE`, 64 KiB; possible only for a message an older build committed, through `send_text` or the raw `send_message`, before both were bounded, and since the switch to version 3 deleted every outgoing message of an earlier build, section 10, no such message remains after it; never a conversation text, since `chat_send` refuses one over 16 KiB; tracker R-26) | checked before it is sent: it is abandoned unsent, so a relay with this build's limit never refuses it (TOO_LARGE) and its frame never passes the 1 MiB limit (an error that would end the round before the mailbox is read). The messages after it to that contact go on in the same round. The report carries `gave up a pending message too large for the relay`, which is not a network error. Its send record reads abandoned: `send_text` with its id returns `Abandoned`, and so does the raw `send_message` with its id and a plaintext of at most 32,647 bytes (the original, longer plaintext is refused with `InvalidArgument` before the record is read). No history entry follows such a message, so the history's mapping of an abandoned text to `NotDelivered` is not reached by this path. Residual: a relay whose limit is smaller than this build's (but at least 32,768, the largest envelope this build sends) still answers TOO_LARGE for an older build's message whose envelope is 32,769 to 65,536 bytes long; that is handled as a FULL refusal, so the contact's queue waits behind it on every try, as before |
 | SEND answer lost | the envelope may be stored; it is sent again (the relay stores it once, or the recipient sees a duplicate) |
 | FETCH_AFTER answer lost (any page), connection lost between pages | the round stops; what the current pass processed is committed but not yet deleted, and comes back next round as a duplicate |
 | process death between pages | same as above: committed acceptances are duplicates next round, nothing is shown twice |
@@ -1176,8 +1190,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   ordinary address.
 - Hiding sizes beyond the eight sizes of section 3, and hiding an envelope's
   kind, the clear ratchet header, timing or the number of envelopes (length
-  padding, section 3). A message an older build committed, or one committed
-  through the raw `send_message`, is sent unpadded.
+  padding, section 3). A message committed through the raw `send_message` is
+  sent unpadded (an older build's messages were too, until the switch to
+  version 3 gave them up).
 - A notice after the update to version 3. `docs/PQ-REKEY-V3-DESIGN.md`
   section 10 says each chat shows one once; none exists (question S-3 of PR
   #321; Owner, 2026-12-15: to be built with the release preparation). After
@@ -1617,9 +1632,10 @@ entry per logical message, never written by the ratchet.
   app to talk to them"). A bundle or handshake of an earlier version sets
   "this contact uses an older version of the app: they have to update it
   before you can write to them" ("talk to them" for a handshake), and a
-  bundle below the contact's version floor "this contact's keys look older
-  than ones already seen: your texts wait until the relay serves their
-  current keys" (`docs/PQ-VERSION-FLOOR-DESIGN.md`). Every note is cleared
+  bundle below the contact's version floor would set "this contact's keys
+  look older than ones already seen: your texts wait until the relay serves
+  their current keys" (`docs/PQ-VERSION-FLOOR-DESIGN.md`; not reachable in
+  this build, which knows one version). Every note is cleared
   once a session with the contact exists, except the one note a session can
   have: on the session's initiator, that its keys have not been renewed for
   a while (section 4a), set and cleared at each round from the session's
@@ -1636,8 +1652,9 @@ entry per logical message, never written by the ratchet.
   For each contact the device with the greater identity key starts the first
   version-3 session at its next round, with no text needed; the other waits
   for the contact's handshake (`AwaitingPeerSession`) until a session exists,
-  its user resets, or a day has passed since it first saw the contact's
-  version-3 bundle (Р72 а, Р73 а). Pinned cards, the history and the
+  its user resets, or, at a round with a text queued, a day has passed
+  since it first saw the contact's version-3 bundle (Р72 а, Р73 а; with no
+  text queued it fetches nothing and records no sighting). Pinned cards, the history and the
   message records stay. Both of the Owner's devices must update before they
   can talk again.
 - **Conflict.** A handshake from a contact whose session here is an
@@ -1871,8 +1888,8 @@ entry per logical message, never written by the ratchet.
 | conversation history, states, repeats, replays, forged bundle, conflict | `tests::chat` | runtime |
 | a conflict raised only by an authenticated first message (R-13 option A): a forged handshake and first message beside an own session raise nothing, in both key orders; a genuine simultaneous start is flagged only once its first message authenticates and resolves as before, in both key orders; an unanswerable handshake beside an own session is refused; the record beside goes on confirmation, removal and deletion; stores from earlier builds (the old conflict flag, a stale record beside an established session); process death after recording and after flagging; the dead end now reached only by a replay, and its way out | `tests::false_conflict`, `tests::delete_contact` | runtime, local relay over TCP; process crash |
 | first contact to an offline recipient: 2, 3 and 5 contenders, both key orders, a conflict after a refusal; refusal limits; a refusal lost on the relay, sent again after the interval; forged, foreign, mismatched, swapped-role, replayed and late refusals; an elicited refusal the initiator can make alone and a third party cannot check; a refusal the relay refuses or whose connection breaks, sent later; process death at each restart step | `tests::first_contact` | runtime, local relay over TCP; process crash |
-| a contact on another build: a bundle or handshake of version 1, 2 or 4, or of another suite, unsupported at lengths 204, 205, 300, 1773, 2048 (84, 85, 200, 1652, 2048), too short to carry a version invalid, a version-3 one of every other length invalid; a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens, reasons 0, 5, 6 and 255 do not; a pinned contact's handshake of version 1, 2 or 4 draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the note written only with a refusal; over a V2 relay only the contact authenticated as itself stores one, a third party or an unauthenticated connection is refused (`Unauthorized`) and nothing answers; beside an established session the refusal is still sent, the session survives on both sides and the note is cleared in the same round; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), and on reasons 1 to 3 never by that hash, restarts once, a replay changes nothing; a restart, and a round, against a bundle of version 1, 2 or 4 leave the text `Queued` with the note ("they have to update it" for 1 and 2, "update this app" for 4), cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
-| the rekey over a relay (section 4a): an offer, its answer and the switch made by rounds alone; an offer due at the 50th message or after 7 days in either clock direction, not before; the newest offer replacing the pending one; GONE abandoning an offer or an answer carrier and nothing else; a carrier the state no longer needs leaving the outbox without a receipt; no carrier on a session that has not received, nor on a held session until the contact confirms it; an outstanding offer not made again in a round cut short; the overdue note set after three unanswered offers with the contact heard, cleared by an answer; a restart by the contact giving up a pending carrier; a REKEY payload without a control block answered and changing nothing; a repeated carrier answered at most once a minute; the carrier ids reserved; a process death right after a carrier's commit losing nothing; carriers 2,048 bytes | `tests::rekey` (15 tests) | runtime, local relay over TCP; real process deaths for the crash test; the N-1 limit is not tested |
+| a contact on another build: a bundle or handshake of version 1, 2 or 4, or of another suite, unsupported at lengths 204, 205, 300, 1773, 2048 (84, 85, 200, 1652, 2048), too short to carry a version invalid, a version-3 one of every other length tried invalid (bundles of 2 to 1,800 bytes, handshakes of 2 to 1,700); a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens, reasons 0, 5, 6 and 255 do not; a pinned contact's handshake of version 1, 2 or 4 draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the note written only with a refusal; over a V2 relay only the contact authenticated as itself stores one, a third party or an unauthenticated connection is refused (`Unauthorized`) and nothing answers; beside an established session the refusal is still sent, the session survives on both sides and the note is cleared in the same round; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), and on reasons 1 to 3 never by that hash, restarts once, a replay changes nothing; a restart, and a round, against a bundle of version 1, 2 or 4 leave the text `Queued` with the note ("they have to update it" for 1 and 2, "update this app" for 4), cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
+| the rekey over a relay (section 4a): an offer, its answer and the switch made by rounds alone; an offer due by the message count (made within 50 messages, not before the 40th; the exact 49/50 threshold is pinned in `core-crypto`) or after 7 days in either clock direction, not a second before; the newest offer replacing the pending one; GONE abandoning an offer or an answer carrier and nothing else; a carrier the state no longer needs leaving the outbox without a receipt; no carrier on a session that has not received, nor on a held session until the contact confirms it; an outstanding offer not made again in a round cut short; the overdue note set after three unanswered offers with the contact heard, cleared by an answer; a restart by the contact giving up a pending carrier; a REKEY payload without a control block answered and changing nothing; a repeated carrier answered at most once a minute; the carrier ids reserved; a process death right after a carrier's commit losing nothing; carriers 2,048 bytes | `tests::rekey` (15 tests); `core_crypto::ratchet` `rekey_tests::an_offer_is_due_at_50_messages_and_not_at_49` | runtime, local relay over TCP; real process deaths for the crash test; the N-1 limit is not tested |
 | the switch to version 3 (section 10): what it deletes and keeps, on fixtures written by the version-2 and version-1 builds' own code; sends and receives before its marker refused; a switch stopped before its marker run again with the same end; the first round publishing a version-3 bundle from a fresh prekey record; texts not delivered given up; one device starting one session after it, and the wait expiring a day after the contact is seen updated; a version-2 session record not loaded; a failed read of a card stopping it before any change | `tests::switch` | runtime, local relay over TCP; stores from real older builds' code, not from devices |
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |

@@ -2255,3 +2255,7 @@ D-383 (2026-12-15, AGENT record of "Arcium 1.10").
 D-384 (2026-12-15, AGENT record of "Arcium 1.10").
 - §9 fresh check of the tracker draft (Opus, read-only): accurate, no blocker; 3 should-fix (versionCode history — shallow clone; mutation count 27/26/1 by #321's table; R-41 cell: the one theft test covers the initiator's case only) and 3 nits, all fixed.
 - PR C opened as a draft: **#324** `docs/tracker-2026-12-15`, head `4625d025e68d65a34acc44c6f793cbc79d0b6b0e` on `fb8416e`. Subscribed. Merge order #322, #323, #324.
+
+D-385 (2026-12-15, OWNER «Мерж 322» in session `013Fd9w31pvoWVYrVSTyQgGd`; AGENT record of "Arcium 1.10" otherwise).
+- PR #322 merged by `repo-change-protocol` §7: fresh read (open, not a draft, `clean`, head `e34da2b38e633f9265c7d454539b1d607e124cb8`, base `fb8416e`); 6 of 6 check runs success on that head; required checks of `main` (`branches/main` protection: core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test; no rulesets) all success; merge commit pinned to the head. **`main` = `b9bbfe14ff09ebeecc6a8240b371ba6ae922be42`** (parents `fb8416e`, `e34da2b`; diff: `docs/NET-MESSAGING.md` only), verified by a fresh fetch. Branch kept. Unsubscribed from #322.
+- Next: «Мерж 323» (then #324).

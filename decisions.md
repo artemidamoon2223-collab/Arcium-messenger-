@@ -2382,3 +2382,8 @@ D-408 (2026-12-15, OWNER task in session `013Fd9w3wzXs1nkfY39gjNAj` ("Arcium 1.1
 - Anything rated HIGH or above goes to the Owner in this chat only (Owner's rule); nothing of it is recorded here or in the repository.
 - `docs/SECURITY-FINDINGS.md` untouched: whether the items enter the tracker is the Owner's decision. Open PR #336 is another chat's, not touched.
 - Asked of the Owner: whether to merge #337 («Мерж 337»), and the decisions the chat report lists.
+
+D-409 (2026-12-15, OWNER «Мерж 337» in session `013Fd9w3wzXs1nkfY39gjNAj` (Arcium 1.14); AGENT record of "Arcium 1.14" otherwise).
+- PR #337 merged by `repo-change-protocol` §7: fresh read (open, ready, `clean`, head `79e432d97fe7428cb1160bea1cbf65ddd689f1c2`, base `aa0308f` = `main`); 6 of 6 check runs success on that head, the same six that `branches/main` protection requires (`core-rust`, `ts-crypto`, `action-pins`, `qc-unit`, `arcium-build`, `arcium-test`; rulesets empty); merge commit pinned to the head. **`main` = `78e6f0dddb0966b0981c23f6c17b1edaf93ddd01`** (parents `aa0308f`, `79e432d`; diff: `docs/SECURITY-REVIEW-2026-12-15-attack-surface.md` only, +685), verified by a fresh fetch. Branch kept.
+- Open PRs after it: #336 (another chat's, not touched; now one merge behind `main`).
+- Still the Owner's: whether and how AS-1 to AS-28 enter `docs/SECURITY-FINDINGS.md`; the four questions in section 4 of the document; what is done with the items reported in chat only.

@@ -595,9 +595,9 @@ mod tests {
 
     /// A frame of exactly `MAX_FRAME` bytes is written and read back: the
     /// limit is inclusive (`len <= MAX_FRAME`, module comment), and the
-    /// relay builds FETCH pages up to it. Found by mutation testing:
-    /// `write_frame` was tried only with a frame one byte over the limit, so
-    /// a `write_frame` that also refused the limit itself passed every test.
+    /// relay builds FETCH pages up to it. Found by mutation testing: at the
+    /// limit, `write_frame` was tried only one byte over it, so a
+    /// `write_frame` that also refused the limit itself passed every test.
     #[test]
     fn a_frame_of_exactly_the_limit_passes_both_ways() {
         let body = vec![0xA5u8; MAX_FRAME];

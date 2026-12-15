@@ -45,12 +45,15 @@ predict, which reuses the keystream of the original answer, also public
 neither was run. The recommended fix: the second list is never an argument
 again, but a set the program keeps in its own account, encrypted to the
 Arcium cluster (`Enc<Mxe>`), written only through a circuit called by one
-operator key fixed in the program (decision A); the circuit encrypts each
-answer under a fresh nonce drawn inside the computation (`Shared::new`), and
-the program accepts each client key once (decision C); the signer pays and
-is recorded with the key, and a stricter binding is offered as an option
-(decision B). All of this holds the same way on Arcium 0.10.4, 0.16.0 and
-0.20.0-rc.2; the newer versions only make reading the stored set simpler.
+operator wallet fixed in the program, from entries encrypted under one
+operator encryption key also fixed in the program, so that no user's
+encrypted list can be written into the set (decision A); the circuit
+encrypts each answer under a fresh nonce drawn inside the computation
+(`Shared::new`), and the program accepts each client key once (decision C);
+the signer pays and is recorded with the key, and a stricter binding is
+offered as an option (decision B). All of this holds the same way on Arcium
+0.10.4, 0.16.0 and 0.20.0-rc.2; the newer versions only make reading the
+stored set simpler.
 
 ---
 
@@ -74,6 +77,9 @@ confusion, replay, nonce reuse.
   2026-12-15 at 11:53 UTC; not a release).
 - npm, `@arcium-hq/client` **0.10.4** and **0.20.0-rc.2** (dist-tags:
   `latest` 0.16.0, `rc` 0.20.0-rc.2).
+- Versions, dates and dist-tags were read from the crates.io and npm
+  registry APIs on 2026-12-15; the fresh review of this document had no
+  network and did not re-check them.
 - A citation names the package, its version and the path inside it, e.g.
   `arcis-compiler 0.10.4 src/utils/crypto/rescue_cipher.rs:94-148`.
 - The on-chain Arcium program and the Arx node software are not in these
@@ -94,9 +100,15 @@ confusion, replay, nonce reuse.
   `src/interpreter/library/cipher.rs:162-215` (`encrypt_client_func`: the
   key from the owner's public key, the owner's nonce). The native mirror
   does the same: `arcis 0.10.4 src/enc.rs:168-177`, `:204-209`.
-  `SOURCE_VERIFIED`.
-- **Key.** `RescuePrimeHash(1 ‖ X25519(MXE secret, client public key) ‖ 5)`:
-  `arcis-compiler 0.10.4 src/utils/crypto/rescue_cipher.rs:58-85`; the TS
+  `SOURCE_VERIFIED`. The "+ 1" was also observed on localnet MPC: the
+  localnet test decrypts real answers with `decryptResult`
+  (`psi.localnet.ts:378`), which requires the request's nonce + 1
+  (`client.ts:125-128`), and the tracker's F-3 row records that job passing
+  in CI run 37400401705 (`RUNTIME_VERIFIED` there, by CI; not re-run here).
+- **Key.** `RescuePrimeHash(1 ‖ X25519(MXE secret, client public key) ‖ 5)`,
+  the last element being `RESCUE_KEY_COUNT` = 5:
+  `arcis-compiler 0.10.4 src/utils/crypto/rescue_cipher.rs:58-85`,
+  `src/utils/crypto/key.rs:33`; the TS
   client derives the same key from its side,
   `@arcium-hq/client 0.10.4 src/cryptography/rescueCipherCommon.ts:67-70`.
   Nothing else goes in: no circuit, instruction, parameter position or role.
@@ -145,12 +157,19 @@ confusion, replay, nonce reuse.
   `SOURCE_VERIFIED` for the libraries. Whether the on-chain Arcium program
   checks more is `NOT_VERIFIED`: its source is not in the packages, and its
   IDL has no field for it.
-- **Of outputs: yes.** The cluster's signature over an output also covers
-  the computation's slot and slot counter, so a signed output cannot be
-  replayed into another computation's callback: `arcium-anchor 0.10.4
-  src/lib.rs:191-233` (comment `:208-209`); `0.20.0-rc.2
-  src/lib.rs:325-345`. That protects the callback, not the inputs.
-  `SOURCE_VERIFIED`.
+- **Of outputs: partly.** The message the cluster signs covers the output
+  bytes and the slot and slot counter of the computation account passed to
+  the callback: `arcium-anchor 0.10.4 src/lib.rs:191-233` (message
+  `:201-213`); `0.20.0-rc.2 src/lib.rs:325-345`. `SOURCE_VERIFIED`. But
+  the slot and counter are read from fixed offsets of whatever account is
+  passed (`0.10.4 src/lib.rs:372-393`); our callback takes that account
+  unchecked (`programs/arcium-psi/src/lib.rs:309-311`); and the callback
+  macro's other gate is that the previous instruction is an Arcium callback
+  instruction (`arcium-macros 0.10.4 src/arcium_program_macro.rs:87-112`).
+  Whether the Arcium program binds the passed account to the computation,
+  and whether a slot and counter are unique per computation, is in the
+  on-chain program: `NOT_VERIFIED`. This protects the callback at best, not
+  the inputs. It matters once a callback writes state (section 8).
 - **Our program keeps no record either.** The accounts of
   `submit_psi_query` include no user state (`lib.rs:253-297`). The program's
   only nonce check is in the legacy `submit_query` (`lib.rs:73-74`), which
@@ -218,10 +237,12 @@ confusion, replay, nonce reuse.
 | `anchor-lang` required | `=1.0.2` | `=1.0.2` | `=1.2.2` (Solana v4 crates) |
 
 Sources for the rows not cited above: AES-CTR, `arcis 0.16.0
-src/aes_enc.rs:21` and `0.20.0-rc.2 src/aes_enc.rs:21`; `MlKemShared`,
-`arcis 0.20.0-rc.2 src/standard_library/crypto.rs:21-41`; Falcon-512,
-`arcium-anchor 0.20.0-rc.2 src/lib.rs:118-126`; `anchor-lang`, each
-version's `arcium-anchor` `Cargo.toml`. `SOURCE_VERIFIED`.
+src/aes_enc.rs:21` and `0.20.0-rc.2 src/aes_enc.rs:21` (that AES inputs
+carry no tag is `INFERRED` from the mode's name, not read further);
+`MlKemShared`, `arcis 0.20.0-rc.2 src/standard_library/crypto.rs:21-41`;
+Falcon-512, `arcium-anchor 0.20.0-rc.2 src/lib.rs:119-126`; `anchor-lang`,
+each version's `arcium-anchor` `Cargo.toml`. `SOURCE_VERIFIED` unless
+marked.
 
 ---
 
@@ -288,17 +309,24 @@ recorded: HIGH, pre-deploy (Р91).
 - **N2, size.** Removing the second list from the transaction frees about
   400 bytes; `submit_psi_query` was 1231 of 1232 bytes (tracker F-3,
   limit 4). `INFERRED`.
+- **N3, a tracker detail.** The F-3 row says the circuit passes six mock-MPC
+  tests; `encrypted-ixs/src/lib.rs` has five `#[test]` functions (`:180`,
+  `:196`, `:207`, `:221`, `:244`). `SOURCE_VERIFIED`; for a later tracker
+  update, not changed here.
 
 ---
 
 ## 4. What the fix must achieve
 
-- **G1.** The second position is filled only from a set the program holds;
-  no caller can put a ciphertext there. (F-4, D1)
-- **G2.** No answer is ever encrypted under a keystream used before, whatever
-  callers do. (D2)
-- **G3.** One client input leads to at most one computation. (D2, defence
-  in depth)
+- **G1.** The second position is filled only from a set the program holds,
+  and only the operator's own entries reach that set; no caller, the
+  operator included, can put another user's ciphertext there. (F-4, D1)
+- **G2.** No answer is encrypted under a keystream used before, whatever
+  callers do — provided the nodes draw the answer's nonce freshly (2.5,
+  `NOT_VERIFIED`), and up to the chance that two random 128-bit nonces
+  collide. (D2)
+- **G3.** One client input leads to at most one computation. (D2; it also
+  covers the case where G2's proviso fails)
 - **G4.** Each query is attributed to the wallet that signed and paid for it.
   (The Owner's "bind the query to its signer".)
 
@@ -313,21 +341,45 @@ stub (M-3).
 
 ## 5. Decision A — where the second list comes from, and who may write it (Р86, Р87)
 
-**а) A set the program holds, written by one operator key fixed in the
-program (recommended).** The circuit's second parameter becomes
-`Enc<Mxe, ServerContacts>`, read from a program account (PDA);
-`submit_psi_query` loses `server_data`. To write the set, the operator
-encrypts the entries to the cluster as `Enc<Shared, ServerContacts>` under a
-fresh key and calls a new instruction; a new circuit re-encrypts them as
-`Enc<Mxe>`, and its callback stores the result, nonce included, in the PDA.
-The operator key is a program constant, like the circuit URL (`lib.rs:8-11`),
-so nobody can take the role by calling an initialisation first. Since only a
-circuit can make an `Enc<Mxe>` (2.5), no caller can put any list in the
-second position at all.
+**а) A set the program holds, written only by the operator, from entries
+encrypted under one fixed operator key (recommended).** The circuit's
+second parameter becomes `Enc<Mxe, ServerContacts>`, read from a program
+account (PDA); `submit_psi_query` loses `server_data`. To write the set, the
+operator encrypts the entries to the cluster as
+`Enc<Shared, ServerContacts>` and calls a new instruction, signed by the
+operator wallet; a new circuit re-encrypts them as `Enc<Mxe>`, and its
+callback stores the result, nonce included, in the PDA. Since only a circuit
+can make an `Enc<Mxe>` (2.5), no caller can put a list of its own making in
+the second position.
+
+The set-writing circuit is itself a second place that decrypts an
+`Enc<Shared>` of the client list's shape, so it must not accept another
+user's ciphertext, or a hostile or stolen operator wallet could write a
+user's published list — or any other public ciphertext of the same shape,
+such as an answer — into the set and then query it: D1 again, moved to the
+operator. Hence two constants, like the circuit URL (`lib.rs:8-11`), so
+nobody takes either role by calling an initialisation first:
+1. the operator **wallet** that alone may sign the set update;
+2. the operator **encryption key**: the set update accepts entries only
+   under this one X25519 public key, with a nonce strictly greater than the
+   last one used, which the PDA keeps (one writer, so a counter is sound
+   here, unlike for clients in 7). No user ciphertext is under that key, and
+   `submit_psi_query` refuses it as a client key.
+
 - Weak points: the operator sees every registered number in clear, and the
-  unsalted hash is the number (C-12); whoever holds the operator key decides
-  which numbers answer "registered"; the set is replaced as a whole, ten
-  entries as today (Р87); one more key to keep.
+  unsalted hash is the number (C-12); whoever holds the operator wallet
+  decides which numbers answer "registered"; the operator encryption key's
+  secret decrypts every set ever written from chain, so a thief of it learns
+  all registered numbers, past ones included; both keys are program
+  constants, so replacing a lost or stolen key needs a program upgrade, and
+  whoever holds the program's upgrade authority is the stronger role (it can
+  replace keys, circuits and checks; tracker F-14); the set is replaced as a
+  whole, ten entries as today (Р87).
+
+Not offered: fresh operator encryption keys guarded only by the one-time key
+record of 7 а. An operator that sees a user's query before it lands could
+still write that user's list into the set; the record would then be all
+that stands between the operator and D1.
 
 **б) A set the program holds; each wallet adds its own number.** As а, but a
 circuit appends one entry per wallet to the stored set.
@@ -369,8 +421,9 @@ piece.
 ## 6. Decision B — binding a query to its signer (Р88)
 
 What binding is for, once A and C are done: the answer can be read only by
-the holder of the client key's secret, and under a fresh keystream (C), so a
-copy of someone's input gives the copier nothing readable. What is left is
+the holder of the client key's secret, and under a fresh keystream (C, with
+G2's proviso), and no input can be written into the set (5 а), so a copy of
+someone's input gives the copier nothing readable. What is left is
 G4 (cost, and any future limit, attributed to a wallet) and stopping a third
 party from using up someone's input: a copier that gets in first makes the
 owner's query fail. That is **griefing** (spoiling without gain), not a
@@ -412,17 +465,24 @@ malleability; F-3, limit 1).
 
 ## 7. Decision C — making each query one-time (Р89)
 
+Why A alone is not enough: with the second list taken from the program, a
+copied input meets the same set and gets the same answer under the same
+keystream, which shows nothing; but once the set has changed between the
+two, the two answers under one keystream show which of them changed.
+`INFERRED`.
+
 **а) A fresh answer nonce and a permanent one-time key record
 (recommended).**
 1. The circuit encrypts the answer to
    `Shared::new(client_data.owner.public_key)` (2.5). This closes keystream
    reuse at its root, even if a program check is bypassed or a later
-   instruction forgets it.
+   instruction forgets it — provided the nodes draw the nonce freshly (G2).
 2. The program accepts each client key once: `submit_psi_query` creates a
-   record at a PDA derived from the key, which fails if it exists, and keeps
-   it. Every instruction that takes a client-encrypted input creates the
-   same record (also the operator's set update of 5 а), so a key is
-   single-use across the whole program.
+   record at a PDA derived from the key alone (not key and nonce), which
+   fails if it exists, and keeps it. Any later instruction that takes a
+   client-encrypted input must create the same record. The record also
+   covers the case where the nodes' nonce is not fresh. (The operator's set
+   update needs no record: its key is fixed and its nonce counted, 5 а.)
 - Weak points: rent for one small account per query, never returned — about
   0.0012 SOL for a 41-byte account at the standard rent rate (`INFERRED`);
   the client must take the answer's nonce from the output instead of
@@ -431,15 +491,18 @@ malleability; F-3, limit 1).
   its query by the computation account, as the localnet test already does
   (`psi.localnet.ts:538`).
 
-**б) A fresh answer nonce only.** 
-- Weak points: the same input can be computed again (no leak, but no "one
-  input, one computation"), and D2 then rests on a single mechanism. Cheaper.
+**б) A fresh answer nonce only.**
+- Weak points: the same input can be computed again (no leak while the
+  nodes' nonce is fresh, but no "one input, one computation"), and D2 then
+  rests on a single mechanism, the nodes' randomness, which is
+  `NOT_VERIFIED` (2.5). Cheaper.
 
 **в) A record with expiry.** The nonce carries a recent slot number; the
 program accepts recent ones only, and records older than the window can be
 closed and their rent returned.
 - Weak points: a rule on the nonce's format (a protocol change); the client
-  needs a recent slot; more cases to test.
+  needs a recent slot; more cases to test; outside the window only the
+  fresh nonce stands, as in б.
 
 Not offered: a per-wallet increasing counter, as in the legacy
 `submit_query` (`lib.rs:73-74`): another wallet can resubmit the same input
@@ -467,15 +530,28 @@ With Р86 а, Р88 а, Р89 а:
   gets its own computation definition and off-chain source.
 
 **Program** (`arcium-psi/programs/arcium-psi/src/lib.rs`)
-- A constant operator key.
-- A PDA for the set: the `Mxe` nonce and the eleven ciphertexts.
-- `set_server_set(entries, computation_offset)`: signer must be the operator
-  key; creates the one-time record for `entries.encryption_key`; queues the
-  new circuit with the set PDA as a writable callback account.
-- `submit_psi_query(client_data, computation_offset)`: creates the one-time
-  record for `client_data.encryption_key` (payer and recorded owner: the
-  signer); refuses if the set was never written; passes the client input as
-  now and the stored set as copied arguments (5, last paragraph).
+- Two constants: the operator wallet and the operator encryption key (5 а).
+- A PDA for the set, at fixed seeds: the stored `Enc<Mxe>` (its nonce and
+  eleven ciphertexts, the shape of the library's `MXEEncryptedStruct`,
+  `arcium-anchor 0.10.4 src/lib.rs:62-65`), the last operator input nonce,
+  and the computation offset of the update in flight.
+- `set_server_set(entries, computation_offset)`: the signer must be the
+  operator wallet; `entries.encryption_key` must be the operator encryption
+  key and `entries.nonce` greater than the stored one, which it replaces;
+  records `computation_offset` as the update in flight (a newer update
+  replaces an older one in flight); queues the new circuit with the set PDA
+  as a writable callback account.
+- The callback of `set_server_set` writes the set only if its computation
+  account is the one derived from the offset in flight and is owned by the
+  Arcium program, and only on a success output; it then clears the offset.
+  So an older, foreign or replayed signed output cannot overwrite the set,
+  whatever the Arcium program checks (2.3, `NOT_VERIFIED` there). A failure
+  output leaves the set as it was.
+- `submit_psi_query(client_data, computation_offset)`: refuses the operator
+  encryption key; creates the one-time record for
+  `client_data.encryption_key` (payer and recorded owner: the signer);
+  refuses if the set was never written; passes the client input as now and
+  the stored set as copied arguments (5, last paragraph).
 - The non-zero key check stays; the callback of `psi_intersect` is unchanged
   (delivering the answer is F-14).
 
@@ -485,7 +561,9 @@ With Р86 а, Р88 а, Р89 а:
   (N1); forget the key's secret once the answer is read.
 
 **Transaction size.** One 400-byte input fewer, two accounts more (the key
-record and the set): roughly 900 bytes, `INFERRED`; to be measured as the
+record and the set, about 64 bytes unless they go into the lookup table):
+roughly 900 bytes, `INFERRED`; the copied set travels in the program's call
+to `queue_computation`, not in the transaction. To be measured as the
 localnet test does today.
 
 **Migration.** Nothing is deployed (D-410, item 7), so nothing migrates. The
@@ -530,16 +608,24 @@ placeholder program ID stays F-14's question.
 
 - Rung 4: `engineering-code-review`, `arcium-security-review`, a
   fresh-context review agent, Arcium 2, the Owner's word.
-- Circuit, through Arcis mock MPC like the six tests today
+- Circuit, through Arcis mock MPC like the five tests today
   (`encrypted-ixs/src/lib.rs:107-271`): the same input computed twice gives
   two different answer nonces, and neither equals the input's nonce + 1; the
   second parameter is an `Enc<Mxe>`; `set_server_set` keeps the count rules.
+  The mock draws its randomness from the test machine (`arcis 0.10.4
+  src/rng.rs:15-17`), so these tests show that the circuit uses a drawn
+  nonce, not that real nodes draw a fresh one.
 - Mutations that a new test must catch: answering to `client_data.owner`
   again (the nonce test fails); dropping the one-time record (a second
-  submit succeeds); a caller-supplied second list (the instruction's
-  argument list changes).
-- Program, localnet: a second submit with the same key fails; a
-  `set_server_set` not signed by the operator fails; a submit before any set
+  submit succeeds); dropping the operator-wallet check, the operator-key
+  check or the nonce counter of `set_server_set`; dropping the callback's
+  check of the computation in flight.
+- Program, localnet: a second submit with the same key fails; a submit
+  under the operator encryption key fails; a `set_server_set` not signed by
+  the operator wallet, under another key, or with a nonce not above the last
+  one fails; the set callback refuses a computation account other than the
+  one in flight, and writes nothing on a failure output; of two updates
+  queued in turn, only the newer one is written; a submit before any set
   fails; the answer decrypts with the nonce taken from the output.
 - TS: `decryptResult` takes the nonce from the result; the "+ 1" tests are
   replaced.
@@ -559,8 +645,14 @@ placeholder program ID stays F-14's question.
   `:21-27`); the design trusts the cluster as the library does.
 - **Answers are not authenticated** beyond the cluster's output signature
   (F-3, limit 1).
-- **The operator sees registered numbers** (5 а).
+- **The operator sees registered numbers**, and a thief of the operator
+  encryption key reads every set ever written (5 а).
+- **The upgrade authority** of the program can replace the operator keys,
+  the circuits and every check; who holds it is tracker F-14's question.
 - **Griefing** (6 а).
+- **The Arcium program's own binding of a callback to its computation** is
+  `NOT_VERIFIED` (2.3); the set callback's own check (section 8) does not
+  depend on it, the answer callback only logs.
 - F-14, AS-11, C-12, F-15 (a) and M-3 are unchanged.
 
 ---
@@ -575,6 +667,11 @@ placeholder program ID stays F-14's question.
   and that real nodes draw a fresh nonce for every computation:
   `NOT_VERIFIED`.
 - Rent, ACU cost and transaction size of the fix: `INFERRED`.
+- Whether the Arcium program binds a callback to its computation account,
+  and whether a slot and counter are unique per computation:
+  `NOT_VERIFIED`; the design does not rely on it for the set (section 8).
+- The behaviour of two set updates in flight is designed (the newer wins)
+  but not tried.
 - 0.20.0-rc.2's new primitives (ML-KEM, Falcon-512) were read only at their
   interfaces.
 - A review is analysis, not proof; this design has had one fresh review (PR
@@ -586,9 +683,12 @@ placeholder program ID stays F-14's question.
 
 **Р86 — Where does the second list come from, and who may write it?**
 - **а) A set the program keeps, encrypted to the Arcium cluster, written
-  only by one operator key fixed in the program (recommended).** Weak
-  points: the operator sees every registered number; the operator key
-  decides who is "registered"; ten entries, replaced as a whole.
+  only by one operator wallet, from entries under one operator encryption
+  key, both fixed in the program (recommended).** Weak points: the operator
+  sees every registered number; the operator wallet decides who is
+  "registered"; a thief of the encryption key reads every set ever written;
+  replacing either key needs a program upgrade, and the upgrade authority
+  is the stronger role (F-14); ten entries, replaced as a whole.
 - б) The same set, but each wallet adds its own number. Weak points: anyone
   can register any number; throwaway wallets fill the set; needs a proof of
   number ownership, a design of its own.
@@ -619,9 +719,11 @@ placeholder program ID stays F-14's question.
 - **а) Both: the answer under a fresh random nonce drawn inside the
   computation, and a permanent record that accepts each client key once
   (recommended).** Weak points: about 0.0012 SOL of rent per query, never
-  returned; the client reads the answer's nonce from the output.
-- б) Only the fresh nonce. Weak point: a copied input can be computed again
-  (no leak); D2 rests on one mechanism.
+  returned; the client reads the answer's nonce from the output; how fresh
+  the nodes' random nonce is was not checked (the record covers that case).
+- б) Only the fresh nonce. Weak points: a copied input can be computed
+  again; D2 then rests only on the nodes drawing a fresh nonce, which was
+  not checked.
 - в) Fresh nonce and a record that expires after a time window, rent
   returned. Weak points: a rule on the nonce's format; more cases.
 
@@ -636,9 +738,9 @@ placeholder program ID stays F-14's question.
 
 **Р91 — Do D1 and D2 go into the findings tracker?**
 - **а) Yes, as two open rows in a separate small tracker PR now, citing
-  this document (recommended).** Weak point: the weaknesses are then
-  described in the public repository before the fix (the program is
-  deployed nowhere, D-410, item 7).
+  this document (recommended).** Weak point: `main` then lists the
+  weaknesses before the fix, as this document's public branch already
+  does (the program is deployed nowhere, D-410, item 7).
 - б) Only together with the fix. Weak point: until then they live only in
   this document.
 - в) Only in this document. Weak point: the tracker, read as the list of

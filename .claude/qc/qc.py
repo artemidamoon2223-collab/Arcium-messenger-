@@ -70,8 +70,8 @@ RULES = [
     ("crates/mobile-ffi/src/responder.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/messaging_api.rs", {"PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/contacts.rs", {"IDENTITY", "CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
-    # The one-time switch to version 2 of the first contact (retires every
-    # session in the store) and the count of failed first messages (N2).
+    # The one-time switch to version 3 (retires every session an earlier
+    # build stored) and the count of failed first messages (N2).
     ("crates/mobile-ffi/src/switch.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     ("crates/mobile-ffi/src/failed_first.rs", {"CRYPTO", "PROTOCOL", "DURABLE_STATE"}),
     # The per-contact version floor and the hold before confirmation

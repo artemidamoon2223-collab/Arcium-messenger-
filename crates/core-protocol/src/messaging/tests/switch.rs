@@ -217,7 +217,7 @@ fn a_damaged_outbox_record_still_leaves_its_text_abandoned() {
 #[test]
 fn a_damaged_outbox_record_gives_up_only_its_own_text() {
     let Before {
-        mut p, pending, acked,
+        mut p, pending, acked
     } = before();
     p.a.put(&outbox_key(&p.bob_pk, &pending.message_id), b"not a record")
         .unwrap();

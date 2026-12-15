@@ -146,9 +146,11 @@ fn a_receive_committed_meanwhile_makes_recording_beside_conflict() {
 }
 
 /// Alice's handle is rewritten to name another peer after the recording
-/// classified her session (a corrupted or concurrently reused handle): the
-/// recording checks the handle again inside its transaction, finds it
-/// changed and writes nothing.
+/// classified her session: the recording checks the handle again inside its
+/// transaction, finds it changed and writes nothing. Through this module a
+/// handle record goes only together with its session record, so only a
+/// damaged record or a write from outside the module changes the handle
+/// alone.
 #[test]
 fn a_handle_changed_meanwhile_makes_recording_beside_conflict() {
     let dir = tempfile::tempdir().unwrap();
@@ -164,7 +166,7 @@ fn a_handle_changed_meanwhile_makes_recording_beside_conflict() {
         p.beside(b"hs"),
         Err(MessagingError::Conflict(Conflict::RecordChanged))
     ));
-    assert!(p.a.get(&provisional_key(ALICE_HANDLE)).is_err(), "no handshake recorded");
+    assert_eq!(p.beside_record(), None, "no handshake recorded");
     assert_eq!(p.a.get(&session_storage_key(&p.bob_pk)).unwrap(), session, "session kept");
 }
 

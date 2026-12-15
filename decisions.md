@@ -2242,3 +2242,8 @@ D-380 (2026-12-15, AGENT record of "Arcium 1.10").
 
 D-381 (2026-12-15, AGENT record of "Arcium 1.10").
 - PR B opened as a draft: **#323** `docs/storage-v3-notes`, head `9bd2fa6c76323ed6d9104d05fed6501f8a305469` on `main` `fb8416e`: `docs/S2-B2-DURABLE-MESSAGING.md` (session row `SESSION_CHECKPOINT_V2`, prekey row V4 314 bytes, dated notes top and §4b, version-3 paragraph in §9), `docs/PQ-REKEY-V3-DESIGN.md` (status line, dated note on removed names), `docs/PQ-VERSION-FLOOR-DESIGN.md` (dated note). DOCS only, rung 1. Subscribed. A second fresh fact-check subagent (model "opus") started. Order stays: #322 merges first.
+
+D-382 (2026-12-15, AGENT record of "Arcium 1.10").
+- #322: fresh fact check (Opus) — added claims accurate, no blocker; 6 findings and 7 stale passages fixed in `e34da2b38e633f9265c7d454539b1d607e124cb8` (pushed; PR body updated).
+- #323: fresh fact check (Opus) — added claims accurate; 3 should-fix and 4 nits fixed in `626a8dcb313b86be644f57a1c6f5f972fafed568` (pushed; body says #322 merges first).
+- PR C draft: written by a subagent (Opus) in its own worktree, committed locally `47d07d19dad82c2ba07a51b9fd34f53a4193acf9` (not pushed): "Update 2026-12-15: version 3, R-41 partial, R-49 … R-53" at `fb8416e` — R-41 PARTIAL, R-31 narrowed, new rows R-49 (N-1), R-50 (S-3), R-51 (G-7), R-52 (A-2), R-53 (R320-1), notes on earlier rows. The §9 fresh-agent check (Opus, read-only) is running; the PR opens only after its findings are fixed.

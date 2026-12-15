@@ -345,7 +345,7 @@ mod tests {
         for len in [0, 1, X25519_LEN - 1] {
             assert!(
                 matches!(hybrid_decaps(&sk, &vec![9u8; len]), Err(HybridError::Malformed)),
-                "a {len}-byte ciphertext must be refused"
+                "a {len}-byte ciphertext must be refused as Malformed"
             );
         }
     }

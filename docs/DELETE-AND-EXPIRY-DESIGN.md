@@ -110,7 +110,7 @@ then."
 | contact with an unmodified app | wipes the text in its history and inbox | undo a reading, a screenshot (the app sets `FLAG_SECURE`, `android/app/src/main/kotlin/com/arcium/messenger/MainActivity.kt:26`, `SOURCE_VERIFIED`, which stops system screenshots, not a second camera) |
 | contact with modified software | nothing: the request is a request | force or verify deletion |
 | contact's phone offline | the request waits in the sender's outbox and is retransmitted until the contact's receipt, or given up after 8 days (Р84 а; section 5.5) | delete earlier than the contact's next sync; reach a phone offline for longer than 8 days |
-| the relay | sees more small envelopes (section 5.7); it cannot forge, replay into effect, or read a DELETE; a dropped one is retransmitted until the give-up | stop the relay from **defeating a delete by withholding**: a relay that holds the text back and drops every DELETE until the sender gives up (8 days, Р84 а) can then release the text, and it is shown; the sender's only sign is "deletion not confirmed". A relay that delivers the DELETE but holds the text can release it once the receiver's marker for it is gone (dropped by the cap, section 6.3). Either way the ratchet still decrypts the late text: a skipped message key stays usable until it is used or evicted from the full store of 2,000 (`crates/core-crypto/src/ratchet/checkpoint.rs:123`; `docs/NET-MESSAGING.md:739`); no clock limits it (`INFERRED`). Also: delay the DELETE until after the receiver's 8-day window (Р76 б), which then ignores it |
+| the relay | sees more small envelopes (section 5.7); it cannot forge, replay into effect, or read a DELETE; a dropped one is retransmitted until the give-up | stop the relay from **defeating a delete by withholding**: a relay that holds the text back and drops every DELETE until the sender gives up (8 days, Р84 а) can then release the text, and it is shown; the sender sees "deletion not confirmed", and its other short texts to that contact stay undelivered for those days, as the relay cannot tell a DELETE from a short text (5.7). A relay that delivers the DELETE but holds the text can release it once the receiver's marker for it is gone (dropped by the cap, section 6.3). Either way the ratchet still decrypts the late text: a skipped message key stays usable until it is used or evicted from the full store of 2,000 (`crates/core-crypto/src/ratchet/checkpoint.rs:123`; `docs/NET-MESSAGING.md:739`); no clock limits it (`INFERRED`). Also: delay the DELETE until after the receiver's 8-day window (Р76 б), which then ignores it |
 | notifications | the message notification never carries a sender or text ("New message", "Open the app to read it.", secret on the lock screen: `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:203-215`, `SOURCE_VERIFIED`), so there is no text to retract | remove what another app (a notification logger with the user's permission) recorded: there is no text in it to record |
 | backups | the app has no backup: `allowBackup="false"` and every domain excluded from cloud backup and device transfer (`android/app/src/main/AndroidManifest.xml:18-19`, `android/app/src/main/res/xml/data_extraction_rules.xml`, `SOURCE_VERIFIED`) | anything outside the app (a photo of the screen, a rooted device's own backup) |
 | forensic recovery from flash | rows are deleted with SQLite `secure_delete` on (`crates/core-storage/src/lib.rs:125`, `SOURCE_VERIFIED`) and the history's text is removed (section 8) | guarantee erasure: the rollback journal (`journal_mode = DELETE`, `crates/core-storage/src/lib.rs:116`) is unlinked, not overwritten, so earlier encrypted pages may remain on flash (`docs/NET-MESSAGING.md:1509-1512`); flash wear levelling keeps old blocks; whether `secure_delete` overwrites the old cell on an UPDATE is not shown (only DELETE is tested, `crates/core-storage/src/lib.rs:989`). All of it is encrypted under the store's master key; an attacker who can read the app's private files is outside the v1 threat model (`docs/S2-B2-DURABLE-MESSAGING.md:651-661`) |
@@ -150,7 +150,7 @@ phone". `INFERRED`.
 | Every store namespace must be named in the switch's table; a test fails otherwise | `crates/mobile-ffi/src/switch.rs:28-29`, `:109-171` | `SOURCE_VERIFIED` (the test itself not re-run) |
 | The Android app keeps no message database of its own: the screen reads `chat_entries_page` and holds the entries in memory | `android/app/src/main/kotlin/com/arcium/messenger/ui/chat/ChatViewModel.kt:128-166`; the list of `android/app/src/main/kotlin` files | `SOURCE_VERIFIED` |
 | Clocks: every time rule in the network layer reads this device's wall clock; the signed-prekey, rekey and switch rules count a distance "in either direction", the far-skip waits do not | `crates/mobile-ffi/src/network.rs:1006-1033`; `docs/NET-MESSAGING.md:1522-1541`; `docs/PQ-REKEY-V3-DESIGN.md:722-741` | `SOURCE_VERIFIED` |
-| The chat screen's `ViewModel` reloads on every change and calls `mark_seen` while the app is visible; it stays alive while Settings is opened on top of the chat | `android/app/src/main/kotlin/com/arcium/messenger/ui/chat/ChatViewModel.kt:149`, `:160-163`; `ui/navigation/AppNavigation.kt:70`, `:73-75` | `SOURCE_VERIFIED` (the effect on screen not run) |
+| The chat screen's `ViewModel` reloads on every change and calls `mark_seen` while the app is visible; it stays alive while Settings is opened on top of the chat | `android/app/src/main/kotlin/com/arcium/messenger/ui/chat/ChatViewModel.kt:149`, `:160-163`; `ui/navigation/AppNavigation.kt:70`, `:73-75` | `SOURCE_VERIFIED` for the calls; that the `ViewModel` stays alive under Settings is the navigation back stack's behaviour, `INFERRED`; not run |
 
 ## 4. Identifying a message
 
@@ -366,9 +366,10 @@ a timer is set, is not visible.
 ### 6.1 On the sender
 
 "Delete for everyone" is offered for an outgoing entry only within 24
-hours after the text was written (its `at_ms`, the time it was queued,
-`chat.rs:1007`; no new field), counted by the clock rule of 7.3 (Owner's
-decision Р76 б); later the entry can only be deleted from this phone
+hours after the text was sent: from its commit, recorded in the entry's
+version-2 field `started_ms` (8.1), or, for an entry written before this
+update, from its `at_ms`, the time it was queued (`chat.rs:1007`);
+counted by the clock rule of 7.3 (Owner's decision Р76 б); later the entry can only be deleted from this phone
 ("delete for me", below). The receiver enforces its own, wider window
 (6.2), so the 24 hours are a promise of an unmodified app, not a limit a
 modified one cannot pass.
@@ -494,8 +495,11 @@ change reaches the contact only with the next text.
   entry becomes a tombstone and the ciphertext is still delivered; the
   receiver then applies its own timer. The message stays in the outbox
   until its receipt, GONE, a reset or the give-up period of 5.5 (8 days
-  after the text was written, by rule б of 7.3), whichever comes first,
-  and is then abandoned; a copy the relay already holds may still arrive.
+  after its commit, by rule б of 7.3), whichever comes first, and is then
+  abandoned by the check `publish_pending` already makes for each pending
+  text (`cancelled_text`, `crates/mobile-ffi/src/network/outbox.rs:179`),
+  as an Expired entry is in neither `chat-dl` nor `OpenSeqs`; a copy the
+  relay already holds may still arrive.
   Without that bound, a text sent to an old build would be retransmitted
   for ever, as the hidden, final entry can no longer be cancelled.
 - **Receiver** (Owner's decision Р80 в): when the conversation is marked seen,
@@ -503,9 +507,10 @@ change reaches the contact only with the next text.
   text (its `at_ms`, `chat.rs:1825`). How: a timed incoming entry is
   listed in `chat-dl` (7.5), not started, from the moment it is recorded;
   `mark_seen` starts every listed entry up to the new `seen_seq` (start =
-  now); the purge starts any listed entry recorded 7 days or more ago by
-  rule б of 7.3 (Р81 б), and expires a started entry when its timer has
-  run by the same rule. Without the listing, the texts of a chat that is
+  the time of the call, written to the entry); an entry recorded 7 days
+  or more ago by rule б of 7.3 (Р81 б) counts as started at `at_ms` +
+  7 days, a value reads compute the same way as the purge, which writes
+  it; a started entry expires when its timer has run by the same rule. Without the listing, the texts of a chat that is
   never opened would never expire.
 - `mark_seen` is per conversation (`seen_seq = last_seq`,
   `chat.rs:1043-1047`), so opening the chat starts every text in it, also
@@ -574,8 +579,10 @@ everyone" in disguise and outside its rules.
   filter adds no write; the `refresh` that `chat_entries` and
   `chat_entries_page` already run keeps its own writes (section 3).
 - **Unread count and preview.** `conversation`'s unread count and preview
-  (section 3) skip hidden entries, so an unread text that expired leaves
-  no badge and no preview.
+  (section 3) skip hidden entries, so an unread text that expired and is
+  hidden leaves no badge and no preview. Pending Р85: with its option б
+  such a text is not hidden but shows a line, which the preview shows and
+  the unread count counts, as for a Deleted line.
 - **The purge writes** (tombstones, the inbox record of the same id if
   still pending, the starts of 7.2) at the start of each
   `sync_conversations` round, when a conversation is opened, and on a
@@ -585,7 +592,9 @@ everyone" in disguise and outside its rules.
   time, its start time or "not started", and its timer. The purge checks
   every entry of the list each time, so it reads the timed entries, not
   the history; a step back of the clock can make any of them due under
-  rule б.
+  rule б. The entry is the record and `chat-dl` an index of it, written
+  in the same transaction; where they differ the entry wins and the next
+  purge rewrites the index.
 - The purge keeps the `seen:` record and the `chat-i` index (ids only).
 
 Offline phones: an app that is not running deletes nothing; the purge
@@ -599,7 +608,7 @@ regardless of the timer (it is ciphertext).
 
 | key | record | new or changed |
 |---|---|---|
-| `chat-e.v1.<P>:<seq>` | entry: `ENTRY_VERSION` 2 adds `timer_secs(4)`, `started_ms(8)` (0 = not started); state codes 7 Deleted and 8 Expired. Version 1 is still read | changed format |
+| `chat-e.v1.<P>:<seq>` | entry: `ENTRY_VERSION` 2 adds `timer_secs(4)` and `started_ms(8)`: for an outgoing entry the time of its commit (the timer's start if timed; the 24-hour offer counts from it), for an incoming one the timer's start, 0 = not started; state codes 7 Deleted and 8 Expired (pending Р85: with option б a third code, or a flag, for an incoming text that expired unseen). Version 1 is still read | changed format |
 | `chat-x:v1/<P>/<id>` | marker of a DELETE for a text not yet here: `written_ms(8)` | new |
 | `chat-xl:v1/<P>` | the contact's marker ids in order, for the cap | new |
 | `chat-d:v1/<P>` | the sender's pending-deletion set: each id with its added time; the pending DELETE's client id, message id and the ids it names; the time of the last re-commit (rate limit) | new |
@@ -612,7 +621,8 @@ deleting a contact removes them. The meta record (`chat.rs:481-535`) is
 not changed.
 
 `ChatEntryState` is a UniFFI enum (`chat.rs:134-163`, codes `:165-189`);
-codes 7 and 8 are new variants the Kotlin code must handle.
+codes 7 and 8 are new variants the Kotlin code must handle (a third with
+Р85 б).
 
 ### 8.2 Wipe, not mark only (Р78)
 
@@ -698,7 +708,7 @@ states (6.1); `cancelled_text` covering Deleted (6.1); GONE's filter
 (5.5); the time-based outbox give-ups, for a DELETE (5.5) and for an
 outgoing timed text whose sender copy expired (7.2), and the re-commit
 rate limit, all new kinds of rule; two new `ChatEntryState` codes in the
-UniFFI surface (8.1); the read-time expiry filter and the unread count and
+UniFFI surface (three with Р85 б; 8.1); the read-time expiry filter and the unread count and
 preview skipping hidden entries (7.5); `mark_seen` called only while the
 chat screen is shown, an Android lifecycle change (7.2). No new `core-protocol` entry
 point is needed with the order of 6.2; one would be needed if the Owner or
@@ -735,7 +745,8 @@ For the reviewers of the code PR (`arcium-security-review`,
 9. The 24-hour offer (6.1) and the 8-day window (6.2) of Р76 б, and the
    clock rule of 7.3, including a clock before 1970 (`this_second`
    returns 0, `network.rs:1030-1033`), a far-future reading, a step back
-   (lifetime below 3T) and the purge's full scan after a step back.
+   (lifetime below 3T), and the purge checking every timed entry each
+   time (7.5).
 10. Reads never return an expired text, and the expiry filter itself
     writes nothing; the unread count and preview skip hidden entries.
 11. The client id byte `d` is reserved and refused by the raw
@@ -789,9 +800,11 @@ makes it fail):
   and `timed_texts_of_a_chat_never_opened_still_expire` (per Р80);
   `a_clock_step_back_keeps_a_copy_less_than_three_timers` and
   `a_clock_step_forward_deletes_early` (per Р81);
-  `the_purge_scans_every_timed_entry_after_a_step_back`;
+  `the_purge_expires_an_entry_made_due_by_a_clock_step_back`;
   `the_expiry_filter_hides_an_expired_text_and_writes_nothing`;
-  `an_expired_unread_text_leaves_no_unread_count_or_preview`;
+  `an_expired_unread_text_leaves_no_unread_count_or_preview` (with
+  Р85 а; with Р85 б instead
+  `an_expired_unseen_text_leaves_its_line_and_counts_as_unread`);
   `an_expired_outgoing_timed_text_is_given_up_after_the_period`;
   `a_timer_change_applies_only_to_later_texts`;
   `a_sender_copy_expiring_in_the_outbox_is_still_delivered`;
@@ -806,7 +819,9 @@ makes it fail):
   sender gives a DELETE up after the period.
 - Android (instrumentation): the screen reloads after a received DELETE
   and after a purge; a Deleted entry is shown as "This message was
-  deleted" and an Expired one is hidden; no timer set by default;
+  deleted" and an Expired one is hidden (pending Р85: with б, an incoming
+  one that expired before it was seen shows its line); no timer set by
+  default;
   "delete for everyone" not offered after 24 hours; a text that arrives
   while Settings is open on top of the chat does not start its timer.
 
@@ -816,7 +831,8 @@ makes it fail):
   `INFERRED` from the code it would extend.
 - Protection against a relay that withholds: one that holds the text and
   drops every DELETE until the sender gives up gets the text shown after a
-  fixed 8 days, with only "deletion not confirmed" on the sender's phone;
+  fixed 8 days, with "deletion not confirmed" and undelivered short texts
+  as the sender's only signs;
   one that delivers the DELETE must outlast 1,024 later markers
   (section 2).
 - Erasure from flash storage: the journal residue, wear levelling and the
@@ -960,14 +976,15 @@ contact's text can leave the chat without the receiver ever having seen
 it or knowing it existed. Р77 а was chosen so that deletions are not
 silent; this is the same gap for expiry.
 - а) No: every Expired entry is hidden, as Р78 а. Weak point: an unread
-  timed text vanishes 7 days plus its timer after it arrived, without a
-  trace.
+  timed text vanishes 7 days plus its timer after the receiving phone
+  recorded it, without a trace.
 - **б) Yes, only that case (recommended).** An incoming timed text that
   expired before the chat was seen leaves a line "A disappearing message
   expired before you read it"; one that expired after it was seen stays
   hidden, as Р78 а. Weak points: one more state for the code; the line
-  shows that a message existed and when, as a Deleted line does; a text
-  with a very short timer that was on screen for a moment still leaves
-  nothing.
+  shows that a message existed and when, as a Deleted line does; "seen"
+  is per chat (7.2), so in a chat that was opened a text never scrolled
+  to counts as seen and still vanishes without a trace, as does one with
+  a very short timer that was on screen for a moment.
 - в) Every Expired entry shown as a line (Р78 б, not taken). Weak point: a
   chat with a short timer fills with lines.

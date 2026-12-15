@@ -2239,3 +2239,6 @@ D-379 (2026-12-15, OWNER «Да» in session `013Fd9w31pvoWVYrVSTyQgGd`, the ans
 D-380 (2026-12-15, AGENT record of "Arcium 1.10").
 - PR A opened as a draft: **#322** `docs/net-messaging-v3`, head `72fe0ed25328e5bd625fe64326ea3fe085a47cd9` on `main` `fb8416e`; one file, `docs/NET-MESSAGING.md` (+188/-29): protocol version paragraph, section 3 (handshake V3, bytes 3/3, floor, sizes, size rule on the envelope), section 4 (control prefix, type 9, `qo`/`qa`), new section 4a (rekey carriers, overdue note, N-1 limit), sections 5, 7, 8 (S-3, N-1, G-7, A-2), 9 (rows), 10 (notes, the switch). `qc.py classify origin/main` → DOCS only, rung 1. Subscribed to #322.
 - Fresh-context fact check started (subagent, model "opus" named explicitly, read-only). Not merged; merge only on «Мерж 322».
+
+D-381 (2026-12-15, AGENT record of "Arcium 1.10").
+- PR B opened as a draft: **#323** `docs/storage-v3-notes`, head `9bd2fa6c76323ed6d9104d05fed6501f8a305469` on `main` `fb8416e`: `docs/S2-B2-DURABLE-MESSAGING.md` (session row `SESSION_CHECKPOINT_V2`, prekey row V4 314 bytes, dated notes top and §4b, version-3 paragraph in §9), `docs/PQ-REKEY-V3-DESIGN.md` (status line, dated note on removed names), `docs/PQ-VERSION-FLOOR-DESIGN.md` (dated note). DOCS only, rung 1. Subscribed. A second fresh fact-check subagent (model "opus") started. Order stays: #322 merges first.

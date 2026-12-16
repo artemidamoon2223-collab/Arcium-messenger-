@@ -875,6 +875,20 @@ mod tests {
         assert!(client_id::is_reserved(b"g"));
     }
 
+    /// The first GONE naming a set of ids has the client id `g` and the
+    /// SHA-256 of the ids, nothing more; a later round appends its number,
+    /// big-endian. Pinned whole: the id is stored with the message in the
+    /// durable outbox.
+    #[test]
+    fn the_first_gone_client_id_is_its_kind_and_the_hash_alone() {
+        use sha2::{Digest, Sha256};
+        let ids = [[1u8; 32], [2; 32]];
+        let first = client_id::gone(&ids, 0);
+        assert_eq!(first, [&[client_id::GONE][..], &Sha256::digest(ids.concat())[..]].concat());
+        let later = client_id::gone(&ids, 1);
+        assert_eq!(later, [&first[..], &1u64.to_be_bytes()[..]].concat());
+    }
+
     #[test]
     fn client_ids_fit_the_durable_outbox_limit() {
         assert!(client_id::receipt(&[0; 32], 7).len() <= 64);

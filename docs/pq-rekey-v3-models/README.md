@@ -40,6 +40,8 @@ variant below.
 sandbox, and CI does not run it. Treat every ProVerif result as the research
 chat's RUNTIME_VERIFIED (ProVerif 2.05, by its report) and this repository's
 NOT_VERIFIED until someone runs `proverif <file>.pv` again.
+*(Note 2026-12-15: run again with ProVerif 2.05 in the build sandbox;
+every `RESULT` line matched. See "Re-run" below.)*
 
 **The sketch: run again by the Builder** on 2026-12-10, with the file as
 copied (`python3 sim_v3.py 300`, `python3 sim_v3.py 1500`, and each mutation
@@ -133,6 +135,54 @@ sides hold the same `pq_epoch`.
 | `t3_stolen_with_pending_secret.pv` | `rk0` and the first shared secret published | first pair not proved (expected); second pair secret |
 | `t4_stolen_after_first_switch.pv` | `rk1` published | first pair exposed (expected); second pair secret |
 | `t5_stolen_active.pv` | `rk0` published, public channel | all four exposed (expected: the limit of any scheme) |
+
+## Re-run (2026-12-15)
+
+Run again by the Builder chat "Arcium 1.16" on 2026-12-15 (UTC), with the
+ten `.pv` files of this folder as they are (unchanged since they were
+added in `f653c5b`), RUNTIME_VERIFIED:
+
+- ProVerif 2.05, built from source in the build sandbox:
+  `proverif2.05.tar.gz` from `https://bblanche.gitlabpages.inria.fr/proverif/`,
+  SHA-256
+  `4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4`, the
+  value that `packages/proverif/proverif.2.05/opam` of `ocaml/opam-repository`
+  gives for that release; OCaml 4.14.1 from Ubuntu's packages (`ocaml-nox`,
+  `ocaml-findlib`); `./build`, which stops at the graphical interface for
+  want of `lablgtk2` after it has made the `proverif` binary.
+- Machine: 4 virtual CPUs (Intel Xeon, 2.30 GHz), 15.7 GiB of memory, no
+  swap.
+- Each file alone, one after the other: `proverif <file>.pv` under
+  `timeout 3600`; time (wall clock) and peak memory (resident set) as GNU
+  `time` reports them (`%e`, `%M`).
+
+| File | Time (s) | Peak memory (MiB) | `RESULT` lines |
+|---|---|---|---|
+| `a1_active_secrecy_quantum.pv` | 0.38 | 24 | 4 |
+| `a2_active_agreement.pv` | 2.19 | 32 | 5 |
+| `a3_active_agreement_many_responders.pv` | 3.42 | 155 | 5 |
+| `a4_active_secrecy_many_responders.pv` | 0.47 | 57 | 4 |
+| `t1_stolen_before_offer.pv` | 0.61 | 37 | 4 |
+| `t1c_control_no_kem.pv` | 0.43 | 29 | 4 |
+| `t2_stolen_with_initiator_seed.pv` | 0.59 | 38 | 4 |
+| `t3_stolen_with_pending_secret.pv` | 0.59 | 36 | 4 |
+| `t4_stolen_after_first_switch.pv` | 0.58 | 35 | 4 |
+| `t5_stolen_active.pv` | 14.84 | 313 | 4 |
+
+Every file finished, 24.1 s in all. Its 42 `RESULT` lines, written in the
+layout of `RESULTS.txt` (`== <name>.out`, then that file's `RESULT` lines),
+are identical to `RESULTS.txt`: `diff` prints nothing. So every row of the
+table in "Results of the ProVerif models" is now also this repository's
+RUNTIME_VERIFIED, with ProVerif 2.05, not only the research chat's.
+
+`python3 -I gen.py` (Python 3.13) in an empty directory writes the ten
+files byte for byte as they are here (`cmp` of each pair), so the `.pv`
+files are `gen.py`'s output, as "Files" says.
+
+What the re-run does not change: what the results mean, and the limits in
+"What is modelled" and "What this does not show". The binding that the
+owner's decision Р70 а added to `th` (design section 5.1) is still in no
+model. The sketches were not run again for this section.
 
 ## What this does not show
 

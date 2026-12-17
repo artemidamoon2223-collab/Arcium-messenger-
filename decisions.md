@@ -2503,3 +2503,8 @@ D-425 (2026-12-17, Builder "Arcium 1.16", 013Fd9w2EJ1DMjPpssW6R978) — #345 mer
 - Merge: normal merge commit pinned to `135e5bc` → `main` = `1e5e8cd06af4411b1619a8d687cd5c0e45c07492`; fresh fetch: parents `0db50bf`, `135e5bc`; `git diff --stat 0db50bf origin/main` = the three documents (v2 design, v3 design, v2 models' README), 112 insertions, 21 deletions. Branch kept.
 - The Owner switched the session back to Opus before this message (`/model`).
 - Still open: #346 (tracker R-84), now behind `main`; on «Мерж 346» it is first updated by a merge of `main` (§7 step 3).
+
+D-426 (2026-12-17, Builder "Arcium 1.16", 013Fd9w2EJ1DMjPpssW6R978) — #346 merged on the Owner's «Мерж 346».
+- Before the merge: head `42c950a` all 6 check runs success, PR behind `main` (after #345); `update-branch` with `expected_head_sha=42c950a` made `1bf1548fb4fe1fd58488b276414c90c3845f27b0` (parents `42c950a`, `1e5e8cd`; diff against `main` still `docs/SECURITY-FINDINGS.md` only, +47); all 6 check runs on it success (= the 6 required checks on `main`), `mergeable_state` clean.
+- Merge: normal merge commit pinned to `1bf1548` → `main` = `c195997c35342a9d4de354863f27776ded2d0b72`; fresh fetch: parents `1e5e8cd`, `1bf1548`; `git diff --stat 1e5e8cd origin/main` = the tracker, 47 insertions. Branch kept.
+- The Owner's task of 2026-12-17 (N7 after the re-run) is done: design text (#345), tracker R-84 (#346). Open on the Owner's word only: accepting R-84 (status ACCEPTED needs the Owner's decision), and the hold of every new session before confirmation (a protocol/behaviour change, not started).

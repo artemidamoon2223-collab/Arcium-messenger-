@@ -182,7 +182,8 @@ fn a_pinned_contacts_handshake_of_another_version_gets_one_refusal_of_reason_4()
         assert_eq!(env.len(), 256);
         assert!(matches!(Envelope::decode(&env), Some(Envelope::UnsupportedHandshake { .. })));
         inject(&addr, &bob, env.clone());
-        bob.sync();
+        let r = bob.sync();
+        assert_eq!(r.dropped, 1, "the handshake is counted as dropped");
         let refusals = refusals_for(&relay, &carol);
         assert_eq!(refusals.len(), 1, "one refusal");
         let opened = carol

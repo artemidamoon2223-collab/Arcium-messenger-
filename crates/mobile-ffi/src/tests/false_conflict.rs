@@ -236,6 +236,7 @@ fn an_unanswerable_handshake_beside_our_session_is_refused_and_raises_nothing() 
     );
     let r = v.net.sync_conversations();
     assert!(r.errors.iter().any(|e| e.starts_with("handshake refused")), "{:?}", r.errors);
+    assert_eq!(r.dropped, 1, "the refused handshake is counted as dropped");
     assert_eq!(session(&v, &c), ChatSessionState::AwaitingPeer);
     assert_eq!(hsin(&v, &c), None, "nothing recorded");
     let refusals = relay

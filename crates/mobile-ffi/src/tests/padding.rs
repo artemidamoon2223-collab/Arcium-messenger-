@@ -247,7 +247,7 @@ fn a_message_with_bad_padding_is_discarded_without_a_receipt() {
     }
     alice.sync();
     let r = bob.sync();
-    assert_eq!((r.fetched, r.accepted), (2, 1), "{r:?}");
+    assert_eq!((r.fetched, r.accepted, r.dropped), (2, 1, 2), "{r:?}");
     assert_eq!(r.errors, ["unknown payload type discarded"]);
     assert!(relay.stored(&key(&bob)).is_empty(), "both deleted from the mailbox");
 

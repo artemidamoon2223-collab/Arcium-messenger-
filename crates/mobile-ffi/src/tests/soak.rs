@@ -49,9 +49,12 @@
 //!
 //! What the run cannot do without a change to the program's code, and so
 //! leaves out: the far-skip wait reads the real clock (`this_millis`), so
-//! clock jumps do not move it; a death inside one store transaction, or at a
-//! point of the durable layer (`core-protocol`'s crash points are compiled
-//! into that crate's own tests only), is not reachable from here; an entry's
+//! clock jumps do not move it; the refusal limiter (at most one refusal to a
+//! contact per `REFUSAL_INTERVAL`) reads the real clock too, so the calm lifts
+//! it once per interval of its own clock ([`World::refusal_wait`]); a death
+//! inside one store transaction, or at a point of the durable layer
+//! (`core-protocol`'s crash points are compiled into that crate's own tests
+//! only), is not reachable from here; an entry's
 //! `timestamp_ms` reads the real clock too.
 //!
 //! What it leaves out though it could (see [`POINTS`]): deaths at the
@@ -80,7 +83,7 @@
 use super::net_harness::*;
 use super::*;
 use crate::network::chat::{ChatEntry, ChatEntryState as S, ChatSessionState};
-use crate::network::SyncReport;
+use crate::network::{SyncReport, REFUSAL_INTERVAL};
 use relay::protocol::{read_frame, write_frame, ErrorCode, Response};
 use relay::server::{serve, RelayConfig, RelayHandle};
 use std::collections::{BTreeMap, HashSet};
@@ -609,6 +612,9 @@ struct World {
     /// Whether a text was given up on purpose: a cancel, a reset, a
     /// conflict resolved.
     gave_up: bool,
+    /// In the calm: the shared time (seconds since `T0`) from which a phone
+    /// may send its contact a refusal again ([`World::refusal_wait`]).
+    refusal_due: u64,
     log: Vec<String>,
 }
 
@@ -713,6 +719,7 @@ impl World {
             stats: BTreeMap::new(),
             strict: shape.strict,
             gave_up: false,
+            refusal_due: 0,
             log: Vec::new(),
         };
         for p in &w.phones {
@@ -1143,6 +1150,8 @@ impl World {
                 let _ = self.relay.conn().send(key, env);
             }
         }
+        // A refusal may have left a phone just before the calm.
+        self.refusal_due = self.elapsed + REFUSAL_INTERVAL.as_secs();
         self.settle_calm("calm")?;
         self.end_checks()?;
         // Both phones can write again.
@@ -1191,6 +1200,7 @@ impl World {
         let mut last_errors = Vec::new();
         for _ in 0..60 {
             self.elapsed += 61;
+            self.refusal_wait();
             let t = Instant::now();
             let ra = self.round(Who::A)?;
             let rb = self.round(Who::B)?;
@@ -1231,6 +1241,37 @@ impl World {
             return fail("calm-errors", format!("{what}: rounds never quiet; last errors {last_errors:?}; {sessions:?}"));
         }
         fail("stuck", format!("{what}: not final after 60 calm rounds: {stuck:?}; {sessions:?}; errors {last_errors:?}"))
+    }
+
+    /// Waits out the refusal limiter on the scenario's clock, before each
+    /// pair of calm rounds. The program sends a contact at most one refusal
+    /// per [`REFUSAL_INTERVAL`] and counts it in real time
+    /// (`network/refusals.rs`, `Instant`), which the phones' set clocks do
+    /// not move: in a run of seconds the ten minutes never pass. A phone
+    /// that owes its contact a second refusal (its first named a handshake
+    /// the contact, restarting again, had already given up, and was dropped
+    /// there) would then never send it, and the calm would report as stuck
+    /// what a real phone clears when its interval has passed. So once per
+    /// `REFUSAL_INTERVAL` of the calm's own time, counted from the calm's
+    /// start, the limiter is lifted for one pair of rounds; in every other
+    /// round, and in every round before the calm, it is the program's. A
+    /// round queues at most one refusal per contact (`queue_refusal` holds
+    /// one per contact; every refusal is queued while the round reads its
+    /// mailbox, before its one `send_refusals`), so at most one is queued per
+    /// contact per lift. The lifts are timed from one another, not from the
+    /// send: a refusal queued in a lifted round that the relay does not store
+    /// at once goes out in a later round, and the next lift can then come
+    /// less than an interval after that send, which a real phone would not
+    /// allow; it changes when a refusal leaves, not whether one does.
+    fn refusal_wait(&mut self) {
+        let passed = self.elapsed >= self.refusal_due;
+        if passed {
+            self.refusal_due = self.elapsed + REFUSAL_INTERVAL.as_secs();
+        }
+        let interval = if passed { Duration::ZERO } else { REFUSAL_INTERVAL };
+        for p in &self.phones {
+            p.dev().net.set_refusal_interval(interval);
+        }
     }
 
     fn end_checks(&self) -> Result<(), Fail> {

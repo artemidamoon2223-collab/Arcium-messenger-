@@ -176,3 +176,214 @@ fn a_bundle_whose_pq_prekey_was_replaced_is_refused() {
     assert!(!alice.has_session(1).unwrap());
     assert!(alice.establish_session_initiator(1, bob_bundle).is_ok(), "the genuine bundle works");
 }
+
+// ── R-84: a pinned card whose signing key is not the contact's ─────────────
+//
+// docs/SECURITY-FINDINGS.md, "Update 2026-12-17: ProVerif re-run, R-84".
+// These tests show, by running the program, what it does in the situation
+// the row describes; they change nothing in it.
+
+/// The attacker of R-84 as one device: Mallory's signing key with the
+/// contact's X25519 identity secret, which only the row's need (3b), a theft
+/// of that secret, gives her. The bundle it exports names the contact's
+/// X25519 key and Mallory's signing key, and is signed by Mallory; the
+/// tests check that its signature is computed from public values and
+/// Mallory's key alone, so making that bundle does not need the stolen
+/// secret: only reading the texts does.
+fn mallory_with(contact_dh: &StaticSecret, seed: u8) -> (Arc<ArciumCore>, SigningKey, Vec<u8>) {
+    let signing = SigningKey::generate(&mut core_crypto::rng::os_rng());
+    let core = fresh_core(seed);
+    core.save_identity(Arc::new(Identity {
+        signing_key: signing.clone(),
+        dh_key: contact_dh.clone(),
+    }))
+    .unwrap();
+    core.establish_prekeys().unwrap();
+    let bundle = core.export_prekey_bundle().unwrap();
+    (core, signing, bundle)
+}
+
+/// The bundle's signature is the one Mallory's key alone gives over the
+/// bundle's public values (Ed25519 signatures are deterministic): no secret
+/// of the contact went into the bundle.
+fn assert_signed_from_public_values(bundle: &[u8], signing: &SigningKey) {
+    let parsed = unpack_prekey_bundle(bundle).unwrap();
+    let object = core_crypto::x3dh_v2::signed_prekey_object_for(
+        parsed.version,
+        &parsed.bundle.identity_pk,
+        &signing.verifying_key(),
+        &parsed.bundle.signed_prekey_pk,
+        &parsed.bundle.pq_prekey_pk,
+    );
+    assert_eq!(
+        signing.sign(&object).to_bytes(),
+        parsed.bundle.signed_prekey_signature.to_bytes(),
+        "the bundle's signature needs only Mallory's key and public values"
+    );
+}
+
+/// R-84, as the row states it: a device that pinned a card with the
+/// contact's X25519 key and Mallory's Ed25519 key accepts a bundle Mallory
+/// signed, whose prekeys are all Mallory's: it stores the session, and
+/// its handshake and the texts it encrypts are under the root key it
+/// derives (that they are sent: the relay test below). The contact cannot
+/// answer that handshake, so no confirmed session results. Whoever made the bundle and kept the traffic reads the texts
+/// once the contact's X25519 identity secret is stolen (need (3b), without
+/// a quantum computer).
+#[test]
+fn r84_a_card_with_another_signing_key_accepts_its_bundle_and_the_texts_are_read_after_a_theft() {
+    let (bob, _) = peer_with_prekeys(230);
+    let alice = fresh_core(231);
+    alice.save_identity(Identity::generate()).unwrap();
+    pin(&bob, &alice);
+    let bob_identity = bob.require_identity().unwrap();
+    let bob_dh = bob.our_identity_pk().unwrap();
+    let (mallory, signing, bundle) = mallory_with(&bob_identity.dh_key, 232);
+    assert_signed_from_public_values(&bundle, &signing);
+    assert_eq!(bundle[4..36], bob_dh, "the bundle names the contact's X25519 key");
+    assert_ne!(
+        bundle[36..68],
+        bob_identity.signing_key.verifying_key().to_bytes(),
+        "and another signing key"
+    );
+    // (1) The wrong card is pinned: Bob's X25519 key, Mallory's signing key.
+    pin_card(&alice, &bob_dh, &signing.verifying_key().to_bytes());
+
+    // The device accepts Mallory's bundle and stores the session.
+    let handle = local_session_handle(bob_dh.to_vec()).unwrap();
+    let handshake = alice
+        .establish_session_initiator(handle, bundle)
+        .expect("R-84: the bundle signed by the pinned (wrong) key is accepted");
+    assert!(alice.has_session(handle).unwrap());
+    assert_eq!(alice.initiator_handshake(handle).unwrap(), Some(handshake.clone()));
+    // Its texts are encrypted under that session.
+    let first = alice.encrypt_message(handle, b"first text".to_vec()).unwrap();
+    let second = alice.encrypt_message(handle, b"second text".to_vec()).unwrap();
+
+    // The real contact cannot answer that handshake: it names prekeys Bob
+    // never had.
+    assert!(matches!(
+        bob.establish_session_responder(handle, handshake.clone()),
+        Err(CoreError::StaleSignedPrekey)
+    ));
+
+    // Later, with Bob's X25519 identity secret stolen: the kept handshake
+    // and texts are read.
+    pin(&mallory, &alice);
+    mallory.establish_session_responder(9, handshake).unwrap();
+    assert_eq!(mallory.decrypt_message(9, first).unwrap(), b"first text");
+    assert_eq!(mallory.decrypt_message(9, second).unwrap(), b"second text");
+}
+
+/// The row's "Why LOW": while the contact's genuine card is pinned, a card
+/// with the same X25519 key and another signing key is refused, the stored
+/// card stays, and Mallory's bundle makes no session.
+#[test]
+fn r84_with_the_genuine_card_pinned_the_other_card_and_its_bundle_are_refused() {
+    let (bob, _) = peer_with_prekeys(234);
+    let alice = fresh_core(235);
+    alice.save_identity(Identity::generate()).unwrap();
+    pin(&alice, &bob);
+    let bob_dh = bob.our_identity_pk().unwrap();
+    let genuine = bob.contact_card().unwrap();
+    let (_mallory, signing, bundle) = mallory_with(&bob.require_identity().unwrap().dh_key, 236);
+    let other = crate::contacts::Card {
+        dh_pk: bob_dh,
+        signing_pk: signing.verifying_key().to_bytes(),
+    }
+    .encode();
+
+    assert!(matches!(alice.add_contact(other), Err(CoreError::ContactIdentityChanged)));
+    let stored = crate::contacts::pinned(&alice.store.lock().unwrap(), &bob_dh)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.encode(), genuine, "the genuine card stays pinned");
+
+    let handle = local_session_handle(bob_dh.to_vec()).unwrap();
+    assert!(matches!(
+        alice.establish_session_initiator(handle, bundle),
+        Err(CoreError::PeerIdentityMismatch)
+    ));
+    assert!(!alice.has_session(handle).unwrap());
+}
+
+/// R-84 over a relay, through the network layer the application uses: with
+/// the wrong card pinned and Mallory's bundle published under the contact's
+/// key, the device's round sends its handshake and every pending text of
+/// the session (and the session's first message, its OPEN), which stays
+/// unconfirmed (`AwaitingPeer`), its texts not delivered. The relay here
+/// is a test relay without keys, so publishing
+/// under the contact's key needs no authentication; a production relay
+/// needs need (2) of the row for that. Then, with the contact's X25519
+/// identity secret stolen, Mallory's device reads every text from the
+/// relay.
+#[test]
+fn r84_over_a_relay_the_device_sends_every_pending_text_and_after_a_theft_they_are_read() {
+    use super::net_harness::*;
+    use crate::network::chat::{ChatEntryState, ChatSessionState};
+    use crate::network::wire::Envelope;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let alice = Device::new(&addr, 237);
+    // The genuine contact; it never takes part.
+    let bob = Device::new(&addr, 238);
+    let bob_identity = bob.core.require_identity().unwrap();
+    let signing = SigningKey::generate(&mut core_crypto::rng::os_rng());
+    let mallory = {
+        let path = tempdir().unwrap().keep().join("db").to_str().unwrap().to_string();
+        let core = ArciumCore::new(path.clone(), key32(239)).unwrap();
+        core.save_identity(Arc::new(Identity {
+            signing_key: signing.clone(),
+            dh_key: bob_identity.dh_key.clone(),
+        }))
+        .unwrap();
+        drop(core);
+        Device::reopen(&path, 239, &addr)
+    };
+    assert_eq!(mallory.pk, bob.pk, "Mallory's device answers for Bob's key");
+    mallory.net.add_named_contact(alice.core.contact_card().unwrap(), "alice".into()).unwrap();
+    // Mallory's round publishes her bundle under Bob's key.
+    assert!(mallory.net.sync_conversations().errors.is_empty());
+
+    let card = crate::contacts::Card {
+        dh_pk: bob.pk.clone().try_into().unwrap(),
+        signing_pk: signing.verifying_key().to_bytes(),
+    };
+    alice.net.add_named_contact(card.encode(), "bob".into()).unwrap();
+    let texts = ["first text", "second text", "third text"];
+    for (i, t) in texts.iter().enumerate() {
+        alice.net.chat_send(bob.pk.clone(), format!("t{i}").into_bytes(), t.to_string()).unwrap();
+    }
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    // On the relay for Bob: the handshake, and as messages the session's
+    // first message (its OPEN, committed with the session) and every text.
+    // These are the distinct envelopes stored: a round publishes twice, and
+    // with this harness's retransmit wait of zero sends each again, but the
+    // relay keeps one copy of byte-identical envelopes.
+    let bob_key: [u8; 32] = bob.pk.clone().try_into().unwrap();
+    let stored: Vec<Envelope> = relay
+        .stored(&bob_key)
+        .iter()
+        .map(|(_, e)| Envelope::decode(e).expect("an envelope"))
+        .collect();
+    let handshakes = stored.iter().filter(|e| matches!(e, Envelope::Handshake { .. })).count();
+    let messages = stored.iter().filter(|e| matches!(e, Envelope::Message { .. })).count();
+    assert_eq!((handshakes, messages, stored.len()), (1, 1 + texts.len(), 2 + texts.len()));
+    assert_eq!(alice.net.conversation(bob.pk.clone()).unwrap().session, ChatSessionState::AwaitingPeer);
+    let mine = alice.net.chat_entries(bob.pk.clone()).unwrap();
+    assert_eq!(mine.len(), texts.len());
+    assert!(mine.iter().all(|e| e.outgoing && e.state != ChatEntryState::Delivered));
+
+    // Later, with Bob's identity secret: every text is read.
+    assert!(mallory.net.sync_conversations().errors.is_empty());
+    let read: Vec<String> = mallory
+        .net
+        .chat_entries(alice.pk.clone())
+        .unwrap()
+        .into_iter()
+        .filter(|e| !e.outgoing)
+        .map(|e| e.text.0)
+        .collect();
+    assert_eq!(read, texts);
+}

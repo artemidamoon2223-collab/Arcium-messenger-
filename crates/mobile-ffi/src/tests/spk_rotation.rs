@@ -215,6 +215,7 @@ fn a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again() {
     }
     let r = bob.net.sync_conversations();
     assert_eq!(r.errors, ["handshake refused: signed prekey is stale"]);
+    assert_eq!(r.dropped, 1, "the refused handshake is counted as dropped");
     let refusals: Vec<Vec<u8>> = relay
         .stored(&key(&alice))
         .into_iter()

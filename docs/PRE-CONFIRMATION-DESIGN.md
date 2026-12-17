@@ -16,7 +16,12 @@ started that the contact has not yet confirmed.
    inert in this build (`docs/PQ-VERSION-FLOOR-DESIGN.md`, section 5).
 
 The Owner's questions are **Р93–Р96** (section 10); Р92 is the last one
-taken (journal entry D-422). Any code that follows is a separate task on the
+taken (journal entry D-422). **The Owner answered on 2026-12-17: Р93 а,
+Р94 в, Р95 а, Р96 а**, the recommended option of each: the dead end is
+fixed by D1 (section 3.4); there is no hold, and R-84 is to be recorded in
+the tracker as a known limitation by a separate PR (section 5); D1 comes
+as its own code PR; that PR adds a small ProVerif model of D1's notice
+(section 6). Any code that follows is a separate task on the
 Owner's word: a dead-end fix or the hold changes what a device sends and
 when (protocol behaviour), so it is expected to be **rung 4** (`CLAUDE.md`,
 «Ревью и CI»), with Arcium 2.
@@ -650,6 +655,9 @@ describe (`repo-change-protocol` §9).
 - Any cryptographic property beyond the symbolic runs of section 6.
 
 ## 10. Questions for the Owner
+
+**Answered by the Owner on 2026-12-17 in the Builder chat "Arcium 1.18":
+Р93 а, Р94 в, Р95 а, Р96 а.** The questions are kept as they were asked.
 
 **Р93 — How should the dead end be fixed?**
 - **а) D1: Resolve also tells the contact, which then starts again

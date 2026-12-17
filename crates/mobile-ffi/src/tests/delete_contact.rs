@@ -150,7 +150,9 @@ fn talking(addr: &str) -> (Device, Device) {
 /// then waits for a handshake that never comes, the other holds an
 /// established session whose messages the first cannot read. Both delete
 /// each other and exchange cards again: the next texts start a new session
-/// and are delivered both ways.
+/// and are delivered both ways. (Since D1 the waiting device's withdrawal
+/// ends it by itself, `tests::dead_end`; here the other device drops it, as
+/// a build before D1 does, so the dead end stays.)
 #[test]
 fn deleting_each_other_ends_the_dead_end_of_a_false_conflict() {
     let relay = start_relay();
@@ -162,6 +164,7 @@ fn deleting_each_other_ends_the_dead_end_of_a_false_conflict() {
         (&bob, &alice)
     };
     meet(g, s);
+    s.net.set_ignore_withdrawals(true);
     round(&[g, s]); // Both bundles reach the relay.
 
     // s starts a session while g is offline. Whoever reads g's mailbox on

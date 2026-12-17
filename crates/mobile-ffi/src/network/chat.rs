@@ -118,6 +118,25 @@ pub(crate) const SWITCH_SEEN_NAMESPACE: &str = "switchseen:";
 pub(crate) fn switch_seen_key(peer: &[u8; 32]) -> String {
     format!("{SWITCH_SEEN_NAMESPACE}v1/{}", hex(peer))
 }
+
+/// The namespace of [`withdrawal_key`].
+pub(crate) const WITHDRAWAL_NAMESPACE: &str = "withdraw:";
+
+/// The withdrawal this device owes `peer` (D1, docs/PRE-CONFIRMATION-DESIGN.md
+/// section 3.4; docs/NET-MESSAGING.md section 6): the `handshake_identity`
+/// (32 bytes) of the handshake of its own session that
+/// `resolve_session_conflict` gave up. Written before that session is
+/// removed, in the transaction that sets the wait for the contact's session;
+/// local, never sent as such. While it exists and this device holds no
+/// session with `peer`, every round sends the notice on the retransmission
+/// schedule (`send_withdrawals`), so it survives a restart and outlasts a
+/// notice the relay lost or one that came before the contact held a session
+/// from that handshake. Deleted once a session the contact holds exists
+/// (as `FLAG_ACCEPT_ONLY`), and with the contact. A record of another length
+/// or that cannot be decrypted counts as none.
+pub(crate) fn withdrawal_key(peer: &[u8; 32]) -> String {
+    format!("{WITHDRAWAL_NAMESPACE}v1/{}", hex(peer))
+}
 /// Every flag above: each describes a session, or a bundle or handshake of
 /// one, and the switch to version 3 clears them all ([`switch_meta_writes`]).
 const SESSION_FLAGS: u8 = FLAG_CONFLICT_BEFORE_OPTION_A
@@ -1133,6 +1152,11 @@ impl NetworkMessenger {
     /// when the session is removed stay queued and go out in the peer's
     /// session; a text the history commits to our session before that (also
     /// one sent while this runs) is abandoned with it and ends `NotDelivered`.
+    /// Before the session goes, a withdrawal of its handshake is recorded
+    /// for the contact (D1, [`withdrawal_key`]): the contact may have given
+    /// its own session up and accepted ours, and would otherwise wait on a
+    /// session this device no longer has. Rounds send the notice while this
+    /// device holds no session with the contact.
     /// Every step repeats safely after a crash; calling it again completes it.
     pub fn resolve_session_conflict(&self, peer: Vec<u8>) -> Result<(), CoreError> {
         self.core.require_switched()?;
@@ -1151,8 +1175,19 @@ impl NetworkMessenger {
                 // The peer accepted this session after all: nothing to do.
                 return self.update_known_meta(&key, |m| m.flags &= !FLAG_CONFLICT);
             }
+            // The handshake is removed with the session, so the withdrawal
+            // naming it is recorded first, with the wait, in one transaction.
+            let withdrawn = self
+                .core
+                .initiator_handshake(handle)?
+                .map(|hs| crate::handshake_identity(&hs));
             // This wait never expires: it is not the switch's.
-            self.update_known_meta(&key, |m| m.flags = (m.flags | FLAG_ACCEPT_ONLY) & !FLAG_SWITCH_WAIT)?;
+            self.write_known_meta_and(
+                &key,
+                |m| m.flags = (m.flags | FLAG_ACCEPT_ONLY) & !FLAG_SWITCH_WAIT,
+                withdrawn.as_ref().map(|id| (withdrawal_key(&key), &id[..])),
+            )?;
+            crash_point("resolve_after_withdrawal");
             self.retire_unconfirmed_session(&key, "resolve")?;
         }
         self.update_known_meta(&key, |m| {
@@ -1259,6 +1294,7 @@ impl NetworkMessenger {
                 crate::network::far_wait_key(handle),
                 crate::failed_first::failed_first_key(&key),
                 switch_seen_key(&key),
+                withdrawal_key(&key),
                 crate::version_floor::version_floor_key(&key),
             ];
             also.extend(store.list_keys_with_prefix(&entry_namespace(&key))?);
@@ -1352,6 +1388,7 @@ impl NetworkMessenger {
         merge(report, self.sync());
 
         let mut started = false;
+        let owed = self.withdrawal_peers()?;
         for peer in &peers {
             let refresh = self.refresh(peer)?;
             let handle = handle_of(peer);
@@ -1381,6 +1418,11 @@ impl NetworkMessenger {
                 })?;
                 if waited {
                     self.forget_switch_seen(peer)?;
+                }
+                // The contact holds this session: the withdrawal of D1 is
+                // no longer owed.
+                if peers_session && owed.contains(peer) {
+                    self.forget_withdrawal(peer)?;
                 }
                 continue;
             }
@@ -1474,6 +1516,31 @@ impl NetworkMessenger {
         debug_assert_eq!(handle, handle_of(peer));
         let note = |m: &mut Meta| m.flags = (m.flags | FLAG_PEER_RESET) & !FLAG_RESTART;
         self.retire_session_texts(peer, "restart", Retire::Any, Some(&note))
+    }
+
+    /// The contact withdrew the handshake our responder session came from
+    /// (D1, `NetworkMessenger::take_withdrawal`): it resolved a conflict and
+    /// no longer holds that session, so nothing sent on it can be read
+    /// there. Gives our session up as `reset_session` does, with the request
+    /// to start again written in the transaction that removes it (texts
+    /// committed to it `NotDelivered`, abandoned, the session removed, a
+    /// handshake recorded beside it kept), and records for the user that the
+    /// session was started again from the contact's side (the banner of
+    /// `FLAG_PEER_RESET`). The conversation pass of `sync_conversations`,
+    /// after the fetch, then starts a new session, as after a reset; the
+    /// contact waits for one and accepts it. Every
+    /// step repeats safely after a crash: the notice stays on the relay
+    /// until it is processed, and once the session is gone it finds nothing
+    /// to act on; the contact resends it while it holds no session.
+    pub(super) fn accept_withdrawal(&self, peer: &[u8; 32], handle: u64) -> Result<(), CoreError> {
+        debug_assert_eq!(handle, handle_of(peer));
+        let note = |m: &mut Meta| {
+            restart_requested(m);
+            m.flags |= FLAG_PEER_RESET;
+        };
+        self.retire_session_texts(peer, "withdrawn", Retire::Any, Some(&note))?;
+        crash_point("withdrawn_after_retire");
+        Ok(())
     }
 
     /// Gives up our session with `peer` (`retire_unconfirmed_session`,
@@ -1614,6 +1681,30 @@ impl NetworkMessenger {
 
     /// Whether `peer` is a contact; its meta changed by `f` if so.
     fn write_meta(&self, peer: &[u8; 32], f: impl FnOnce(&mut Meta)) -> Result<bool, CoreError> {
+        self.write_meta_and(peer, f, None)
+    }
+
+    /// As [`Self::update_known_meta`], and `also` (a key and its value)
+    /// written in the same transaction.
+    fn write_known_meta_and(
+        &self,
+        peer: &[u8; 32],
+        f: impl FnOnce(&mut Meta),
+        also: Option<(String, &[u8])>,
+    ) -> Result<(), CoreError> {
+        match self.write_meta_and(peer, f, also)? {
+            true => Ok(()),
+            false => Err(CoreError::UnknownContact),
+        }
+    }
+
+    /// [`Self::write_meta`], with `also` written in the same transaction.
+    fn write_meta_and(
+        &self,
+        peer: &[u8; 32],
+        f: impl FnOnce(&mut Meta),
+        also: Option<(String, &[u8])>,
+    ) -> Result<bool, CoreError> {
         let mut store = self.core.store.lock().map_err(|_| poisoned())?;
         let tx = store.transaction()?;
         if !pinned_in(&tx, peer)? {
@@ -1626,11 +1717,58 @@ impl NetworkMessenger {
         let before = meta.encode();
         f(&mut meta);
         let after = meta.encode();
-        if after != before {
-            tx.put(&meta_key(peer), &after)?;
+        if after != before || also.is_some() {
+            if after != before {
+                tx.put(&meta_key(peer), &after)?;
+            }
+            if let Some((key, value)) = also {
+                tx.put(&key, value)?;
+            }
             tx.commit()?;
         }
         Ok(true)
+    }
+
+    /// The withdrawal this device owes `peer` ([`withdrawal_key`]), if any.
+    pub(super) fn withdrawal(&self, peer: &[u8; 32]) -> Result<Option<[u8; 32]>, CoreError> {
+        let store = self.core.store.lock().map_err(|_| poisoned())?;
+        match store.get(&withdrawal_key(peer)) {
+            Ok(bytes) => Ok(<[u8; 32]>::try_from(bytes.as_slice()).ok()),
+            Err(StorageError::NotFound | StorageError::Decryption) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The contacts this device owes a withdrawal ([`withdrawal_key`]): one
+    /// listing of key names, nothing decrypted.
+    pub(super) fn withdrawal_peers(&self) -> Result<Vec<[u8; 32]>, CoreError> {
+        let store = self.core.store.lock().map_err(|_| poisoned())?;
+        let prefix = format!("{WITHDRAWAL_NAMESPACE}v1/");
+        Ok(store
+            .list_keys_with_prefix(WITHDRAWAL_NAMESPACE)?
+            .into_iter()
+            .filter_map(|k| {
+                let hex = k.strip_prefix(&prefix)?;
+                let mut peer = [0u8; 32];
+                if hex.len() != 64 {
+                    return None;
+                }
+                for (i, b) in peer.iter_mut().enumerate() {
+                    *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+                }
+                Some(peer)
+            })
+            .collect())
+    }
+
+    /// Deletes the withdrawal owed to `peer`: a session the contact holds
+    /// exists.
+    fn forget_withdrawal(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
+        let store = self.core.store.lock().map_err(|_| poisoned())?;
+        match store.delete(&withdrawal_key(peer)) {
+            Ok(()) | Err(StorageError::NotFound) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn entry(&self, peer: &[u8; 32], seq: u64) -> Result<Entry, CoreError> {

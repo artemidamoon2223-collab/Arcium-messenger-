@@ -814,6 +814,22 @@ impl ArciumCore {
         }
     }
 
+    /// Whether `identity` is the [`handshake_identity`] of the handshake
+    /// this device's latest responder session with `peer` came from (as
+    /// [`Self::is_accepted_handshake`], from the identity instead of the
+    /// handshake's bytes: what a withdrawal notice names).
+    pub(crate) fn accepted_handshake_is(&self, peer: &[u8; 32], identity: &[u8; 32]) -> Result<bool, CoreError> {
+        self.require_switched()?;
+        let store = self.store.lock().map_err(|_| CoreError::Storage {
+            msg: "mutex poisoned".into(),
+        })?;
+        match store.get(&accepted_handshake_key(peer)) {
+            Ok(bytes) => Ok(bytes.as_slice() == identity),
+            Err(StorageError::NotFound | StorageError::Decryption) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Whether `wire`, a message from `peer` that did not decrypt under this
     /// device's own session under `session_id`, authenticates as `peer`'s
     /// first message under a handshake recorded beside that session. X3DH
@@ -908,20 +924,47 @@ impl ArciumCore {
         handshake: &[u8],
         reason: RefusalReason,
     ) -> Result<Option<Vec<u8>>, CoreError> {
+        self.seal_refusal(initiator_dh_pk, handshake_hash(handshake), reason)
+    }
+
+    /// The withdrawal notice of D1 (reason 5 of `HANDSHAKE_REFUSAL_V1`,
+    /// the format note in `handshake.rs`): this device gave up its own
+    /// session with `peer_dh_pk` whose handshake has the
+    /// [`handshake_identity`] `identity`. Made with the same tag key as a
+    /// refusal by this device of a handshake from `peer_dh_pk`; the reason
+    /// byte, under the tag, tells the two apart. `None` if `peer_dh_pk` is
+    /// of low order.
+    pub(crate) fn make_withdrawal_notice(
+        &self,
+        peer_dh_pk: [u8; 32],
+        identity: [u8; 32],
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        self.seal_refusal(peer_dh_pk, identity, RefusalReason::Withdrawn)
+    }
+
+    /// `HANDSHAKE_REFUSAL_V1` from this device to `to_dh_pk` naming `named`
+    /// with `reason`: the fields (this device's key first, then `to_dh_pk`)
+    /// and their tag.
+    fn seal_refusal(
+        &self,
+        to_dh_pk: [u8; 32],
+        named: [u8; 32],
+        reason: RefusalReason,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
         let identity = self.require_identity()?;
-        let refuser_dh_pk = PublicKey::from(&identity.dh_key).to_bytes();
+        let own_dh_pk = PublicKey::from(&identity.dh_key).to_bytes();
         let refusal = HandshakeRefusal {
-            refuser_dh_pk,
-            initiator_dh_pk,
-            handshake_hash: handshake_hash(handshake),
+            refuser_dh_pk: own_dh_pk,
+            initiator_dh_pk: to_dh_pk,
+            handshake_hash: named,
             reason,
         };
         let fields = refusal.fields();
         let tag = core_crypto::refusal_mac::refusal_tag(
             &identity.dh_key,
-            &initiator_dh_pk,
-            &refuser_dh_pk,
-            &initiator_dh_pk,
+            &to_dh_pk,
+            &own_dh_pk,
+            &to_dh_pk,
             &fields,
         );
         Ok(tag.map(|tag| [&fields[..], &tag[..]].concat()))

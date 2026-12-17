@@ -197,7 +197,9 @@ fn an_old_session_message_arriving_with_the_restart_does_not_stop_it() {
 /// the other holds an established session the first cannot read. Before
 /// option B only deleting the contact on both devices ended it. A reset on
 /// the waiting device does: the other replaces its session on the first
-/// message of the new one.
+/// message of the new one. (Since D1 the waiting device's withdrawal ends
+/// it by itself, `tests::dead_end`; here the other device drops it, as a
+/// build before D1 does, so the dead end stays until the reset.)
 #[test]
 fn a_reset_ends_the_dead_end_of_a_false_conflict() {
     let relay = start_relay();
@@ -209,6 +211,7 @@ fn a_reset_ends_the_dead_end_of_a_false_conflict() {
         (&bob, &alice)
     };
     meet(g, s);
+    s.net.set_ignore_withdrawals(true);
     round(&[g, s]);
 
     // s starts a session while g is offline; its handshake and first

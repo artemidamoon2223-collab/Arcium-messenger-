@@ -293,7 +293,7 @@ pub(crate) fn has_low_order(pk: &PublicKey) -> bool {
 // 96   1  reason   1 = one-time prekey unavailable, 2 = one-time prekey
 //                  required (never sent since version 2, whose handshake
 //                  always names one), 3 = stale signed prekey, 4 =
-//                  unsupported version or suite
+//                  unsupported version or suite, 5 = withdrawn (below)
 // 97  32  tag      core_crypto::refusal_mac over bytes 0..97
 // ```
 //
@@ -302,6 +302,22 @@ pub(crate) fn has_low_order(pk: &PublicKey) -> bool {
 // could have made it alone. So a refusal, which anyone can elicit with a forged
 // handshake naming a contact, is no proof to a third party that the refuser
 // has that contact pinned (review finding F-144-1).
+//
+// Reason 5, the withdrawal notice (docs/PRE-CONFIRMATION-DESIGN.md, D1;
+// docs/NET-MESSAGING.md section 6): the sender gave up a session it had
+// started itself, on its user's conflict resolution, and tells the contact,
+// which may hold a responder session made from that session's handshake.
+// The same 129 bytes and the same tag key, with two fields read otherwise:
+// bytes 0..32 are always the sender and 32..64 always the receiver (for a
+// refusal, the refuser and the initiator of the named handshake; for a
+// withdrawal, the initiator of the named handshake and its responder), and
+// bytes 64..96 name the handshake by its `handshake_identity` (the value the
+// responder keeps for the handshake its session came from), not by its
+// sha256. The reason byte is under the tag, so a refusal cannot be read as
+// a withdrawal or the other way round; the two identity keys, in their
+// order, are both in the fields and in the tag key's info, so a notice
+// cannot be turned back to its sender. A build before reason 5 drops it as
+// one of unknown reason (`RefusalReason::from_byte`).
 
 /// The authenticated fields of `HANDSHAKE_REFUSAL_V1`.
 const REFUSAL_FIELDS_LEN: usize = 3 * 32 + 1;
@@ -320,6 +336,10 @@ pub(crate) enum RefusalReason {
     /// whole envelope body, fill included (`network::wire`,
     /// `Envelope::UnsupportedHandshake`).
     UnsupportedVersion = 4,
+    /// Not a refusal: the withdrawal notice of D1 (the format note above).
+    /// The sender gave up its own session whose handshake the notice names.
+    /// Never the reason of a refusal ([`Self::of`] does not yield it).
+    Withdrawn = 5,
 }
 
 impl RefusalReason {
@@ -348,6 +368,7 @@ impl RefusalReason {
             2 => Some(Self::OneTimePrekeyRequired),
             3 => Some(Self::StaleSignedPrekey),
             4 => Some(Self::UnsupportedVersion),
+            5 => Some(Self::Withdrawn),
             _ => None,
         }
     }

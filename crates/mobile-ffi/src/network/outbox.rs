@@ -27,7 +27,7 @@ impl NetworkMessenger {
     /// Whether `key` may be sent now: never sent in this process, or the
     /// wait after its last send passed. The wait is `retransmit_after` after
     /// the first send and doubles with each further one, up to the cap.
-    fn due(&self, key: &[u8; 32]) -> bool {
+    pub(super) fn due(&self, key: &[u8; 32]) -> bool {
         let cap = self.limits().retransmit_cap;
         let sent = self.last_sent.lock().expect("last_sent");
         sent.get(key)
@@ -45,12 +45,14 @@ impl NetworkMessenger {
 
     /// Drops the `last_sent` entries nothing reads any more (tracker R-22).
     /// Its two readers, [`Self::due`] and [`Self::was_sent`], only ask about
-    /// messages still in an outbox and about a session's own handshake: an
+    /// messages still in an outbox, about a session's own handshake, and
+    /// about a withdrawal still owed (D1): an
     /// acknowledged or abandoned message, a receipt (acknowledged as it is
-    /// sent) and anything of a contact without a session are never asked
-    /// about again. So an entry stays while its key is the id of a pending
-    /// outgoing message or the hash of the initiator handshake of a session
-    /// read here, and also when it was written after this pass began, by a
+    /// sent) and anything else of a contact without a session are never
+    /// asked about again. So an entry stays while its key is the id of a
+    /// pending outgoing message, the hash of the initiator handshake of a
+    /// session read here, or the handshake identity of a withdrawal owed,
+    /// and also when it was written after this pass began, by a
     /// send (possibly on a session created meanwhile) it may not have seen.
     pub(super) fn prune_sent(&self) -> Result<(), CoreError> {
         let since = Instant::now();
@@ -62,6 +64,13 @@ impl NetworkMessenger {
                 live.insert(<[u8; 32]>::from(Sha256::digest(&hs)));
             }
         }
+        // A withdrawal owed (D1, `send_withdrawals`), keyed by the handshake
+        // identity it names.
+        for peer in self.withdrawal_peers()? {
+            if let Some(identity) = self.withdrawal(&peer)? {
+                live.insert(identity);
+            }
+        }
         self.last_sent
             .lock()
             .expect("last_sent")
@@ -69,7 +78,7 @@ impl NetworkMessenger {
         Ok(())
     }
 
-    fn mark_sent(&self, key: [u8; 32]) {
+    pub(super) fn mark_sent(&self, key: [u8; 32]) {
         let mut sent = self.last_sent.lock().expect("last_sent");
         let sends = sent.get(&key).map_or(0, |(_, n)| *n);
         sent.insert(key, (Instant::now(), sends.saturating_add(1)));

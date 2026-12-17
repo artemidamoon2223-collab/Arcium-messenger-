@@ -283,6 +283,10 @@ pub struct NetworkMessenger {
     /// as the connection holds it.
     #[cfg(test)]
     pub(crate) last_deadline: Mutex<Option<Duration>>,
+    /// Test aid: drop every withdrawal notice of D1 as a build before it
+    /// does (it reads reason 5 as unknown).
+    #[cfg(test)]
+    ignore_withdrawals: std::sync::atomic::AtomicBool,
 }
 
 /// Time bounds of the network layer (docs/NET-MESSAGING.md, section 7).
@@ -715,6 +719,8 @@ impl NetworkMessenger {
             far_writes: std::sync::atomic::AtomicU32::new(0),
             #[cfg(test)]
             last_deadline: Mutex::new(None),
+            #[cfg(test)]
+            ignore_withdrawals: std::sync::atomic::AtomicBool::new(false),
             limits: Mutex::new(Limits::default()),
             resume: Mutex::new(Resume::default()),
         })
@@ -845,6 +851,17 @@ impl NetworkMessenger {
         };
     }
 
+    /// Test aid: drop withdrawal notices as a build before D1 does.
+    #[cfg(test)]
+    pub(crate) fn set_ignore_withdrawals(&self, ignore: bool) {
+        self.ignore_withdrawals.store(ignore, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn ignores_withdrawals(&self) -> bool {
+        self.ignore_withdrawals.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Test aid: the wait before a far skip ([`FAR_SKIP_WAIT`]).
     #[cfg(test)]
     pub(crate) fn set_far_skip_wait(&self, wait: Duration) {
@@ -962,6 +979,9 @@ impl NetworkMessenger {
         }
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
+        // After the mailbox: a session accepted from the contact in this
+        // round ends the withdrawal before it is sent again.
+        self.send_withdrawals(&mut conn, &budget, relay_refusals, report)?;
         self.commit_gone(report);
         let sessions = self.sessions()?;
         // The rekey of version 3: after this round's messages, before the

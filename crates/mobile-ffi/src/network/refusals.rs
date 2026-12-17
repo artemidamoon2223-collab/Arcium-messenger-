@@ -156,13 +156,106 @@ impl NetworkMessenger {
         failed.map_or(Ok(()), Err)
     }
 
+    /// Sends the withdrawals of D1 this device owes (`chat::withdrawal_key`):
+    /// to each contact it holds no session with, the notice that it gave up
+    /// its own session whose handshake the record names. On the schedule of
+    /// a retransmission (`due`, keyed by that handshake identity), so a
+    /// notice the relay lost, or one that reached the contact before it
+    /// held a session from that handshake, is sent again; not limited by
+    /// the refusal interval or queue. A contact the relay refused waits as
+    /// for any envelope; a failed connection ends the round, with nothing
+    /// lost (the record stays).
+    pub(super) fn send_withdrawals(
+        &self,
+        conn: &mut Connection,
+        budget: &Budget,
+        relay_refusals: &mut RelayRefusals,
+        report: &mut SyncReport,
+    ) -> Result<(), CoreError> {
+        let owed = self.withdrawal_peers()?;
+        if owed.is_empty() {
+            return Ok(());
+        }
+        let our = self.core.our_identity_pk()?;
+        for peer in owed {
+            if !budget.left() {
+                return Ok(());
+            }
+            if relay_refusals.recipients.contains(&peer) || self.held(&peer) {
+                continue;
+            }
+            // Only while this device holds no session with the contact: a
+            // session it holds now was either made from the contact's own
+            // handshake (the notice is no longer needed) or is one this device
+            // started since, whose handshake reaches the contact itself.
+            if self.core.has_session(handle_of(&peer))? {
+                continue;
+            }
+            let Some(identity) = self.withdrawal(&peer)? else {
+                continue;
+            };
+            if !self.due(&identity) {
+                continue;
+            }
+            let Some(notice) = self.core.make_withdrawal_notice(peer, identity)? else {
+                continue;
+            };
+            let env = Envelope::Refusal {
+                sender: our,
+                refusal: notice,
+            };
+            if self.send_to(conn, peer, env.encode(), relay_refusals)? {
+                self.mark_sent(identity);
+                report.published += 1;
+                crash_point("withdrawal_after_send");
+            }
+        }
+        Ok(())
+    }
+
+    /// Acts on a withdrawal notice of D1 from the pinned contact `peer`,
+    /// whose tag checked: the contact gave up its own session whose
+    /// handshake `named` identifies. It counts only while our session with
+    /// the contact is a responder session (we hold no handshake of our own)
+    /// made from exactly that handshake (`hsacc:`); then nothing we send on
+    /// it can be read there, and it is given up as a reset would
+    /// (`chat::accept_withdrawal`). Anything else is dropped and changes
+    /// nothing: a notice that arrives before we hold that session (the
+    /// contact sends it again), a replayed or late one after the session is
+    /// gone or replaced (the record names another handshake, or we hold a
+    /// session of our own), or one naming another handshake.
+    fn take_withdrawal(
+        &self,
+        peer: &[u8; 32],
+        named: &[u8; 32],
+        report: &mut SyncReport,
+    ) -> Result<(), CoreError> {
+        let handle = handle_of(peer);
+        #[cfg(test)]
+        if self.ignores_withdrawals() {
+            report.dropped += 1;
+            return Ok(());
+        }
+        let valid = self.core.has_session(handle)?
+            && self.core.initiator_handshake(handle)?.is_none()
+            && self.core.accepted_handshake_is(peer, named)?;
+        if !valid {
+            report.dropped += 1;
+            return Ok(());
+        }
+        self.accept_withdrawal(peer, handle)
+    }
+
     /// Acts on a refusal from the pinned contact `peer`. It counts only if
     /// its tag checks for the contact's pinned identity key and ours, it
     /// names those two keys, and it names the handshake of our own session with the
     /// contact, which nothing confirmed yet (for reason 4, by the hash of the
     /// handshake's whole envelope body). Then that session can never
     /// be accepted: it is given up and a new one started. Anything else is
-    /// dropped and changes nothing.
+    /// dropped and changes nothing. A withdrawal notice (reason 5, the same
+    /// format) goes to [`Self::take_withdrawal`] instead, and only there:
+    /// it never restarts a session as a refusal does, and a refusal never
+    /// gives up a session as a withdrawal does.
     pub(super) fn take_refusal(
         &self,
         peer: &[u8; 32],
@@ -176,6 +269,11 @@ impl NetworkMessenger {
         } else {
             None
         };
+        if let Some(r) = &opened {
+            if r.reason == RefusalReason::Withdrawn {
+                return self.take_withdrawal(peer, &r.handshake_hash, report);
+            }
+        }
         let valid = match opened {
             Some(r) => {
                 self.core.has_session(handle)?

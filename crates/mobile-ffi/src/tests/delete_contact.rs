@@ -87,7 +87,7 @@ fn remaining(d: &Device, other: &Device) -> Vec<String> {
     let mut out = Vec::new();
     for ns in [
         "contact:", "session:", "handle:", "hsout:", "hsin:", "hsacc:", "outbox:", "inbox:", "chat-meta:",
-        "chat-open:", "chat-o:", "chat-r:", "chat-i:", &entries,
+        "chat-open:", "chat-o:", "chat-r:", "chat-i:", "withdraw:", &entries,
     ] {
         out.extend(
             store

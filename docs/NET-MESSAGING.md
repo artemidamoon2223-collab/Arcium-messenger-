@@ -1168,10 +1168,10 @@ conflict (section 10, "Conflict"; section 8).
   at most 5 minutes; in memory, keyed by the handshake identity, so a
   restart sends it at once), not on the refusal interval. Before the
   mailbox, because the round may then accept a session the contact has
-  already given up (a late copy of its handshake), which ends the record
-  while the contact may still hold the session the notice names. A relay
-  refusal and a broken connection are handled as for any envelope; the
-  record stays. A notice is the same bytes each time, so the relay keeps
+  already given up (a late copy of its handshake), after which it holds a
+  session and sends no notice, while the contact may still hold the
+  session the notice names. A relay refusal and a broken connection are
+  handled as for any envelope; the record stays. A notice is the same bytes each time, so the relay keeps
   one copy of it. The record is deleted once this device holds a session
   the contact authenticated a message on (the contact's session accepted
   here, or a later session of this device the contact confirmed), and

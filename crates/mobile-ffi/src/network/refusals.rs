@@ -162,11 +162,11 @@ impl NetworkMessenger {
     /// whose handshake the record names. Called before the round reads the
     /// mailbox, so a notice goes out even when the round then accepts a
     /// session the contact had already given up (a late copy of its
-    /// handshake), which ends the record. On the schedule of a
-    /// retransmission (`due`, keyed by that handshake identity), so a
-    /// notice the relay lost, or one that reached the contact before it
-    /// held a session from that handshake, is sent again; not limited by
-    /// the refusal interval or queue. A contact the relay refused waits as
+    /// handshake), after which it holds a session and sends none. On the
+    /// schedule of a retransmission (`due`, keyed by that handshake
+    /// identity), so a notice the relay lost, or one that reached the
+    /// contact before it held a session from that handshake, is sent
+    /// again; not limited by the refusal interval or queue. A contact the relay refused waits as
     /// for any envelope; a failed connection ends the round, with nothing
     /// lost (the record stays).
     pub(super) fn send_withdrawals(
@@ -188,10 +188,12 @@ impl NetworkMessenger {
             if relay_refusals.recipients.contains(&peer) || self.held(&peer) {
                 continue;
             }
-            // Not while this device holds a session with the contact: one
-            // made from the contact's handshake (accepted in an earlier round)
-            // is about to end the record, and one of its own it started only
-            // after a reset, which ends the wait.
+            // Not while this device holds a session with the contact: the
+            // one the record names, not yet removed after a crash (the
+            // contact may still confirm it); one made from the contact's
+            // handshake, accepted in an earlier round (a message of the
+            // contact on it ends the record); or one of its own, started
+            // only after a reset, which ends the wait.
             if self.core.has_session(handle_of(&peer))? {
                 continue;
             }

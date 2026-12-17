@@ -488,8 +488,10 @@ fn a_forged_notice_changes_nothing() {
 
 /// A withdrawal and a refusal share a format and a key (the refusal MAC of
 /// the ordered pair), and cannot pass for each other or be returned to
-/// their sender: the reason byte is under the tag, and the tag binds the
-/// sender and the receiver, in that order.
+/// their sender: the reason byte is under the tag; the fields name the
+/// sender and the receiver, which `open` checks against the pinned key and
+/// its own, and the tag covers them. (That the tag key's info orders the
+/// two keys is tested in `core_crypto::refusal_mac`.)
 #[test]
 fn a_withdrawal_and_a_refusal_cannot_pass_for_each_other() {
     let relay = start_relay();
@@ -504,6 +506,13 @@ fn a_withdrawal_and_a_refusal_cannot_pass_for_each_other() {
     assert_eq!(opened.handshake_hash, named);
     // Returned to its sender, as from B: the fields name A as the sender.
     assert_eq!(a.core.open_handshake_refusal(&notice, &key(&b)).unwrap(), None);
+    // Its fields swapped to name B as the sender, the tag kept: the tag
+    // covers the fields.
+    let mut swapped = notice.clone();
+    swapped[..32].copy_from_slice(&key(&b));
+    swapped[32..64].copy_from_slice(&key(&a));
+    assert_eq!(a.core.open_handshake_refusal(&swapped, &key(&b)).unwrap(), None);
+    assert_eq!(b.core.open_handshake_refusal(&swapped, &key(&a)).unwrap(), None);
     // Its reason turned into a refusal's, and a refusal's into 5.
     for reason in 1..=4u8 {
         let mut flipped = notice.clone();
@@ -723,4 +732,50 @@ fn process_death_at_each_new_step_repeats_safely() {
         );
         relay.stop();
     }
+}
+
+/// A dies after the withdrawal is recorded but before its session goes,
+/// and the user does not resolve again. While A still holds the session
+/// the record names, no notice is sent: B, which accepts that session,
+/// keeps it, its text on it is delivered, and the record ends once A reads
+/// B on it (the conflict clears by itself, as before D1).
+#[cfg(unix)]
+#[test]
+fn no_notice_while_the_session_it_names_is_still_held() {
+    use super::network_crash::run_child;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = established(&addr);
+    a.net.reset_session(b.pk.clone()).unwrap();
+    b.net.reset_session(a.pk.clone()).unwrap();
+    round(&[&b]);
+    let held = take(&relay, &addr, &a, any);
+    b.net.reset_session(a.pk.clone()).unwrap();
+    round(&[&a]);
+    let hs = a.core.initiator_handshake(handle(&b)).unwrap().unwrap();
+    for env in held {
+        inject(&addr, &a, env);
+    }
+    round(&[&a]);
+    assert_eq!(session(&a, &b), ChatSessionState::Conflict { can_resolve: true });
+    run_child(&a, &addr, "resolve", Some("resolve_after_withdrawal"), &b.pk);
+    let a = a.restart(&addr);
+    assert_eq!(owed(&a, &b), Some(crate::handshake_identity(&hs).to_vec()));
+    assert_eq!(a.core.initiator_handshake(handle(&b)).unwrap(), Some(hs), "still held");
+
+    round(&[&a]);
+    assert!(notices(&relay, &b).is_empty(), "nothing while A holds the session");
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Established);
+    say(&b, &a, "b1", "on A's session");
+    for _ in 0..3 {
+        round(&[&a]);
+        assert!(notices(&relay, &b).is_empty(), "still nothing");
+        round(&[&b]);
+    }
+    assert_eq!(owed(&a, &b), None, "A read B on the session the record named");
+    assert!(!b.net.conversation(a.pk.clone()).unwrap().peer_reset);
+    assert!(chat(&b, &a).contains(&(true, S::Delivered, "on A's session".into())));
+    both_talk(&a, &b, "after");
+    relay.stop();
 }

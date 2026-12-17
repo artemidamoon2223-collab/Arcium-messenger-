@@ -944,9 +944,10 @@ impl NetworkMessenger {
         // only a published one ages into rotation (tracker R-6).
         self.put_bundle(&mut conn)?;
         self.publish_pending(&mut conn, &sessions, &budget, relay_refusals, report)?;
-        // Before the mailbox: a late copy of a session the contact gave up,
-        // accepted below, ends the withdrawal, and the contact may hold the
-        // session the notice names all the same.
+        // Before the mailbox: once a late copy of a session the contact gave
+        // up is accepted below, this device holds a session and sends no
+        // notice, while the contact may hold the session it names all the
+        // same.
         self.send_withdrawals(&mut conn, &budget, relay_refusals, report)?;
 
         let our = self.core.our_identity_pk()?;

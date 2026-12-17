@@ -211,6 +211,10 @@ fn the_namespace_table_is_the_designs() {
         ("switch/v2", Kept),
         ("switch/v3", New),
         ("vfloor:", New),
+        // The withdrawal owed after a conflict resolution (D1,
+        // docs/NET-MESSAGING.md section 6, reason 5), written only by a
+        // build with it.
+        ("withdraw:", New),
     ]
     .into_iter()
     .collect();
@@ -238,6 +242,7 @@ fn the_namespace_table_is_the_designs() {
         (switch_seen_key(&peer), "switchseen:"),
         (crate::failed_first::EARLY_ROTATION_KEY.to_string(), "prekeys/early-rotation"),
         (crate::version_floor::version_floor_key(&peer), "vfloor:"),
+        (crate::network::chat::withdrawal_key(&peer), "withdraw:"),
     ] {
         assert!(key.starts_with(ns), "{key}");
         assert_eq!(fate_of(&key), table[ns], "{key}");

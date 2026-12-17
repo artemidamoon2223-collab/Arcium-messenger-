@@ -1,0 +1,94 @@
+(* D1 withdrawal notice and the handshake refusal (docs/NET-MESSAGING.md,
+   section 6; crates/mobile-ffi/src/handshake.rs; core_crypto::refusal_mac).
+
+   Both are HANDSHAKE_REFUSAL_V1: fields (sender key, receiver key, the named
+   handshake, reason) and a MAC over them, keyed by HKDF over the X25519 of
+   the two identity keys with info label || sender || receiver. A refusal
+   (reasons 1 to 4) goes from the responder of a handshake to its
+   initiator; a withdrawal (reason 5) from the initiator of a handshake to
+   its responder. One key per ordered pair, so "A refuses B's handshake"
+   and "A withdraws its handshake to B" share a key; only the reason byte,
+   under the MAC, tells them apart.
+
+   Conservative on purpose: a responder "holds a session" from any
+   handshake the network gives it, and the refusal and the withdrawal name
+   a handshake by the same value (the code uses sha256 for a refusal and
+   handshake_identity for a withdrawal, which only separates them more).
+   Each honest party also talks to peers whose keys the attacker chooses.
+
+   Expected: all four correspondences true; the identity secrets secret. *)
+
+free c: channel.
+
+type exponent.
+type G.
+type key.
+
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+const label: bitstring.
+fun kdf(G, bitstring): key.
+fun mac(key, bitstring): bitstring.
+
+const reasonRefused: bitstring.
+const reasonWithdrawn: bitstring.
+
+free a, b: exponent [private].
+
+event Withdrew(G, G, bitstring).    (* sender, receiver, handshake *)
+event GaveUp(G, G, bitstring).      (* responder, sender, handshake *)
+event Refused(G, G, bitstring).     (* refuser, initiator, handshake *)
+event TookRefusal(G, G, bitstring). (* initiator, refuser, handshake *)
+
+letfun notice(x: exponent, peer: G, h: bitstring, r: bitstring) =
+  let own = exp(g, x) in
+  (own, peer, h, r, mac(kdf(exp(peer, x), (label, own, peer)), (own, peer, h, r))).
+
+(* The holder of x opens a notice from peer to itself. *)
+letfun valid(x: exponent, peer: G, h: bitstring, r: bitstring, t: bitstring) =
+  let own = exp(g, x) in
+  t = mac(kdf(exp(peer, x), (label, peer, own)), (peer, own, h, r)).
+
+let Initiator(x: exponent, peer: G) =
+  new h: bitstring;
+  out(c, h);
+  (
+    (* its user resolves a conflict: the session is given up *)
+    event Withdrew(exp(g, x), peer, h);
+    out(c, notice(x, peer, h, reasonWithdrawn))
+  ) | (
+    (* or the peer refuses the handshake *)
+    in(c, (=peer, =exp(g, x), =h, =reasonRefused, t: bitstring));
+    if valid(x, peer, h, reasonRefused, t) then
+    event TookRefusal(exp(g, x), peer, h)
+  ).
+
+let Responder(x: exponent, peer: G) =
+  in(c, h: bitstring);
+  (
+    event Refused(exp(g, x), peer, h);
+    out(c, notice(x, peer, h, reasonRefused))
+  ) | (
+    (* holds a responder session made from h *)
+    in(c, (=peer, =exp(g, x), =h, =reasonWithdrawn, t: bitstring));
+    if valid(x, peer, h, reasonWithdrawn, t) then
+    event GaveUp(exp(g, x), peer, h)
+  ).
+
+query h: bitstring; event(GaveUp(exp(g, b), exp(g, a), h)) ==> event(Withdrew(exp(g, a), exp(g, b), h)).
+query h: bitstring; event(GaveUp(exp(g, a), exp(g, b), h)) ==> event(Withdrew(exp(g, b), exp(g, a), h)).
+query h: bitstring; event(TookRefusal(exp(g, a), exp(g, b), h)) ==> event(Refused(exp(g, b), exp(g, a), h)).
+query h: bitstring; event(TookRefusal(exp(g, b), exp(g, a), h)) ==> event(Refused(exp(g, a), exp(g, b), h)).
+query attacker(a).
+query attacker(b).
+
+process
+  out(c, exp(g, a)); out(c, exp(g, b));
+  (
+      (!Initiator(a, exp(g, b))) | (!Responder(a, exp(g, b)))
+    | (!Initiator(b, exp(g, a))) | (!Responder(b, exp(g, a)))
+    | (!in(c, p: G); Initiator(a, p)) | (!in(c, p: G); Responder(a, p))
+    | (!in(c, p: G); Initiator(b, p)) | (!in(c, p: G); Responder(b, p))
+  )

@@ -1,0 +1,35 @@
+# notice.pv
+RESULT event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is true.
+RESULT event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is true.
+RESULT event(TookRefusal(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Refused(exp(g,b[]),exp(g,a[]),h_16)) is true.
+RESULT event(TookRefusal(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Refused(exp(g,a[]),exp(g,b[]),h_16)) is true.
+RESULT not attacker(a[]) is true.
+RESULT not attacker(b[]) is true.
+# notice-once.pv
+RESULT inj-event(GaveUp(exp(g,b[]),exp(g,a[]),h_8)) ==> inj-event(Withdrew(exp(g,a[]),exp(g,b[]),h_8)) is true.
+RESULT inj-event(GaveUp(exp(g,a[]),exp(g,b[]),h_8)) ==> inj-event(Withdrew(exp(g,b[]),exp(g,a[]),h_8)) is true.
+# control-no-roles.pv
+RESULT event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT event(TookRefusal(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Refused(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT event(TookRefusal(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Refused(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT not attacker(a[]) is true.
+RESULT not attacker(b[]) is true.
+# control-reason-unmaced.pv
+RESULT event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT event(TookRefusal(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Refused(exp(g,b[]),exp(g,a[]),h_16)) is true.
+RESULT event(TookRefusal(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Refused(exp(g,a[]),exp(g,b[]),h_16)) is true.
+RESULT not attacker(a[]) is true.
+RESULT not attacker(b[]) is true.
+# control-key-stolen.pv
+RESULT event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT event(TookRefusal(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Refused(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT event(TookRefusal(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Refused(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT not attacker(b[]) is true.
+# control-replayed-handshake.pv
+RESULT inj-event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> inj-event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is false.
+RESULT (but event(GaveUp(exp(g,b[]),exp(g,a[]),h_16)) ==> event(Withdrew(exp(g,a[]),exp(g,b[]),h_16)) is true.)
+RESULT inj-event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> inj-event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is false.
+RESULT (but event(GaveUp(exp(g,a[]),exp(g,b[]),h_16)) ==> event(Withdrew(exp(g,b[]),exp(g,a[]),h_16)) is true.)

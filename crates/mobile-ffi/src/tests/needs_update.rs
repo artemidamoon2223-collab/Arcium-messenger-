@@ -121,10 +121,11 @@ fn bundle_of_version(owner: &Device, version: u8) -> Vec<u8> {
     b
 }
 
-/// Reason 4 opens like reasons 1 to 3; reasons 0 and 5 do not, whatever the
-/// tag.
+/// Reason 4 opens like reasons 1 to 3, and so does reason 5 (the
+/// withdrawal notice of D1, `tests::dead_end`); reasons 0, 6 and 255 do
+/// not, whatever the tag.
 #[test]
-fn refusal_reason_4_opens_and_0_and_5_do_not() {
+fn refusal_reasons_4_and_5_open_and_0_and_6_do_not() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (bob, carol) = (Device::new(&addr, 2), Device::new(&addr, 3));
@@ -138,11 +139,11 @@ fn refusal_reason_4_opens_and_0_and_5_do_not() {
     let opened = carol.core.open_handshake_refusal(&made, &key(&bob)).unwrap().expect("reason 4 opens");
     assert_eq!(opened.reason, crate::RefusalReason::UnsupportedVersion);
     assert_eq!(opened.handshake_hash, crate::handshake_hash(&body));
-    for reason in 1..=4u8 {
+    for reason in 1..=5u8 {
         let r = tagged(&bob, &carol, &fields(&bob, &carol, &[7; 32], reason));
         assert!(carol.core.open_handshake_refusal(&r, &key(&bob)).unwrap().is_some(), "reason {reason}");
     }
-    for reason in [0u8, 5, 6, 255] {
+    for reason in [0u8, 6, 255] {
         let r = tagged(&bob, &carol, &fields(&bob, &carol, &[7; 32], reason));
         assert_eq!(carol.core.open_handshake_refusal(&r, &key(&bob)).unwrap(), None, "reason {reason}");
     }

@@ -169,6 +169,10 @@ pub(crate) const STORE_NAMESPACES: &[(&str, Fate)] = &[
     // New in the sense of this table: the version-2 build carried the code
     // but, knowing one version only, wrote no such record.
     (crate::version_floor::VERSION_FLOOR_NAMESPACE, Fate::New),
+    // The withdrawal owed to a contact after a conflict resolution (D1,
+    // `chat::withdrawal_key`): written only by a build with D1, after the
+    // switch.
+    (network::chat::WITHDRAWAL_NAMESPACE, Fate::New),
 ];
 
 /// The namespaces the switch deletes besides the messaging records'

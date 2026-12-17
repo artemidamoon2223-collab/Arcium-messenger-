@@ -45,6 +45,7 @@ F-17 additionally keeps its own 2026-07-28 closure record, with a re-check note 
 **H-7's G-2 item narrowed and R-9's "delete for everyone" named apart, 2026-12-15 against `main` @ `963b24b`** (PRs #322–#328; see "Update 2026-12-15: G-2 tests and a design for delete for everyone"): no status changed and no earlier row was changed beyond a dated note.
 **R-54 … R-81 added 2026-12-15 against `main` @ `78e6f0d`** (PRs #329–#335 and #337, the attack-surface review; see "Update 2026-12-15: attack-surface review, R-54 … R-81"), with the Owner's decisions on R-56, R-58, R-61 and R-68, a note on R-43 and a dated note on F-4; no earlier row was changed beyond a dated note.
 **R-82 and R-83 added 2026-12-15 against `main` @ `96cefa8`** (from the PSI query-integrity design of draft PR #340, head `66035d1`; see "Update 2026-12-15: PSI query integrity, R-82 and R-83"), with the Owner's choice of that design's fix and a dated note on F-4; no earlier row was changed beyond a dated note.
+**R-84 added 2026-12-17 against `main` @ `0db50bf`** (from the ProVerif re-run of PR #344; see "Update 2026-12-17: ProVerif re-run, R-84"), with a dated note in the 2026-12-09 section's item on #304 and #307 (findings N1 to N7); no earlier row was changed beyond a dated note.
 
 ## What this file is — and is not
 
@@ -2444,6 +2445,8 @@ Not rows:
   R-9 note (G2); N1 is G3; N3 and N7 are limits the design states, recorded here only through 1.2 K-6's remains
   and R-40's limits; N4 (key-compromise impersonation needs only the signed-prekey secret) and N6 (type bytes name
   the algorithm, roles are positional) are design text. The models' results were not re-run here.
+  *(Note 2026-12-17: they were run again on 2026-12-15 and 2026-12-16 (PR #344), and N7 has a row since: R-84, in
+  "Update 2026-12-17: ProVerif re-run, R-84".)*
 - Text outside this file that is out of date at `7c42668`: the module comment of `crates/core-crypto/src/x3dh_v2.rs:5-8`
   still says that nothing outside `core-crypto` calls it; `crates/relay/src/protocol.rs:143` still calls the
   204-byte version-1 bundle today's; `docs/NET-MESSAGING.md` still describes version 1 for the first contact, as
@@ -2778,6 +2781,50 @@ Not rows:
   has five `#[test]` functions) is left for a later update.
 - Not established: anything at runtime; the on-chain Arcium program and node software beyond the published client
   libraries and IDL; arcium 0.20, which was a release candidate (0.20.0-rc.2) when read.
+
+## Update 2026-12-17: ProVerif re-run, R-84 (`main` @ `0db50bf`)
+
+**Snapshot:** `main` @ `0db50bf87e84184415a281f2be97f6905e1845d7`, the merge of PR #344. This section records one
+thing: what the ProVerif re-run of PR #344 showed about finding N7 of `docs/PQ-HANDSHAKE-V2-DESIGN.md` (section 9),
+as one new row, R-84, and a dated note where the 2026-12-09 section says the models were not re-run. It is not a
+reconciliation: the other PRs merged after the previous section's snapshot `96cefa8` (#341, which added that section;
+#336, #338, #340, #342, #343) were not read for it.
+Every `path:line` below was read at `0db50bf`. Nothing was run for this section beyond reading, `grep` and `git`.
+
+**Sources other than the code.** The "Re-run" sections of `docs/pq-handshake-v2-proverif/README.md` and
+`docs/pq-rekey-v3-models/README.md` (PR #344): the Builder chat "Arcium 1.16" ran the 27 and the 10 `.pv` files
+again with ProVerif 2.05 on 2026-12-15 and 2026-12-16. The Owner's decision Р92 а of 2026-12-16, to record the
+`s_fs.pv` result as a new result (journal entry D-422 on the `continuity` branch, not in this repository's tree), and
+the Owner's instruction of 2026-12-17 to record it here, the severity being the Builder's proposal. PR #345 (open
+when this was written) rewrites the design's item N7 by the same results; this section cites the design as it
+stands at `0db50bf` and does not rely on that PR.
+
+**Runtime evidence.** That re-run only, `RUNTIME_VERIFIED` by that chat and restated here from the README, not run
+again: `s_fs.pv` and `s_hndl.pv` each finished with `RESULT not attacker_p1(secretI[]) is false.` and
+`RESULT not attacker_p1(secretR[]) is true.`; the research chat's runs of both had not finished (`RESULTS.txt` has no
+line for them). The tool's raw output, with the attack it printed, is not in the repository: the README gives the
+`RESULT` lines and the Builder's reading of the attack. These are results in a symbolic model with perfect
+primitives, and the models are of the design, not of the code.
+
+**What else the re-run showed** (no row): every `RESULT` line that the two `RESULTS.txt` files record came out
+again, so the 2026-12-09 section's "The models' results were not re-run here" no longer holds. Seven files of the
+version-2 set still give no result within an hour each, among them the full-shape form of "the responder accepts
+only a session the initiator started" (`a_q2.pv`). `n_ctrl.pv`, a control, finished and broke nothing.
+
+**Status changes.** New row R-84, **OPEN**. It opens the limit that R-40's "Limits of the fix" names (N7); R-40 stays
+FIXED. No other row changes.
+
+### New rows
+
+| ID | Sev | Item | Anchor (`main` @ `0db50bf`) | Label |
+|----|-----|------|-----------------------------|-------|
+| **R-84** (N7 of `docs/PQ-HANDSHAKE-V2-DESIGN.md`, with what the re-run adds) | LOW (this file's estimate; the design does not rate N7) | **With a pinned card whose signing key is not the contact's, every text the user sends to that contact before the session is confirmed can be read later: with a quantum computer, or, without one, after a theft of the contact's identity secret.** A device that has pinned a card with the contact's X25519 key and someone else's Ed25519 key accepts a prekey bundle signed by that someone: the bundle's two identity keys equal the pinned card and its signature verifies under the pinned key. The bundle's signed prekey, one-time prekey and PQ prekey can then all be the attacker's. The device stores the session and sends its handshake and its texts under the root key it derives. No confirmed session results (`a_q3.pv`) and the texts cannot be read then (`m1_base.pv`). They can be read later by whoever made the bundle and kept the traffic: (a) with a quantum computer, which the design stated as an inference and ProVerif now reports (`s_hndl.pv`: every classical secret published later, not the PQ seed); (b) new, without one, once the contact's X25519 identity secret is stolen (`s_fs.pv`: the identity and signing secrets of both sides published later, no prekey or ephemeral secret). With prekeys of the attacker's own in the bundle, three of the root key's four X25519 terms and the KEM secret come from the attacker's secrets, and the fourth is the device's ephemeral key with the contact's identity key (in the attack ProVerif printed, the bundle's two X25519 prekeys are the contact's identity key itself, and every term can be computed from that one secret). So for these texts the handshake gives no forward secrecy against that attacker. **Bounds:** only what the user sends while that session is unconfirmed. That is not a fixed number of texts: this build holds no session before confirmation and sends every pending text of an unconfirmed session, the contact never confirms this one, and a relay that drops the handshake or the contact's refusal, which need (2) already supposes, keeps it unconfirmed until the user gives the session up. The contact's own data stays secret in both files, and with genuine cards pinned both sides' data stays secret under the same later publications (`l_fs.pv`, `l_hndl.pv`). **It needs all of:** (1) the wrong card pinned; (2) the attacker's bundle handed to the device in place of the contact's, which takes the relay (its operator, or whoever holds its TLS key), because a production connection is pinned to the relay's key and a bundle is stored only from a connection authenticated as its owner (a development relay without keys, which only debug builds accept, has no authentication); (3) later, a quantum computer or the contact's identity secret. **Why LOW:** comparing fingerprints prevents (1): the fingerprint is a hash of the whole card, the application pins a card only after the user marks the fingerprints as matching (it cannot check that they were compared), and while the genuine card is pinned, until the user deletes the contact, a card with another signing key is refused. A card has no signature and nothing else that ties its two keys together, so whoever can do (1) can replace both keys instead (any key publishes a bundle for itself), and then holds the sessions the user starts with that card and reads them at once, without (2) or (3): this route gives that attacker less, and later. And the contact never accepts the session (`a_q3.pv`), so no conversation results and nothing the contact writes is exposed. **Status: OPEN.** The design calls it a condition (a card has to be verified whole) and proposes no change; no fix is designed, and no Owner decision to accept it is recorded. The application speaks version 3, whose first contact is version 2's with its own version bytes and labels (`docs/PQ-REKEY-V3-DESIGN.md`, section 4.1; `crates/mobile-ffi/src/handshake.rs:37`); the code anchors are the path version 3 uses. | `crates/mobile-ffi/src/lib.rs:430-434` (the card is looked up by the bundle's X25519 key, its signing key compared), `:457` (`x3dh_initiate_for`); `crates/mobile-ffi/src/network/outbox.rs:146-185` (an unconfirmed session: the handshake, then every pending text; the hold `:174`, `:184`), `docs/NET-MESSAGING.md:17-20` (no session is held in this build); `crates/core-crypto/src/x3dh_v2.rs:565-590` (`x3dh_initiate_for`: both keys against the pinned card `:574-578`, the signature `:579`, the four terms `:584-587`, encapsulation to the bundle's PQ prekey `:590`); `crates/mobile-ffi/src/contacts.rs:19`, `:52-65` (a card: a version byte and two keys), `:85-90` (the fingerprint hashes the whole card), `:139-143` (another card for a pinned X25519 key refused); `android/app/src/main/kotlin/com/arcium/messenger/ui/contacts/AddContactViewModel.kt:34-35`, `:101` (pinned only after the user's confirmation), `:105` (the application's only call that pins a card); `docs/NET-MESSAGING.md:143-144` (PUT_BUNDLE needs AUTH for the owner), `:44-45` (TLS to the relay's pinned key), `:49-52` (the development relay: no TLS, no authentication, debug builds only); `crates/mobile-ffi/src/network/chat.rs:1245-1255` (`delete_contact` removes the card); `docs/pq-handshake-v2-proverif/s_fs.pv:71`, `s_hndl.pv:41`, `:57`, `:71` (what each publishes in phase 1), `README.md` ("Re-run"; the `Results` table for `a_q3.pv`, `m1_base.pv`, `l_fs.pv`, `l_hndl.pv`); `docs/PQ-HANDSHAKE-V2-DESIGN.md:497-508` (N7 as it stands) | `RUNTIME_VERIFIED` (the two results, in the symbolic model, by the run of PR #344; also `a_q3.pv`, `m1_base.pv` (its first query), `l_fs.pv`, `l_hndl.pv`, as `RESULTS.txt` records and that run repeated); `SOURCE_VERIFIED` (the code's checks, the card, the fingerprint, the refusal, what an unconfirmed session sends); `INFERRED`: that the printed attack is this card and needs the contact's identity secret alone (the Builder's reading of the attack in the tool's output, which is not in the repository; the fresh-context check of this section read that output and agrees; `s_fs.pv` publishes four secrets), that the code behaves as the model (no test pins such a card on an initiator), need (2) (read in `docs/NET-MESSAGING.md`, not in the relay's code), and the comparison with a card whose keys are both replaced |
+
+Not rows:
+
+- The other results of the re-run change no row: they repeat what was recorded, or are controls.
+- Not established: anything on a device or against the code; the models stop at the first contact (the README's
+  "What these models do not show").
 
 ---
 

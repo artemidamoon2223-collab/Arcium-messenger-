@@ -519,6 +519,14 @@ These notes arrive in the same PR that removes version 1 (step 3), so that
   fixed to the genuine ones both sides' data stays secret under the same
   later publications (`l_hndl.pv`, `l_fs.pv`).
 
+  "First texts" here is every text the user sends before the session is
+  confirmed, not a fixed number: the application sends each pending text
+  of an unconfirmed session (`crates/mobile-ffi/src/network/outbox.rs:146-185`
+  at `main` `0db50bf`; the hold before confirmation is inert in a build
+  that knows one version, `docs/NET-MESSAGING.md`, section 1), and with
+  such a card the contact never confirms. A relay that drops the
+  handshake or the contact's refusal keeps it that way (`INFERRED`).
+
   *What is the tool's and what is a reading.* The two `false` results are
   ProVerif's (`RUNTIME_VERIFIED` in the re-run of 2026-12-16,
   `pq-handshake-v2-proverif/README.md`, "Re-run"; the research chat's

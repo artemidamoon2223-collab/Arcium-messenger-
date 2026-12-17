@@ -528,7 +528,8 @@ with the same `pq_epoch`) held in every run, also in a variant with offers
 repeated as fast as every tick (section 12). The research chat reports that
 ProVerif proved, for two rekeys in a symbolic model, that the responder
 switches only to a secret and a root key the initiator switched to
-(section 12; not run here).
+(section 12; run again by the Builder on 2026-12-15 with the same result,
+`pq-rekey-v3-models/README.md`, "Re-run").
 
 **Why only the initiator offers.** A fresh secret from one side heals a past
 theft on either side, and with one offering side there are never two offers
@@ -913,8 +914,10 @@ its draft (2026-12-08). Both are in `pq-rekey-v3-models/`, unchanged.
 two rekeys in a row, no confirmation tag and no counter on the wire, the
 responder trying the mixing step and falling back. The KEM is weak on
 purpose (the secret does not depend on the public key). Not run by the
-Builder: every result below is the research chat's RUNTIME_VERIFIED and this
-repository's NOT_VERIFIED.
+Builder when this document was written. Run again on 2026-12-15 with
+ProVerif 2.05 built in the build sandbox: all ten files finished and every
+`RESULT` line equals the recorded one, so the results below are also the
+Builder's RUNTIME_VERIFIED (`pq-rekey-v3-models/README.md`, "Re-run").
 
 | Setting | Result reported |
 |---|---|
@@ -1060,11 +1063,13 @@ through delivery receipts when the peer is silent: the row above.
   primitives, small thresholds, no far skip, no eviction of skipped keys, no
   crash, no store and one session. Together they cover the logic of the
   rules, not the algorithms, the libraries or code that does not exist.
-- **The ProVerif models were not run for this document** (ProVerif is not in
-  the build sandbox). Their results are the research chat's. They model the
-  switch at the step the answer arrives in, where the code can only switch
-  at the next step (section 5), and they do not contain the case the
-  responder's fallback exists for (section 12); the sketch models both.
+- **The ProVerif models were not run for this document**; their results
+  were the research chat's. They were run again on 2026-12-15, and every
+  `RESULT` line came out as recorded (`pq-rekey-v3-models/README.md`,
+  "Re-run"). They model the switch at the step the answer arrives in,
+  where the code can only switch at the next step (section 5), and they
+  do not contain the case the responder's fallback exists for (section
+  12); the sketch models both.
 - **The parts this design adds to the draft are in no model**: the carrier's
   acknowledgement and replacement, the clock, the handling of malformed
   blocks, the size rule on the envelope, the overdue rekey, the version

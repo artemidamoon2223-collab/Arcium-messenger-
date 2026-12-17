@@ -497,15 +497,94 @@ These notes arrive in the same PR that removes version 1 (step 3), so that
 - **The post-quantum protection rests on the pinned signing key (N7).** If a
   user pins a card whose DH key is the contact's and whose signing key is
   someone else's, that someone can present their own PQ prekey under a valid
-  signature. They cannot read the first texts today, and no full session
-  results (the real contact does not accept it), but with a quantum
-  computer later they can read those first texts. This is a condition of
-  the design, not a hole in it: a card has to be verified whole. The
-  fingerprint users compare covers both keys of the card
-  (`docs/NET-MESSAGING.md`, section 2), so comparing fingerprints catches
-  it. ProVerif found the substituted PQ prekey (`a_q4.pv`) and that no
-  confirmed session results (`a_q3.pv`); that the first texts become
-  readable later is inferred from that, not a result of the tool.
+  signature (`a_q4.pv`; with the contact's own signing key pinned they
+  cannot, `a_q4b.pv`). They cannot read the first texts today
+  (`m1_base.pv`), and no confirmed session results (`a_q3.pv`: the user's
+  side confirms only a session the contact accepted with the same keys,
+  and the contact accepts only under its own signing key). But the first
+  texts the user sends with that handshake become readable later, in two
+  ways:
+  - **(a) with a quantum computer later.** `s_hndl.pv`: once every
+    classical secret of both sides is published (identity, signing,
+    signed-prekey, one-time and ephemeral; not the PQ seed), the
+    initiator's first-flight data is not secret.
+  - **(b) without one, if identity secrets are stolen later.** `s_fs.pv`:
+    once the identity and signing secrets of both sides are published, and
+    no prekey or ephemeral secret, the initiator's first-flight data is
+    not secret. By the reading below, the contact's X25519 identity secret
+    alone is enough. So with such a card the first texts have no forward
+    secrecy either.
+
+  In both files the responder's data stays secret, and with both cards
+  fixed to the genuine ones both sides' data stays secret under the same
+  later publications (`l_hndl.pv`, `l_fs.pv`).
+
+  "First texts" here is every text the user sends before the session is
+  confirmed, not a fixed number: the application sends each pending text
+  of an unconfirmed session (`crates/mobile-ffi/src/network/outbox.rs:146-185`
+  at `main` `0db50bf`; the hold before confirmation is inert in a build
+  that knows one version, `docs/NET-MESSAGING.md`, section 1), and with
+  such a card the contact never confirms. A relay that drops the
+  handshake or the contact's refusal keeps it that way (`INFERRED`).
+
+  *What is the tool's and what is a reading.* The two `false` results are
+  ProVerif's (`RUNTIME_VERIFIED` in the re-run of 2026-12-16,
+  `pq-handshake-v2-proverif/README.md`, "Re-run"; the research chat's
+  runs of these two files had not finished, so until that re-run (a) was
+  an inference and (b) was stated nowhere in this repository). They hold
+  in the symbolic model
+  only, as the first item of this section says. ProVerif says that the
+  data is not secret and prints one attack for each file. The rest is the
+  Builder's reading of those two printed attacks, `INFERRED`: that the
+  attack is the card of this finding (the contact's DH key, the
+  attacker's signing key, and a bundle signed with that key that carries
+  the attacker's PQ prekey and, as signed and one-time prekey, the
+  contact's identity public key); and that, of everything published
+  later, the attack's final computation needs one secret only, the
+  contact's X25519 identity secret (the printed derivation also takes
+  the user's signing secret and, in `s_hndl.pv`, the ephemeral secret,
+  but only to rebuild values that were public anyway). Every X25519 term
+  of that root key is computed from that secret and public values, and
+  the KEM secret is the attacker's own. `s_fs.pv` itself publishes four
+  secrets; no model publishes that one alone. The code also allows a
+  bundle with prekeys of the attacker's own
+  (`crates/core-crypto/src/x3dh_v2.rs:584-590` at `main` `0db50bf`:
+  `SOURCE_VERIFIED` for the lines, `INFERRED` for the consequence, not
+  run): then three of the four X25519 terms and the KEM secret come from
+  the attacker's own secrets, and the fourth, the user's ephemeral key
+  with the card's DH key, needs the contact's identity secret. Either
+  bundle needs that one secret. Handing the user such a bundle takes the
+  relay (its operator, or whoever holds its TLS key): a production
+  connection is pinned to the relay's key, and a bundle is stored only
+  from a connection authenticated as its owner; on a development relay
+  without keys anyone can (`docs/NET-MESSAGING.md`, sections 1 and 3;
+  read in that document, not in the code).
+
+  This is a condition of the design, not a hole in it: a card has to be
+  verified whole. And it gives no more than replacing the whole card
+  does. Read in the code at `main` `0db50bf` (`SOURCE_VERIFIED`): a card
+  is a version byte and the two keys, with no signature and nothing else
+  that ties one key to the other (`crates/mobile-ffi/src/contacts.rs:19`,
+  `:32-38`, `:52-65`), and it reaches the user as text from outside the
+  application, which "proves nothing about who sent it"
+  (`android/app/src/main/kotlin/com/arcium/messenger/messaging/ContactCardText.kt:8`).
+  So whoever can put their signing key into a card can as easily put in
+  both keys (`INFERRED`), and needs no relay for it: any key publishes a
+  bundle for itself. Then the card names them as the contact: the
+  sessions the user starts with it are sessions with them, and they read
+  the first texts and everything after at once and can answer as the
+  contact, with no later theft and no quantum computer (`INFERRED` from
+  the card being the only key material a user holds for a contact,
+  `docs/NET-MESSAGING.md`, section 2; not run). The protection against
+  both is the same. The fingerprint users compare is a hash of the whole
+  card, both keys (`contacts.rs:85-90`), so comparing fingerprints
+  catches either card; the application pins a card only after the user
+  has confirmed that the two fingerprints match
+  (`android/app/src/main/kotlin/com/arcium/messenger/ui/contacts/AddContactViewModel.kt:34-35`,
+  `:101`); and a card with the contact's DH key and another signing key
+  is refused while the genuine card is pinned (`contacts.rs:139-143`,
+  `ContactIdentityChanged`). A user who pins a card without comparing has
+  none of this, for either card.
 - **A relay can still prevent a session** (replaying an old bundle, dropping
   handshakes) and can stop a version-2 session from being made after the
   switch. It cannot make one weaker.

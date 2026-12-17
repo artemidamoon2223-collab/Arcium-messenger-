@@ -165,12 +165,15 @@ What it shows:
     stay secret. Neither the design nor `../SECURITY-FINDINGS.md` says this
     yet; that is a separate change, on the owner's word (owner's decision
     Р92 а, 2026-12-16).
+    *(Note 2026-12-17: the design's section 9, item N7, says it now; the
+    tracker is to be updated in a separate change.)*
   - `s_hndl.pv` (full shape; later, every classical secret is published),
     in 1,617 s: the initiator's data false, the responder's true, by the
     same trace. So the consequence of N7 that the design states (the
     first texts readable with a quantum computer later), and that its
     section 9 calls "inferred from that, not a result of the tool", is now
-    a result of the tool.
+    a result of the tool. *(Note 2026-12-17: section 9 now gives it as the
+    tool's result.)*
   - `s_hndl_seed.pv` (as `s_hndl.pv`, the PQ seeds published too), in
     1,603 s: both false, the expected control, as `l_hndl_seed.pv` in the
     two-party shape.
@@ -228,9 +231,13 @@ only, not the code; no model was changed or run for this. INFERRED:
   has no second version).
 - That the responder accepts only a session the initiator started
   (`n_q2*`), and the two "later compromise" properties, were proved only in
-  the two-party shape; in the full shape those queries timed out. The
-  converse, the initiator's confirmation (`a_q3.pv`), was proved in the full
-  shape.
+  the two-party shape. In the full shape the first of these still gives no
+  result within an hour (`a_q2.pv`), and the two "later compromise" files
+  finish since the re-run above (`s_fs.pv`, `s_hndl.pv`): the responder's
+  data stays secret, the initiator's does not (read from the printed
+  attack: by the card of finding N7).
+  The converse, the initiator's confirmation (`a_q3.pv`), was proved in the
+  full shape.
 - The control that should break without the PQ binding (`n_ctrl.pv`,
   `la_ctrl_nobind.pv`, `lq2_ctrl_nobind.pv`) did not finish or broke
   nothing, so it does not confirm that the binding queries can fail.

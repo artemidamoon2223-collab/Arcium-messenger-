@@ -328,13 +328,41 @@ fn a_notice_before_the_session_it_names_is_sent_again() {
     relay.stop();
 }
 
+/// As above, but B's handshake, sent again while B still held its session,
+/// is still in A's mailbox when B's user resets and B accepts A's given-up
+/// handshake. A's next round sends the notice before it reads the mailbox,
+/// then accepts that late copy of B's given-up session, which ends the
+/// record. B acts on the notice and starts again, and A takes B's new
+/// session as a restart of the one it holds.
+#[test]
+fn a_late_copy_of_the_contacts_given_up_session_does_not_stop_the_notice() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, to_b) = both_started_and_resolved(&relay, &addr);
+    round(&[&b]);
+    assert!(!relay.stored(&key(&a)).is_empty(), "B's handshake again, for A");
+    b.net.reset_session(a.pk.clone()).unwrap();
+    for env in to_b {
+        inject(&addr, &b, env);
+    }
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Established, "B took A's given-up session");
+    round(&[&a]);
+    assert_eq!(owed(&a, &b), None, "A took B's given-up session");
+    assert_eq!(notices(&relay, &b).len(), 1, "sent before the mailbox was read");
+    rounds(&[&b, &a], 6);
+    both_talk(&a, &b, "after");
+    relay.stop();
+}
+
 /// What D1 does not end (`docs/NET-MESSAGING.md` section 8): as above, but
-/// A accepts B's session (its handshake, sent again) before B's user resets
-/// it, and B then accepts A's given-up handshake. Each phone holds the
-/// session the other gave up, both show it established, and no text is
-/// read: A owes nothing (it holds a session B's message authenticated on),
-/// and B gave up its own session by a reset, which sends no notice. A
-/// reset on either phone ends it, as before D1.
+/// the notice does not reach B (the relay withholds it; with a real
+/// retransmission interval it may also simply not be due again in that
+/// round). Each phone holds the session the other gave up, both show it
+/// established, and no text is read: A owes nothing any more (it holds a
+/// session B's message authenticated on), and B gave up its own session by
+/// a reset, which sends no notice. A reset on either phone ends it, as
+/// before D1.
 #[test]
 fn two_given_up_sessions_held_crosswise_still_need_a_reset() {
     for who_resets in ["b", "a"] {
@@ -349,6 +377,7 @@ fn two_given_up_sessions_held_crosswise_still_need_a_reset() {
         round(&[&b]);
         round(&[&a]);
         assert_eq!(owed(&a, &b), None, "{who_resets}: A holds B's given-up session");
+        assert_eq!(take(&relay, &addr, &b, is_notice).len(), 1, "{who_resets}: withheld");
         say(&a, &b, "a1", "stuck a");
         say(&b, &a, "b1", "stuck b");
         rounds(&[&a, &b], 6);
@@ -568,6 +597,35 @@ fn a_build_that_drops_the_notice_stays_in_the_dead_end_until_a_reset() {
         both_talk(&a, &b, who_resets);
         relay.stop();
     }
+}
+
+/// A reset on the waiting phone ends the wait, and the notice with it: A's
+/// new session replaces the one B holds (option B). Were the notice still
+/// sent, B could read it before A's new handshake and start a session of
+/// its own beside A's, a conflict for the users to resolve again. The
+/// record stays until B holds A's new session.
+#[test]
+fn a_reset_on_the_waiting_phone_stops_the_notice() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = into_dead_end(&relay, &addr);
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Established);
+    round(&[&a]);
+    assert_eq!(take(&relay, &addr, &b, is_notice).len(), 1, "withheld so far");
+    round(&[&b]);
+    a.net.reset_session(b.pk.clone()).unwrap();
+    say(&a, &b, "a1", "after the reset");
+    round(&[&a]);
+    assert!(notices(&relay, &b).is_empty(), "no notice after the reset");
+    assert!(owed(&a, &b).is_some(), "kept until B holds A's new session");
+    let r = b.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    rounds(&[&a, &b], 4);
+    assert_eq!(owed(&a, &b), None);
+    assert!(chat(&a, &b).contains(&(true, S::Delivered, "after the reset".into())));
+    both_talk(&a, &b, "after");
+    relay.stop();
 }
 
 /// Deleting the contact deletes the withdrawal owed to it.

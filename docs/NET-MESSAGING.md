@@ -1161,18 +1161,28 @@ conflict (section 10, "Conflict"; section 8).
   of the notice and the refusal, with controls that fail when the roles or
   the reason byte are left out of the tag, is in
   `docs/withdrawal-notice-proverif/`.
-- Every round, after the mailbox and the refusals, the device sends the
-  notice to each contact it owes one and holds no session with, on the
+- Every round, before it reads the mailbox, the device sends the notice
+  to each contact it owes one, whose session it waits for
+  (`AwaitingPeerSession`) and holds no session with, on the
   retransmission schedule (`retransmit_after_ms`, doubling with each send,
   at most 5 minutes; in memory, keyed by the handshake identity, so a
-  restart sends it at once), not on the refusal interval. A relay refusal
-  and a broken connection are handled as for any envelope; the record
-  stays. A notice is the same bytes each time, so the relay keeps one copy
-  of it. The record is deleted once this device holds a session the
-  contact authenticated a message on (the contact's session accepted here,
-  or a later session of this device the contact confirmed), and with the
-  contact. While this device holds a session nothing confirmed yet, no
-  notice is sent: that session's own handshake reaches the contact.
+  restart sends it at once), not on the refusal interval. Before the
+  mailbox, because the round may then accept a session the contact has
+  already given up (a late copy of its handshake), which ends the record
+  while the contact may still hold the session the notice names. A relay
+  refusal and a broken connection are handled as for any envelope; the
+  record stays. A notice is the same bytes each time, so the relay keeps
+  one copy of it. The record is deleted once this device holds a session
+  the contact authenticated a message on (the contact's session accepted
+  here, or a later session of this device the contact confirmed), and
+  with the contact. A reset ends the wait, and the notice with it: the new
+  session's handshake replaces the session the contact holds (section 10,
+  "Reset"), while a notice the contact read first would make it start a
+  session of its own beside that one, a conflict to resolve again; the
+  record stays until the contact holds a session of this device. While
+  the device waits, it sends the notice at most once per 5 minutes for as
+  long as it waits, also when the contact holds no session or no longer
+  has this device as a contact.
 - The receiver acts on a notice only if its tag checks as a refusal's
   does, and its session with the sender is a responder session (it holds
   no handshake of its own) made from exactly the handshake the notice
@@ -1666,16 +1676,22 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   stays as before the notice; a relay can withhold any envelope); a
   contact on a build without the notice; a dead end reached before the
   resolving device ran a build with it (no withdrawal was recorded); and
-  two given-up sessions held
-  crosswise: the resolving device accepted the contact's session before
-  the contact gave it up by a reset, and the contact then accepted the
-  device's given-up handshake, so each holds the session the other gave
-  up, both show it established, and no text is read (a reset sends no
-  notice, and the device owes none once a message of the contact
-  authenticated on the session it holds;
-  `tests::dead_end::two_given_up_sessions_held_crosswise_still_need_a_reset`).
+  two given-up sessions held crosswise. The last: the resolving device
+  accepts a session the contact gave up by a reset (a late copy of its
+  handshake and first message is enough, whether the contact gave it up
+  before or after; so is one the relay replays), the contact accepts the
+  device's given-up handshake, and the notice does not reach the contact
+  while it holds that session (the relay withholds it, or it is not due
+  again before the device accepts the late copy). Then each holds the
+  session the other gave up, both show it established, and no text is
+  read: a reset sends no notice, and the device owes none once a message
+  of the contact authenticated on the session it holds
+  (`tests::dead_end::two_given_up_sessions_held_crosswise_still_need_a_reset`).
   In each the way out is a reset on either device, or deleting the
-  contact on both devices (section 10).
+  contact on both devices (section 10). A notice the relay held back and
+  delivers just before the new handshake of a reset on the resolving
+  device can still make the contact start a session of its own: a
+  conflict, which the users resolve again.
 - Hiding a resolved conflict from the relay. A withdrawal notice is a
   refusal envelope whose reason byte (5) the relay reads in the clear, so
   it learns that the sender gave up a session with the recipient, and when
@@ -1797,8 +1813,8 @@ entry per logical message, never written by the ratchet.
   session (allowed by S2-B2 section 6a: nothing was received on it), and waits
   for the contact's handshake, which the contact retransmits. Before it
   removes the session it records a withdrawal for the contact, in the
-  transaction that sets the wait, and sends the notice while it holds no
-  session with the contact (section 6, reason 5). The user can
+  transaction that sets the wait, and sends the notice while it waits
+  (section 6, reason 5). The user can
   send those texts again as new messages. Nothing is removed automatically.
   A text committed concurrently, between the marking and the abandoning, is
   abandoned too and shown `NotDelivered` from its record; one committed after
@@ -2003,7 +2019,7 @@ entry per logical message, never written by the ratchet.
 | plaintext never reaches the relay | relay canary in every test | runtime |
 | conversation history, states, repeats, replays, forged bundle, conflict | `tests::chat` | runtime |
 | a conflict raised only by an authenticated first message (R-13 option A): a forged handshake and first message beside an own session raise nothing, in both key orders; a genuine simultaneous start is flagged only once its first message authenticates and resolves as before, in both key orders; an unanswerable handshake beside an own session is refused; the record beside goes on confirmation, removal and deletion; stores from earlier builds (the old conflict flag, a stale record beside an established session); process death after recording and after flagging; the dead end of a resolved false conflict where the contact drops the withdrawal (as a build without it does), and its way out | `tests::false_conflict`, `tests::delete_contact` | runtime, local relay over TCP; process crash |
-| the withdrawal notice of D1 (section 6, reason 5): the dead end of seed 2729 scripted, both established after it with a text each way; five of the ten dead-end seeds of the long test with their shortest event lists; a notice the relay lost sent again; a notice before the session it names (seed 3103) dropped and sent again; a replayed notice, also after a later reset, changes nothing; forged notices (another handshake, another key's tag, a third contact's, a stranger's) change nothing; a notice and a refusal do not open as each other (reason byte flipped either way, returned to its sender), a notice naming the receiver's own session and refusals naming a responder session's handshake give nothing up; a receiver that drops notices (a build without them) stays in the dead end until a reset on either device; two given-up sessions held crosswise still need a reset; the record goes with the contact; process death after recording, at each step of giving the session up on both devices, and after sending | `tests::dead_end`, `tests::needs_update` (`refusal_reasons_4_and_5_open_and_0_and_6_do_not`); `docs/withdrawal-notice-proverif/` | runtime, local relay over TCP; process crash; symbolic model |
+| the withdrawal notice of D1 (section 6, reason 5): the dead end of seed 2729 scripted, both established after it with a text each way; five of the ten dead-end seeds of the long test with their shortest event lists; a notice the relay lost sent again; a notice before the session it names (seed 3103) dropped and sent again; a replayed notice, also after a later reset, changes nothing; forged notices (another handshake, another key's tag, a third contact's, a stranger's) change nothing; a notice and a refusal do not open as each other (reason byte flipped either way, returned to its sender), a notice naming the receiver's own session and refusals naming a responder session's handshake give nothing up; a receiver that drops notices (a build without them) stays in the dead end until a reset on either device; a late copy of the contact's given-up session, accepted after the resolve, does not stop the notice; a reset on the waiting device stops it, with no conflict; two given-up sessions held crosswise (the notice withheld) still need a reset; the record goes with the contact; process death after recording, at each step of giving the session up on both devices, and after sending | `tests::dead_end`, `tests::needs_update` (`refusal_reasons_4_and_5_open_and_0_and_6_do_not`); `docs/withdrawal-notice-proverif/` | runtime, local relay over TCP; process crash; symbolic model |
 | first contact to an offline recipient: 2, 3 and 5 contenders, both key orders, a conflict after a refusal; refusal limits; a refusal lost on the relay, sent again after the interval; forged, foreign, mismatched, swapped-role, replayed and late refusals; an elicited refusal the initiator can make alone and a third party cannot check; a refusal the relay refuses or whose connection breaks, sent later; process death at each restart step | `tests::first_contact` | runtime, local relay over TCP; process crash |
 | a contact on another build: a bundle or handshake of version 1, 2 or 4, or of another suite, unsupported at lengths 204, 205, 300, 1773, 2048 (84, 85, 200, 1652, 2048), too short to carry a version invalid, a version-3 one of every other length tried invalid (bundles of 2 to 1,800 bytes, handshakes of 2 to 1,700); a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens (and 5, the withdrawal notice), reasons 0, 6 and 255 do not; a pinned contact's handshake of version 1, 2 or 4 draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the note written only with a refusal; over a V2 relay only the contact authenticated as itself stores one, a third party or an unauthenticated connection is refused (`Unauthorized`) and nothing answers; beside an established session the refusal is still sent, the session survives on both sides and the note is cleared in the same round; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), and on reasons 1 to 3 never by that hash, restarts once, a replay changes nothing; a restart, and a round, against a bundle of version 1, 2 or 4 leave the text `Queued` with the note ("they have to update it" for 1 and 2, "update this app" for 4), cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
 | the rekey over a relay (section 4a): an offer, its answer and the switch made by rounds alone; an offer due by the message count (made within 50 messages, not before the 40th; the exact 49/50 threshold is pinned in `core-crypto`) or after 7 days in either clock direction, not a second before; the newest offer replacing the pending one; GONE abandoning an offer or an answer carrier and nothing else; a carrier the state no longer needs leaving the outbox without a receipt; no carrier on a session that has not received, nor on a held session until the contact confirms it; an outstanding offer not made again in a round cut short; the overdue note set after three unanswered offers with the contact heard, cleared by an answer; a restart by the contact giving up a pending carrier; a REKEY payload without a control block answered and changing nothing; a repeated carrier answered at most once a minute; the carrier ids reserved; a process death right after a carrier's commit losing nothing; carriers 2,048 bytes | `tests::rekey` (15 tests); `core_crypto::ratchet` `rekey_tests::an_offer_is_due_at_50_messages_and_not_at_49` | runtime, local relay over TCP; real process deaths for the crash test; the N-1 limit is not tested |

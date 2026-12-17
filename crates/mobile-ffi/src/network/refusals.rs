@@ -157,9 +157,13 @@ impl NetworkMessenger {
     }
 
     /// Sends the withdrawals of D1 this device owes (`chat::withdrawal_key`):
-    /// to each contact it holds no session with, the notice that it gave up
-    /// its own session whose handshake the record names. On the schedule of
-    /// a retransmission (`due`, keyed by that handshake identity), so a
+    /// to each contact whose session it waits for and holds no session with
+    /// (`withdrawal_to_send`), the notice that it gave up its own session
+    /// whose handshake the record names. Called before the round reads the
+    /// mailbox, so a notice goes out even when the round then accepts a
+    /// session the contact had already given up (a late copy of its
+    /// handshake), which ends the record. On the schedule of a
+    /// retransmission (`due`, keyed by that handshake identity), so a
     /// notice the relay lost, or one that reached the contact before it
     /// held a session from that handshake, is sent again; not limited by
     /// the refusal interval or queue. A contact the relay refused waits as
@@ -184,14 +188,14 @@ impl NetworkMessenger {
             if relay_refusals.recipients.contains(&peer) || self.held(&peer) {
                 continue;
             }
-            // Only while this device holds no session with the contact: a
-            // session it holds now was either made from the contact's own
-            // handshake (the notice is no longer needed) or is one this device
-            // started since, whose handshake reaches the contact itself.
+            // Not while this device holds a session with the contact: one
+            // made from the contact's handshake (accepted in an earlier round)
+            // is about to end the record, and one of its own it started only
+            // after a reset, which ends the wait.
             if self.core.has_session(handle_of(&peer))? {
                 continue;
             }
-            let Some(identity) = self.withdrawal(&peer)? else {
+            let Some(identity) = self.withdrawal_to_send(&peer)? else {
                 continue;
             };
             if !self.due(&identity) {

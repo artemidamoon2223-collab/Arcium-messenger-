@@ -944,6 +944,10 @@ impl NetworkMessenger {
         // only a published one ages into rotation (tracker R-6).
         self.put_bundle(&mut conn)?;
         self.publish_pending(&mut conn, &sessions, &budget, relay_refusals, report)?;
+        // Before the mailbox: a late copy of a session the contact gave up,
+        // accepted below, ends the withdrawal, and the contact may hold the
+        // session the notice names all the same.
+        self.send_withdrawals(&mut conn, &budget, relay_refusals, report)?;
 
         let our = self.core.our_identity_pk()?;
         // Handshakes before messages, so a session exists for what follows:
@@ -979,9 +983,6 @@ impl NetworkMessenger {
         }
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
-        // After the mailbox: a session accepted from the contact in this
-        // round ends the withdrawal before it is sent again.
-        self.send_withdrawals(&mut conn, &budget, relay_refusals, report)?;
         self.commit_gone(report);
         let sessions = self.sessions()?;
         // The rekey of version 3: after this round's messages, before the

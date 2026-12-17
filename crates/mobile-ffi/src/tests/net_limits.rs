@@ -312,6 +312,38 @@ fn an_unanswered_handshake_and_its_messages_keep_their_records() {
     relay.stop();
 }
 
+/// The round's report counts the handshake it publishes, as it counts each
+/// message: a session started with its first message (the OPEN), on a
+/// messenger that waits a minute before any resend, publishes the handshake
+/// and the OPEN once each in its first round, and the report says two. (A
+/// round publishes twice; with the harness's wait of zero each would go
+/// twice and the report would say four.)
+#[test]
+fn the_report_counts_the_handshake_a_round_publishes() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 33), Device::new(&addr, 34));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    let net = NetworkMessenger::new(alice.core.clone(), addr, 60_000, 120_000);
+    net.start_session(bob.pk.clone()).unwrap();
+    let r = net.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let kinds: Vec<&str> = relay
+        .stored(&bob.pk.as_slice().try_into().unwrap())
+        .iter()
+        .map(|(_, e)| match Envelope::decode(e) {
+            Some(Envelope::Handshake { .. }) => "handshake",
+            Some(Envelope::Message { .. }) => "message",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["handshake", "message"]);
+    assert_eq!(r.published, 2, "the handshake and the OPEN");
+    relay.stop();
+}
+
 /// R-22. The record is pruned after a round that fails, too: here the relay
 /// is gone, and the deleted contact's entries are dropped all the same.
 #[test]

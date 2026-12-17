@@ -132,9 +132,9 @@ pub(crate) const WITHDRAWAL_NAMESPACE: &str = "withdraw:";
 /// sends the notice on the retransmission schedule (`send_withdrawals`), so
 /// it survives a restart and outlasts a notice the relay lost or one that
 /// came before the contact held a session from that handshake. Deleted once
-/// a session the contact holds exists (as `FLAG_ACCEPT_ONLY`), and with the
-/// contact. A record of another length or that cannot be decrypted counts
-/// as none.
+/// this device holds a session the contact authenticated a message on (where
+/// `FLAG_ACCEPT_ONLY` is cleared), and with the contact. A record of another
+/// length or that cannot be decrypted counts as none.
 pub(crate) fn withdrawal_key(peer: &[u8; 32]) -> String {
     format!("{WITHDRAWAL_NAMESPACE}v1/{}", hex(peer))
 }
@@ -1746,12 +1746,15 @@ impl NetworkMessenger {
     /// wait, and the notice with it: the new session's handshake replaces
     /// whatever session the contact holds (option B), while a notice the
     /// contact read first would make it start one of its own beside ours.
-    /// The record stays until a session the contact holds exists.
+    /// The record stays until this device holds a session the contact
+    /// authenticated a message on. A meta record that cannot be read counts
+    /// as no wait: this runs before the round reads the mailbox, which one
+    /// contact's damaged record must not stop.
     pub(super) fn withdrawal_to_send(&self, peer: &[u8; 32]) -> Result<Option<[u8; 32]>, CoreError> {
-        if self.meta(peer)?.flags & FLAG_ACCEPT_ONLY == 0 {
-            return Ok(None);
+        match self.meta(peer) {
+            Ok(meta) if meta.flags & FLAG_ACCEPT_ONLY != 0 => self.withdrawal(peer),
+            _ => Ok(None),
         }
-        self.withdrawal(peer)
     }
 
     /// The contacts this device owes a withdrawal ([`withdrawal_key`]): one

@@ -1179,10 +1179,13 @@ conflict (section 10, "Conflict"; section 8).
   session's handshake replaces the session the contact holds (section 10,
   "Reset"), while a notice the contact read first would make it start a
   session of its own beside that one, a conflict to resolve again; the
-  record stays until the contact holds a session of this device. While
-  the device waits, it sends the notice at most once per 5 minutes for as
-  long as it waits, also when the contact holds no session or no longer
-  has this device as a contact.
+  record stays until this device holds a session the contact
+  authenticated a message on. While the device waits, it sends the notice
+  on that schedule for as long as it waits: soon after the first send, at
+  most once per 5 minutes, and at once again after each restart of the
+  app; also when the contact holds no session or no longer has this
+  device as a contact. A meta record of the contact that cannot be read
+  counts as no wait (the round then still reads the mailbox).
 - The receiver acts on a notice only if its tag checks as a refusal's
   does, and its session with the sender is a responder session (it holds
   no handshake of its own) made from exactly the handshake the notice
@@ -1202,8 +1205,8 @@ conflict (section 10, "Conflict"; section 8).
 - Compatibility: a build without the notice drops reason 5 as unknown (its
   `HandshakeRefusal::open` accepts 1 to 4), so the dead end stays as
   before, and a reset on either device ends it. Sending to such a build
-  costs one 256-byte envelope per retransmission while the sender holds no
-  session with it. A build with the notice treats reasons 1 to 4 exactly
+  costs one 256-byte envelope per retransmission while the sender waits
+  for its session. A build with the notice treats reasons 1 to 4 exactly
   as before. No version number changes.
 
 ## 7. Failure handling

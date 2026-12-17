@@ -628,9 +628,26 @@ fn a_reset_on_the_waiting_phone_stops_the_notice() {
     round(&[&a]);
     assert!(notices(&relay, &b).is_empty(), "no notice after the reset");
     assert!(owed(&a, &b).is_some(), "kept until B holds A's new session");
+    // The relay holds A's new handshake back for one round of B: a notice
+    // sent after the reset would be read first, and B would start a
+    // session of its own beside A's new one.
+    let held = take(&relay, &addr, &b, |e| !is_notice(e));
+    assert!(!held.is_empty(), "A's new handshake");
     let r = b.net.sync_conversations();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
-    rounds(&[&a, &b], 4);
+    for env in held {
+        inject(&addr, &b, env);
+    }
+    for _ in 0..4 {
+        round(&[&b]);
+        round(&[&a]);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert!(
+                !matches!(session(x, y), ChatSessionState::Conflict { .. }),
+                "no conflict to resolve again"
+            );
+        }
+    }
     assert_eq!(owed(&a, &b), None);
     assert!(chat(&a, &b).contains(&(true, S::Delivered, "after the reset".into())));
     both_talk(&a, &b, "after");
@@ -777,5 +794,30 @@ fn no_notice_while_the_session_it_names_is_still_held() {
     assert!(!b.net.conversation(a.pk.clone()).unwrap().peer_reset);
     assert!(chat(&b, &a).contains(&(true, S::Delivered, "on A's session".into())));
     both_talk(&a, &b, "after");
+    relay.stop();
+}
+
+/// A meta record of the contact owed a notice that cannot be read counts as
+/// no wait, and does not stop the round before the mailbox: no notice goes
+/// out, and the round still fetches what another contact sent.
+#[test]
+fn a_damaged_record_of_the_contact_owed_a_notice_does_not_stop_the_round() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = into_dead_end(&relay, &addr);
+    let c = Device::new(&addr, 3);
+    meet(&a, &c);
+    say(&c, &a, "c1", "from c");
+    round(&[&c]);
+    let hex: String = b.pk.iter().map(|x| format!("{x:02x}")).collect();
+    a.core
+        .store
+        .lock()
+        .unwrap()
+        .put(&format!("chat-meta:v1/{hex}"), &[0xff; 3])
+        .unwrap();
+    let r = a.net.sync_conversations();
+    assert!(notices(&relay, &b).is_empty(), "{r:?}");
+    assert!(chat(&a, &c).contains(&(false, S::Received, "from c".into())), "{r:?}");
     relay.stop();
 }

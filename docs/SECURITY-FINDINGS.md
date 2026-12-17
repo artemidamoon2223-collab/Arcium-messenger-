@@ -2832,19 +2832,19 @@ Not rows:
 ## Update 2026-12-17: R-84 accepted by the Owner (`main` @ `952d4de`)
 
 **Snapshot:** `main` @ `952d4de7967596ac6e3484bb3dbcd9645af773bc`, the merge of PR #347 (head `b594b53`, parents
-`c195997` and `b594b53`), on the Owner's message «Мерж 347» (journal D-429). This section records one thing: the Owner's decision
-on R-84. It is not a reconciliation. Between the previous section's snapshot `0db50bf` and this one only
-documentation changed (PRs #345, #346 and #347; `git diff --stat 0db50bf 952d4de` names five files, all under
-`docs/`), so the code anchors of the R-84 row stand as written. Each `path:line` below was read at `952d4de`.
-Nothing was run for this section beyond reading, `grep` and `git`.
+`c195997` and `b594b53`), on the Owner's message «Мерж 347» (journal D-429). This section records one thing: the
+Owner's decision on R-84. It is not a reconciliation. Between the previous section's snapshot `0db50bf` and this one
+only documentation changed (PRs #345, #346 and #347; `git diff --stat 0db50bf 952d4de` names five files, all under
+`docs/`), so the code anchors of the R-84 row stand as written. Each `path:line` below was read at `952d4de`. Nothing
+was run for this section beyond reading, `grep` and `git`.
 
 **The Owner's decision.** `docs/PRE-CONFIRMATION-DESIGN.md` (PR #347) set out, as a way to narrow R-84 (`:12-15`), a
-hold of every new session until the contact confirms it, in two variants, and the option of not building it. Its question Р94
-(section 10, `:681-697`) asked which. On 2026-12-17, in the Builder chat "Arcium 1.18", the Owner answered
-«Р94 в»: no hold, and R-84 accepted as a known limitation, to be recorded in this file by a separate PR (the answer
-is recorded in the design at `:19-24` and `:659-660`, and in journal entry D-428 on the `continuity` branch, not in
-this repository's tree). The Owner ordered this section the same day in that chat, after the merge (to be recorded
-in journal entry D-430).
+hold of every new session until the contact confirms it, in two variants, and the option of not building it. Its
+question Р94 (section 10, `:681-697`) asked which. On 2026-12-17, in the Builder chat "Arcium 1.18", the Owner answered
+«Р94 в»: no hold, and R-84 accepted as a known limitation, to be recorded in this file by a separate PR (the answer is
+recorded in the design at `:19-24` and `:659-660`, and in journal entry D-428 on the `continuity` branch, not in this
+repository's tree). The Owner ordered this section the same day in that chat, after the merge (to be recorded in
+journal entry D-430).
 
 **Status change.** R-84: OPEN → **ACCEPTED**. Its severity stays LOW (this file's estimate). No other row changes.
 
@@ -2852,39 +2852,37 @@ in journal entry D-430).
 |----|---------------------|----------|-------|
 | **R-84** | **ACCEPTED** (was OPEN); LOW | The Owner's answer «Р94 в» of 2026-12-17: no hold before confirmation, R-84 accepted as a known limitation (`docs/PRE-CONFIRMATION-DESIGN.md:19-24`, `:659-660`, the option at `:691-697`; journal D-428) | `SOURCE_VERIFIED` (the decision as the design and the journal record it) |
 
-**What is accepted.** The residual as the R-84 row states it, with its three needs and its bounds: with a pinned
-card whose signing key is not the contact's, what the user sends to that contact before the session is confirmed
-can be read later by whoever made the bundle and kept the traffic, with a quantum computer or after a theft of the
-contact's identity secret. No code changed and no fix is planned. This build still holds no session before
-confirmation: `ArciumCore::hold` returns at once in a build that knows one version
-(`crates/mobile-ffi/src/messaging_api.rs:264-268`; `BUILD_VERSIONS`, `crates/mobile-ffi/src/version_floor.rs:50-53`;
-`held`, `:215-217`), so the outbox's hold filter (`crates/mobile-ffi/src/network/outbox.rs:174`, `:184`) lets every
-pending message of an unconfirmed session through (`SOURCE_VERIFIED` at `952d4de`). The protection stays the one
-the row names: comparing fingerprints before a card is pinned, and the refusal of a card with another signing key
-while the genuine card is pinned.
+**What is accepted.** The residual as the R-84 row states it, with its three needs and its bounds: with a pinned card
+whose signing key is not the contact's, what the user sends to that contact before the session is confirmed can be read
+later by whoever made the bundle and kept the traffic, with a quantum computer or after a theft of the contact's
+identity secret. No code changed and no fix is planned. This build still holds no session before confirmation:
+`ArciumCore::hold` returns at once in a build that knows one version (`crates/mobile-ffi/src/messaging_api.rs:264-268`;
+`BUILD_VERSIONS`, `crates/mobile-ffi/src/version_floor.rs:50-53`; `held`, `:215-217`), so the outbox's hold filter
+(`crates/mobile-ffi/src/network/outbox.rs:174`, `:184`) lets every pending message of an unconfirmed session through
+(`SOURCE_VERIFIED` at `952d4de`). The protection stays the one the row names: comparing fingerprints before a card is
+pinned, and the refusal of a card with another signing key while the genuine card is pinned.
 
-**What the decision rests on** (the design's analysis, its section 5, `:539-561`; the Builder's, not the Owner's
-text):
+**What the decision rests on** (the design's analysis, its section 5, `:539-561`; the Builder's, not the Owner's text):
 
-- Whoever can get the wrong signing key pinned can replace both keys of the card instead and read every session
-  at once, without the relay and without a later theft (the R-84 row, "Why LOW"). A hold does nothing against
-  that: the session is confirmed (section 4.4, `:493-497`). So the hold would remove the slower and weaker of two
-  routes open to the same attacker.
-- The hold's price would be paid by every user at every new session (first contact, after each reset, after a
-  refusal, after the switch to version 3). The design measured it in a test harness, with code that is not committed (section 4.2, `:442-475`;
-  `RUNTIME_VERIFIED` by that chat in a disposable copy, restated here and not run again): the first text needs one
-  more round of each phone before it is shown (sender 1 + receiver 1 rounds now, 2 + 2 with either variant), later
-  texts are unchanged, and when the sender closes the app before the contact has answered, the text stays on the
-  sender's phone until the sender's next round, where today the contact receives it alone. These are rounds of a
-  harness, not times on a phone.
-- The hold would also not protect a session still held when the secret is stolen or a quantum computer is at hand:
-  the attacker could forge the contact's confirmation and receive the held texts (section 4.4, `:498-505`; `INFERRED`, and `NOT_VERIFIED` by
-  ProVerif, whose run for it did not finish).
+- Whoever can get the wrong signing key pinned can replace both keys of the card instead and read every session at
+  once, without the relay and without a later theft (the R-84 row, "Why LOW"). A hold does nothing against that: the
+  session is confirmed (section 4.4, `:493-497`). So the hold would remove the slower and weaker of two routes open to
+  the same attacker.
+- The hold's price would be paid by every user at every new session (first contact, after each reset, after a refusal,
+  after the switch to version 3). The design measured it in a test harness, with code that is not committed (section
+  4.2, `:442-475`; `RUNTIME_VERIFIED` by that chat in a disposable copy, restated here and not run again): the first
+  text needs one more round of each phone before it is shown (sender 1 + receiver 1 rounds now, 2 + 2 with either
+  variant), later texts are unchanged, and when the sender closes the app before the contact has answered, the text
+  stays on the sender's phone until the sender's next round, where today the contact receives it alone. These are
+  rounds of a harness, not times on a phone.
+- The hold would also not protect a session still held when the secret is stolen or a quantum computer is at hand: the
+  attacker could forge the contact's confirmation and receive the held texts (section 4.4, `:498-505`; `INFERRED`, and
+  `NOT_VERIFIED` by ProVerif, whose run for it did not finish).
 
-**When to look at it again** (the design's condition, `INFERRED`; section 5, `:553-558`, and the weak point of
-Р94 в, `:691-697`): if a contact's X25519 key is one day checked by a route that does not cover the signing key (a
-key directory, for example), that check would catch a card with both keys replaced but not R-84's card, which
-keeps the contact's X25519 key. R-84 would then be the main route left, and the hold should be considered again.
+**When to look at it again** (the design's condition, `INFERRED`; section 5, `:553-558`, and the weak point of Р94 в,
+`:691-697`): if a contact's X25519 key is one day checked by a route that does not cover the signing key (a key
+directory, for example), that check would catch a card with both keys replaced but not R-84's card, which keeps the
+contact's X25519 key. R-84 would then be the main route left, and the hold should be considered again.
 
 **What this section does not change or establish.**
 
@@ -2892,11 +2890,11 @@ keeps the contact's X25519 key. R-84 would then be the main route left, and the 
   (`docs/PQ-VERSION-FLOOR-DESIGN.md`, section 5, from `:280`), and stays inert in this build. A test pins that a
   session at the build's own version is not held (`a_session_at_the_own_version_is_not_held`,
   `crates/mobile-ffi/src/tests/version_floor.rs:706`).
-- Nothing new about R-84 itself: its evidence is the R-84 row's, in a symbolic model and by reading; nothing was
-  tried on a device or against the code.
+- Nothing new about R-84 itself: its evidence is the R-84 row's, in a symbolic model and by reading; nothing was tried
+  on a device or against the code.
 - The design's other topic, the message dead end, and the correction it proposes to R-13's preconditions are not
-  recorded here: by the design's section 8 (`:636-639`), that tracker change comes in a separate tracker PR after
-  the fix's code.
+  recorded here: by the design's section 8 (`:636-639`), that tracker change comes in a separate tracker PR after the
+  fix's code.
 
 ### Notes on rows above
 

@@ -2497,3 +2497,9 @@ D-424 (2026-12-17, Builder "Arcium 1.16", 013Fd9w2EJ1DMjPpssW6R978) — N7 after
 - #346 (branch `claude/keen-planck-ctwipi-tracker`, head `42c950afa7b0287dc9f3e2937918f1d5804aa2c8`, on `0db50bf`): "Update 2026-12-17", row R-84 OPEN, LOW proposed by the Builder with reasons; a dated note in the 2026-12-09 section. A second branch because the Owner's task allowed a separate PR.
 - Fresh-context checks (Opus, read-only): one on #345's text against the raw ProVerif outputs and the code (no sentence contradicted, "no more than a full replacement" not refuted, 12 precision remarks applied); one on the tracker row by `repo-change-protocol` §9 (all `path:line` exact, LOW agreed, 10 remarks applied; it found that the exposure is every text before confirmation).
 - Not done, reported to the Owner as an option only (protocol/behaviour change): use the existing hold before confirmation (`docs/PQ-VERSION-FLOOR-DESIGN.md` section 5) for every new session, so that only OPEN leaves before the contact confirms.
+
+D-425 (2026-12-17, Builder "Arcium 1.16", 013Fd9w2EJ1DMjPpssW6R978) — #345 merged on the Owner's «345 мерж».
+- Before the merge: head `135e5bc489d710b03a463c3ca3d8727d16bea140`, not a draft, `mergeable_state` clean; all 6 check runs on it success (= the 6 required checks on `main`). No branch update was needed.
+- Merge: normal merge commit pinned to `135e5bc` → `main` = `1e5e8cd06af4411b1619a8d687cd5c0e45c07492`; fresh fetch: parents `0db50bf`, `135e5bc`; `git diff --stat 0db50bf origin/main` = the three documents (v2 design, v3 design, v2 models' README), 112 insertions, 21 deletions. Branch kept.
+- The Owner switched the session back to Opus before this message (`/model`).
+- Still open: #346 (tracker R-84), now behind `main`; on «Мерж 346» it is first updated by a merge of `main` (§7 step 3).

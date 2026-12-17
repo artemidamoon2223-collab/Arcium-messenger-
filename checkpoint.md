@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-16 UTC (after D-423), by the Builder chat "Arcium 1.16" (013Fd9w2EJ1DMjPpssW6R978); open PRs: none
+Updated: 2026-12-17 UTC (after D-424), by the Builder chat "Arcium 1.16" (013Fd9w2EJ1DMjPpssW6R978); open: #345 (docs, N7), #346 (tracker, R-84)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-424.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-425.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -31,7 +31,7 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 - Merged (Arcium 1.14, D-412, D-415): #339 tracker R-54..R-81; #342 the F-4 ban in `docs/HOME-DEPLOY.md`. Code for R-56, R-58, R-61 later, each on the Owner's word; F-4: no PSI deploy anywhere, devnet included (D-410).
 - Deferred (protocol, rung 4, Owner's word): the message dead end of D-416 (#336, #338, #343 merged, D-418..D-420); D-421 adds 7 seeds of it.
 - Arcium 1.17 (D-421): 4 h soak, Miri, ASan, TSan; no new program defect, no PR. Test-only option on the Owner's word: the soak should wait out the 10-minute refusal interval (4 false seeds).
-- Arcium 1.16 (D-422, D-423): #344 merged (docs: ProVerif re-run). `s_fs`: N7 without a quantum computer (Р92 а); design §9 and tracker later, Owner's word.
+- Arcium 1.16 (D-422..D-424): #344 merged. Open, rung 1, Owner's merge word each, #345 first: #345 design N7 after the re-run; #346 tracker R-84 (OPEN, LOW proposed). Not done, Owner's word: hold every new session before confirmation (protocol).
 - Later on the Owner's word (D-385..D-406): N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chat of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.

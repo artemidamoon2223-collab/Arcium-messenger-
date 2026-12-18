@@ -822,9 +822,9 @@ fn a_damaged_record_of_the_contact_owed_a_notice_does_not_stop_the_round() {
     relay.stop();
 }
 
-/// Resolving a conflict sets only the wait for the contact's session: no
-/// banner the user did not cause (identity changed, handshake refused, the
-/// contact restarted) comes with it, also after the next round.
+/// Resolving a conflict leaves the conversation waiting for the contact's
+/// session with no banner the user did not cause (identity changed,
+/// handshake refused, the contact restarted), also after the next round.
 #[test]
 fn resolving_a_conflict_raises_no_other_banner() {
     let relay = start_relay();
@@ -844,7 +844,8 @@ fn resolving_a_conflict_raises_no_other_banner() {
 /// A contact the relay refused (a full mailbox) gets no notice while its
 /// wait lasts, as it gets no other envelope: one refused SEND, then nothing
 /// until the wait is over. Then the notice goes out, B acts on it, and the
-/// two start again. Waits here: 600 ms.
+/// two start again. Waits here: 1.5 s, so the second round surely falls
+/// within it.
 #[test]
 fn a_refused_contact_gets_no_notice_while_it_waits() {
     const LIMIT: usize = 8;
@@ -863,7 +864,7 @@ fn a_refused_contact_gets_no_notice_while_it_waits() {
     for i in relay.stored(&key(&b)).len()..LIMIT {
         inject(&addr, &b, vec![i as u8; 10]);
     }
-    let net = crate::network::NetworkMessenger::new(a.core.clone(), addr.clone(), 600, 2000);
+    let net = crate::network::NetworkMessenger::new(a.core.clone(), addr.clone(), 1500, 2000);
     let r = net.sync();
     assert_eq!(r.errors, ["relay refused 1 recipient: Full"], "the notice, refused");
     assert_eq!(net.refusals_in_a_row(&key(&b)), 1);
@@ -875,7 +876,7 @@ fn a_refused_contact_gets_no_notice_while_it_waits() {
     // B reads its mailbox, which empties it (and accepts A's given-up
     // session). Once the wait is over, A's next round sends the notice.
     round(&[&b]);
-    std::thread::sleep(std::time::Duration::from_millis(700));
+    std::thread::sleep(std::time::Duration::from_millis(1600));
     let r = net.sync();
     assert!(r.errors.is_empty(), "{r:?}");
     assert_eq!(notices(&relay, &b).len(), 1);

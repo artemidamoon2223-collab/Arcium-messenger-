@@ -149,3 +149,26 @@ fn with_keys_the_relay_serves_v2_and_refuses_the_insecure_flag_beside_them() {
         assert!(!stderr.contains("listening on"), "{args:?}: {stderr}");
     }
 }
+
+/// The refusal comes before the key file is read and before the port is
+/// bound: with a key file that does not exist, and on a port another
+/// listener already holds, the relay still answers with the refusal (exit
+/// code 2), not with "cannot read keys" or "cannot listen" (exit code 1).
+#[test]
+fn the_refusal_comes_before_keys_are_read_and_the_port_is_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-such.keys");
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().to_string();
+
+    let (code, stderr) = exited(&["--listen", &port]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("refusing to start without keys"), "{stderr}");
+    assert!(!stderr.contains("cannot listen"), "{stderr}");
+
+    let (code, stderr) = exited(&["--listen", &port, INSECURE, "--keys", path(&missing)]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("exclude each other"), "{stderr}");
+    assert!(!stderr.contains("cannot read keys") && !stderr.contains("cannot listen"), "{stderr}");
+    drop(held);
+}

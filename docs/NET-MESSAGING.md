@@ -46,8 +46,9 @@ for their authenticated owners. It is configured with the relay's connection
 string, and `NetworkMessenger` authenticates as the device's identity key on
 every connection that reads, deletes or publishes (the DH with the identity
 secret is computed inside `ArciumCore`, which never hands the secret out).
-`RELAY_PROTOCOL_V1` (`arcium-relay` without `--keys`: no TLS, no
-authentication, `host:port`) is kept for development only: debug builds of
+`RELAY_PROTOCOL_V1` (`arcium-relay --insecure-dev-only` in place of
+`--keys`: no TLS, no authentication, `host:port`; with neither argument the
+relay refuses to start) is kept for development only: debug builds of
 the app accept it, release builds accept V2 connection strings only
 (`messaging/RelayRules.kt`), and the failure-injection tests (their TCP
 proxy reads plaintext frames) and most of the Android emulator scenarios in

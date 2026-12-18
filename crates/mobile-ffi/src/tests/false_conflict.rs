@@ -571,3 +571,53 @@ fn process_death_at_each_new_step_repeats_safely() {
         relay.stop();
     }
 }
+
+/// `d`'s stored flags for `with` (chat meta byte 17), as [`put_flags`]
+/// writes them.
+fn flags_of(d: &Device, with: &Device) -> u8 {
+    let hex: String = with.pk.iter().map(|b| format!("{b:02x}")).collect();
+    d.core.store.lock().unwrap().get(&format!("chat-meta:v1/{hex}")).unwrap()[17]
+}
+
+/// A conflict the contact settled by accepting the device's own session
+/// after all (the conflict flag is set here directly, beside the notice of
+/// a reset by the contact): resolving it clears the conflict and leaves the
+/// other flag as it was.
+#[test]
+fn resolving_a_conflict_the_contact_settled_clears_only_the_conflict() {
+    const FLAG_CONFLICT: u8 = 16;
+    const FLAG_PEER_RESET: u8 = 32;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (v, c) = own_session(&addr, true);
+    rounds(&[&c, &v], 2);
+    assert_eq!(session(&v, &c), ChatSessionState::Established);
+    v.net.set_flags_for_test(&c.pk, FLAG_PEER_RESET);
+    let before = flags_of(&v, &c);
+    assert_eq!(before & (FLAG_CONFLICT | FLAG_PEER_RESET), FLAG_PEER_RESET);
+    v.net.set_flags_for_test(&c.pk, FLAG_CONFLICT);
+    v.net.resolve_session_conflict(c.pk.clone()).unwrap();
+    assert_eq!(flags_of(&v, &c), before);
+    assert_eq!(session(&v, &c), ChatSessionState::Established);
+    relay.stop();
+}
+
+/// While a session is held, a round clears the banners of a changed
+/// identity and of a refused handshake (the flags are set here directly).
+#[test]
+fn a_round_with_a_session_clears_the_identity_and_refusal_banners() {
+    const FLAG_IDENTITY_MISMATCH: u8 = 2;
+    const FLAG_HANDSHAKE_REFUSED: u8 = 8;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (v, c) = own_session(&addr, true);
+    rounds(&[&c, &v], 2);
+    assert_eq!(session(&v, &c), ChatSessionState::Established);
+    v.net.set_flags_for_test(&c.pk, FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
+    let conv = v.net.conversation(c.pk.clone()).unwrap();
+    assert!(conv.identity_mismatch && conv.handshake_refused, "{conv:?}");
+    round(&[&v]);
+    let conv = v.net.conversation(c.pk.clone()).unwrap();
+    assert!(!conv.identity_mismatch && !conv.handshake_refused, "{conv:?}");
+    relay.stop();
+}

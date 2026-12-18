@@ -1,6 +1,6 @@
 //! `arcium-relay keygen --out FILE --address HOST:PORT`
 //!
-//! `arcium-relay --listen HOST:PORT [--keys FILE] [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]`
+//! `arcium-relay --listen HOST:PORT (--keys FILE | --insecure-dev-only) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]`
 //!
 //! `keygen` makes the relay's keys (an Ed25519 TLS key and an X25519 auth
 //! key), writes both secrets to a new FILE readable by its owner only (mode
@@ -10,9 +10,12 @@
 //!
 //! `--keys FILE` serves `RELAY_PROTOCOL_V2` on `--listen` with the keys in
 //! FILE: TLS 1.3 with the pinned key, and mailboxes only for their
-//! authenticated owners. Without it, `RELAY_PROTOCOL_V1`: no TLS and no
-//! authentication, for development builds and tests only (release builds of
-//! the app accept only V2).
+//! authenticated owners. `--insecure-dev-only` serves `RELAY_PROTOCOL_V1`
+//! instead: no TLS and no authentication, so anyone who reaches the port can
+//! read or delete any mailbox and replace any bundle; for development builds
+//! and tests only (release builds of the app accept only V2). One of the two
+//! is required: with neither, or with both, the relay refuses to start,
+//! before it reads, binds or opens anything (tracker R-58).
 //!
 //! `--max-mailbox` is 1 to 4096 (`DEFAULT_MAX_MAILBOX`, the default); any
 //! other value is refused. `--db FILE` keeps mailboxes and bundles in that
@@ -34,6 +37,10 @@ use relay::auth::RelayKeys;
 use relay::protocol::DEFAULT_MAX_MAILBOX;
 use relay::server::{serve, serve_v2, RelayConfig};
 
+/// Without this flag (or `--keys`) the relay does not start: the only way to
+/// serve `RELAY_PROTOCOL_V1`.
+const INSECURE_FLAG: &str = "--insecure-dev-only";
+
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("keygen") {
@@ -42,12 +49,14 @@ fn main() {
     }
     let mut listen = "127.0.0.1:7700".to_string();
     let mut keys: Option<PathBuf> = None;
+    let mut insecure = false;
     let mut config = RelayConfig::default();
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage(&arg));
         match arg.as_str() {
             "--listen" => listen = value(),
             "--keys" => keys = Some(value().into()),
+            INSECURE_FLAG => insecure = true,
             "--db" => config.db = Some(value().into()),
             "--log" => config.log = true,
             "--canary" => config.canary = Some(value().into_bytes()),
@@ -73,6 +82,27 @@ fn main() {
             }
             other => usage(other),
         }
+    }
+    // Before anything is read, bound or opened: a relay without keys is
+    // never started by leaving an argument out.
+    match (&keys, insecure) {
+        (None, false) => {
+            eprintln!(
+                "arcium-relay: refusing to start without keys: there would be no TLS and no authentication\n\
+                 make keys with `arcium-relay keygen --out FILE --address HOST:PORT` and start with --keys FILE\n\
+                 for development and tests only, {INSECURE_FLAG} serves RELAY_PROTOCOL_V1, where anyone who \
+                 reaches the port can read or delete any mailbox and replace any bundle"
+            );
+            std::process::exit(2);
+        }
+        (Some(_), true) => {
+            eprintln!(
+                "arcium-relay: --keys and {INSECURE_FLAG} exclude each other: with keys the relay serves \
+                 RELAY_PROTOCOL_V2 only"
+            );
+            std::process::exit(2);
+        }
+        _ => {}
     }
     let keys = keys.map(|path| {
         RelayKeys::read(&path).unwrap_or_else(|e| {
@@ -152,9 +182,11 @@ fn usage(bad: &str) -> ! {
     eprintln!(
         "arcium-relay: bad argument {bad}\n\
          usage: arcium-relay keygen --out FILE --address HOST:PORT\n\
-         \x20      arcium-relay --listen HOST:PORT [--keys FILE] [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]\n\
+         \x20      arcium-relay --listen HOST:PORT (--keys FILE | {INSECURE_FLAG}) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]\n\
          keygen           write new relay keys to FILE (mode 0600, never over a file) and print the connection string for HOST:PORT\n\
-         --keys FILE      serve RELAY_PROTOCOL_V2 (TLS, authenticated mailboxes) with these keys; without it, V1 for development only\n\
+         --keys FILE      serve RELAY_PROTOCOL_V2 (TLS, authenticated mailboxes) with these keys\n\
+         {INSECURE_FLAG}  serve RELAY_PROTOCOL_V1 instead: no TLS, no authentication, anyone who reaches the port reads and deletes any mailbox; development and tests only\n\
+         \x20                one of the two is required\n\
          --db FILE        keep mailboxes and bundles in this SQLite file across restarts\n\
          --max-mailbox N  envelopes per mailbox, 1 to {DEFAULT_MAX_MAILBOX} (default {DEFAULT_MAX_MAILBOX})\n\
          --max-total-bytes N  envelope bytes in all mailboxes together (default 1 GiB)\n\

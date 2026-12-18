@@ -1,0 +1,151 @@
+//! How the `arcium-relay` binary starts (tracker R-58): it serves
+//! `RELAY_PROTOCOL_V1` (no TLS, no authentication) only when told to with
+//! `--insecure-dev-only`, serves `RELAY_PROTOCOL_V2` with `--keys`, and
+//! refuses to start with neither or with both. The binary itself is run, on
+//! loopback.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use relay::client::Connection;
+
+const BIN: &str = env!("CARGO_BIN_EXE_arcium-relay");
+const INSECURE: &str = "--insecure-dev-only";
+
+/// A started relay process, killed when the test is done with it.
+struct Relay(Child);
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn(args: &[&str]) -> Relay {
+    let child = Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the relay binary starts");
+    Relay(child)
+}
+
+/// Runs the binary with `args` and expects it to exit by itself; its exit
+/// code and what it wrote to stderr. A relay that keeps running instead
+/// (it started serving) fails the test.
+fn exited(args: &[&str]) -> (Option<i32>, String) {
+    let mut relay = spawn(args);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = relay.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "arcium-relay {args:?} did not refuse to start: it is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    relay.0.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    (status.code(), stderr)
+}
+
+/// Starts the binary with `args` and waits for its "listening on" line;
+/// that line, and the process.
+fn listening(args: &[&str]) -> (Relay, String) {
+    let mut relay = spawn(args);
+    let stderr = BufReader::new(relay.0.stderr.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) if line.contains("listening on ") => return (relay, line),
+            Ok(line) => seen.push(line),
+            Err(_) => panic!("arcium-relay {args:?} did not start listening; it wrote: {seen:?}"),
+        }
+    }
+}
+
+/// The `HOST:PORT` of a "listening on HOST:PORT (...)" line.
+fn address(line: &str) -> String {
+    let rest = line.split("listening on ").nth(1).expect("the line names the address");
+    rest.split_whitespace().next().expect("an address").to_string()
+}
+
+fn path(p: &Path) -> &str {
+    p.to_str().expect("a UTF-8 temporary path")
+}
+
+/// Without `--keys` and without `--insecure-dev-only` the relay refuses to
+/// start, whatever else it is given, says why and names both ways out, and
+/// has not created its database by then.
+#[test]
+fn without_keys_and_without_the_insecure_flag_the_relay_refuses_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("relay.db");
+    for args in [
+        vec!["--listen", "127.0.0.1:0"],
+        vec!["--listen", "127.0.0.1:0", "--db", path(&db), "--log"],
+        vec![],
+    ] {
+        let (code, stderr) = exited(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("refusing to start without keys"), "{args:?}: {stderr}");
+        assert!(stderr.contains("--keys FILE") && stderr.contains(INSECURE), "{args:?}: {stderr}");
+        assert!(!stderr.contains("listening on"), "{args:?}: {stderr}");
+        assert!(!db.exists(), "{args:?}: the database was created");
+    }
+}
+
+/// With `--insecure-dev-only` the relay serves `RELAY_PROTOCOL_V1`, as it
+/// did without `--keys` before the flag existed, and says so.
+#[test]
+fn with_the_insecure_flag_the_relay_serves_v1() {
+    let (relay, line) = listening(&["--listen", "127.0.0.1:0", INSECURE]);
+    assert!(line.contains("RELAY_PROTOCOL_V1") && line.contains("development only"), "{line}");
+    let mut c = Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+    c.send([2; 32], b"one".to_vec()).unwrap();
+    let items = c.fetch([2; 32], 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].1, b"one");
+    drop(relay);
+}
+
+/// With `--keys` the relay serves `RELAY_PROTOCOL_V2` and needs no flag; a
+/// V1 client gets nothing from it. `--keys` together with
+/// `--insecure-dev-only` is refused: which of the two was meant is not
+/// guessed.
+#[test]
+fn with_keys_the_relay_serves_v2_and_refuses_the_insecure_flag_beside_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = dir.path().join("relay.keys");
+    let (code, stderr) = exited(&["keygen", "--out", path(&keys), "--address", "127.0.0.1:7700"]);
+    assert_eq!(code, Some(0), "keygen: {stderr}");
+
+    let (relay, line) = listening(&["--listen", "127.0.0.1:0", "--keys", path(&keys)]);
+    assert!(line.contains("RELAY_PROTOCOL_V2") && !line.contains("RELAY_PROTOCOL_V1"), "{line}");
+    let mut c = Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+    assert!(c.fetch([2; 32], 10).is_err(), "a V1 request is not answered by a V2 relay");
+    drop(relay);
+
+    for args in [
+        vec!["--listen", "127.0.0.1:0", "--keys", path(&keys), INSECURE],
+        vec!["--listen", "127.0.0.1:0", INSECURE, "--keys", path(&keys)],
+    ] {
+        let (code, stderr) = exited(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains("exclude each other"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("listening on"), "{args:?}: {stderr}");
+    }
+}

@@ -66,6 +66,11 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 ```
 
+The relay does not start without `--keys`. Its other mode,
+`--insecure-dev-only` (no TLS, no authentication: anyone who reaches the
+port can read or delete any mailbox), is for development and tests and must
+never be in this unit.
+
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now arcium-relay

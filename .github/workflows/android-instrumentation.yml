@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p net-e2e
-          ./target/debug/arcium-relay --listen 0.0.0.0:7700 --log \
+          ./target/debug/arcium-relay --listen 0.0.0.0:7700 --insecure-dev-only --log \
             --canary CANARY-PLAINTEXT-7f3a > net-e2e/relay.log 2>&1 &
           ARCIUM_PEER_RELAY=127.0.0.1:7700 \
           ARCIUM_PEER_DB="$PWD/net-e2e/peer.db" \

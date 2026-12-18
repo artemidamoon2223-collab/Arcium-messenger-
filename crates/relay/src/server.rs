@@ -1629,4 +1629,41 @@ mod tests {
         assert_eq!(send(3, 6, 4), Response::Ok);
         assert_eq!(numbers(3), [3]);
     }
+
+    /// Envelopes that expire free their bytes under `max_total_bytes`: the
+    /// next SEND, which drops them, is stored even where the expired bytes
+    /// and the new ones together would pass the cap.
+    #[test]
+    fn expired_envelopes_free_their_bytes() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let send = |fill: u8| {
+            handle(
+                Request::Send {
+                    recipient: [1; 32],
+                    envelope: vec![fill; 6],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(1), Response::Ok);
+        assert_eq!(send(2), Response::Error(ErrorCode::Full), "6 + 6 bytes pass the cap");
+        {
+            let mut s = state.lock().unwrap();
+            let e = s.mailboxes.get_mut(&[1u8; 32]).unwrap().entries.get_mut(&1).unwrap();
+            e.at = e.at.checked_sub(Duration::from_secs(10)).expect("an older instant");
+        }
+        assert_eq!(send(3), Response::Ok, "the expired envelope's bytes are free again");
+        assert_eq!(state.lock().unwrap().total_bytes, 6);
+    }
 }

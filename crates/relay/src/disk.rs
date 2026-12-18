@@ -464,4 +464,21 @@ mod tests {
         assert_eq!(loaded.envelopes.len(), 1);
         assert_eq!(loaded.next_seq, 2);
     }
+
+    /// A `-wal` or `-shm` file whose permissions cannot be set for any reason
+    /// but its absence fails the open: here a link to a path under a plain
+    /// file (not a directory).
+    #[cfg(unix)]
+    #[test]
+    fn a_side_file_that_cannot_be_restricted_fails_the_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        std::fs::write(dir.path().join("plain"), b"").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("plain").join("x"), dir.path().join("relay.db-wal")).unwrap();
+        let err = restrict(&path).unwrap_err();
+        assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
+        // A side file that is simply missing needs nothing.
+        std::fs::remove_file(dir.path().join("relay.db-wal")).unwrap();
+        restrict(&path).unwrap();
+    }
 }

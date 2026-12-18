@@ -564,11 +564,13 @@ fn the_longest_name_is_accepted() {
     relay.stop();
 }
 
-/// A round in which the contact's first text arrives and the user's own
-/// queued text is then committed syncs with the relay twice; its report
-/// adds up both syncs (the counts as observed for this exchange).
+/// Bob's round with Alice's first text waiting and his own text queued:
+/// the report counts what the round's sync took. Fetched: Alice's
+/// handshake and two messages; accepted: the two messages and one session;
+/// published: two envelopes, not Bob's text, which this round commits once
+/// it holds Alice's session and the next round sends.
 #[test]
-fn a_round_reports_what_both_of_its_reads_took() {
+fn a_round_reports_what_its_sync_took() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
@@ -584,6 +586,7 @@ fn a_round_reports_what_both_of_its_reads_took() {
         (2, 3, 2, 1),
         "{r:?}"
     );
+    assert!(chat(&bob, &alice).contains(&(true, S::Pending, "queued by bob".into())));
     relay.stop();
 }
 
@@ -608,7 +611,7 @@ fn a_text_the_relay_refused_is_not_shown_transmitted() {
     }
     say(&alice, &bob, "a1", "refused");
     let r = alice.net.sync_conversations();
-    assert!(r.errors.iter().any(|e| e.starts_with("relay refused")), "{:?}", r.errors);
+    assert!(r.errors.iter().any(|e| e == "relay refused 1 recipient: Full"), "{:?}", r.errors);
     assert_eq!(chat(&alice, &bob).last().unwrap(), &(true, S::Pending, "refused".into()));
     relay.stop();
 }

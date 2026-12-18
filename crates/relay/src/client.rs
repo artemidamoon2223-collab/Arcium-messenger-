@@ -833,4 +833,28 @@ mod tests {
         let events = events.lock().unwrap().clone();
         assert!(events.is_empty(), "{events:?}");
     }
+
+    /// A relay that reads the request and never answers: the read waits only
+    /// for what is left of the request deadline, not for the connection's
+    /// longer timeout.
+    #[test]
+    fn a_silent_relay_fails_at_the_request_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = read_frame(&mut s);
+                    std::thread::sleep(Duration::from_secs(10));
+                });
+            }
+        });
+        let mut conn = Connection::connect(&addr, Duration::from_secs(5)).unwrap();
+        conn.set_request_deadline(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = conn.fetch_after([1; 32], 0, 1).unwrap_err();
+        let took = started.elapsed();
+        assert!(matches!(err, ClientError::Network(_)), "{err:?}");
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+    }
 }

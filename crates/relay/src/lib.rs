@@ -676,4 +676,83 @@ mod tests {
         assert_eq!(relay.canary_hits(), 1);
         relay.stop();
     }
+
+    /// A total-size cap of exactly one envelope is the smallest accepted, and
+    /// an envelope of the largest size is stored under it.
+    #[test]
+    fn a_total_size_cap_of_one_envelope_is_accepted() {
+        let relay = start(RelayConfig {
+            max_total_bytes: MAX_ENVELOPE,
+            ..RelayConfig::default()
+        });
+        conn(&relay).send([2; 32], vec![1; MAX_ENVELOPE]).unwrap();
+        relay.stop();
+    }
+
+    /// Either connection limit at zero is refused at start, each on its own.
+    #[test]
+    fn a_connection_limit_of_zero_is_refused() {
+        for (all, per_address) in [(0, 1), (1, 0), (0, 0)] {
+            let Err(e) = serve(
+                TcpListener::bind("127.0.0.1:0").unwrap(),
+                RelayConfig {
+                    max_connections: all,
+                    max_connections_per_address: per_address,
+                    ..RelayConfig::default()
+                },
+            ) else {
+                panic!("max_connections {all}, per address {per_address} was accepted");
+            };
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{all} {per_address}");
+        }
+    }
+
+    /// Under a limit of one connection, a second one is closed unanswered
+    /// while the first is open, and served once the first has closed: a
+    /// closed connection gives its place back.
+    #[test]
+    fn a_closed_connection_gives_its_place_back() {
+        let relay = start(RelayConfig {
+            max_connections: 1,
+            max_connections_per_address: 1,
+            ..RelayConfig::default()
+        });
+        let mut first = conn(&relay);
+        first.get_bundle([1; 32]).unwrap();
+        assert!(conn(&relay).get_bundle([1; 32]).is_err(), "over the limit");
+        drop(first);
+        let started = std::time::Instant::now();
+        loop {
+            if conn(&relay).get_bundle([1; 32]).is_ok() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(3), "the place never came back");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        relay.stop();
+    }
+
+    /// After a restart the envelopes loaded from the database count against
+    /// `max_total_bytes` as before: what would pass the cap with them is
+    /// refused with FULL.
+    #[test]
+    fn a_restarted_relay_counts_the_bytes_it_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            db: Some(dir.path().join("relay.db")),
+            max_total_bytes: MAX_ENVELOPE,
+            ..RelayConfig::default()
+        };
+        let relay = start(config.clone());
+        conn(&relay).send([2; 32], vec![1; 40_000]).unwrap();
+        relay.stop();
+        let again = start(config);
+        assert!(matches!(
+            conn(&again).send([3; 32], vec![2; 40_000]),
+            Err(super::client::ClientError::Refused(ErrorCode::Full))
+        ));
+        assert_eq!(again.stored(&[2; 32]).len(), 1);
+        assert!(again.stored(&[3; 32]).is_empty());
+        again.stop();
+    }
 }

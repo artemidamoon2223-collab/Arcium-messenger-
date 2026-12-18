@@ -310,4 +310,17 @@ mod tests {
             assert!(parse_hex32(bad).is_none(), "{bad}");
         }
     }
+
+    /// A host name of 253 characters is the longest accepted; one more is
+    /// refused.
+    #[test]
+    fn a_host_of_253_characters_is_the_longest_accepted() {
+        let label = |c: char, n: usize| c.to_string().repeat(n);
+        let host = format!("{}.{}.{}.{}", label('a', 63), label('b', 63), label('c', 63), label('d', 61));
+        assert_eq!(host.len(), 253);
+        let text = s(&format!("{host}:7700"));
+        assert_eq!(RelayAddress::parse(&text).unwrap().host(), host);
+        let longer = format!("{host}d");
+        assert!(RelayAddress::parse(&s(&format!("{longer}:7700"))).is_err());
+    }
 }

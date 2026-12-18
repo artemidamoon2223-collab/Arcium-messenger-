@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-18 UTC (after D-442), by the Builder chat "Arcium 1.21" (013Fd9vz5WbrPLHCsU4oRrdH); open PRs: none
+Updated: 2026-12-18 UTC (after D-443), by the Builder chat "Arcium 1.22" (013Fd9w1cvWkf8PdQtwHFi9Z); open PRs: #358, #359 (drafts)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-443.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-444.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,10 +27,11 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
+- Arcium 1.22 (D-443): #358 R-56 (head `c9bb18f`, CI 9/9) and #359 R-58 (head `9ac5c07`, CI 10/10), drafts, rung 3, fresh checks APPROVE: «Мерж 358», «Мерж 359» on the Owner's word. R-54: options in chat, question Р99 (а/б/в/г; advice а); code only after the answer. After the merges: a tracker PR for R-56, R-58.
 - Merged (Arcium 1.15, D-417): #340 PSI fix design (`docs/PSI-QUERY-INTEGRITY-DESIGN.md`, Owner's answers Р86 а–Р91 а); #341 tracker R-82, R-83. The fix code is rung 4, Arcium 2, only on the Owner's word; not started.
-- Merged (Arcium 1.14, D-412, D-415): #339 tracker R-54..R-81; #342 the F-4 ban in `docs/HOME-DEPLOY.md`. Code for R-56, R-58, R-61 later, each on the Owner's word; F-4: no PSI deploy anywhere, devnet included (D-410).
-- Merged (Arcium 1.20, D-432..D-438): #349 D1 dead-end code (withdrawal notice, reason 5; ProVerif `docs/withdrawal-notice-proverif/`). Arcium 2: NEEDS_DISCUSSION, no defect; its three points accepted by the Owner. Tracker #353 merged (D-439, D-440): R-13 narrowed, R-84 and F-3 notes. Optional on the Owner's word: crosswise design, receiver banner text.
-- Merged (Arcium 1.21, D-441, D-442): #354 docs, D-439's stale lines; tests only: #355 mutation of `network/chat.rs`, `refusals.rs`, `inbox.rs:275`; #356 relay mutation; #357 soak at the notice points. Optional on the Owner's word: tests for 9 open mutants (PR bodies), a soak scenario for `withdrawn_after_retire`.
+- Merged (Arcium 1.14, D-412, D-415): #339 tracker R-54..R-81; #342 the F-4 ban in `docs/HOME-DEPLOY.md`. Code for R-61 later on the Owner's word (R-56, R-58: D-443); F-4: no PSI deploy anywhere, devnet included (D-410).
+- Merged (Arcium 1.20, D-432..D-440): #349 D1 dead-end code (withdrawal notice); tracker #353. Optional on the Owner's word: crosswise design, receiver banner text.
+- Merged (Arcium 1.21, D-441, D-442): #354–#357 (docs, mutation tests, soak). Optional on the Owner's word: tests for 9 open mutants, a soak scenario for `withdrawn_after_retire`.
 - Later on the Owner's word (D-385..D-406): N-1 code fix, S-3 with release preparation, then the code of Р74 б by the merged design (rung 4, Arcium 2).
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: archive the Arcium 2 chats of #321 (`session_013Fd9w2Hz14THYeSU4THjmb`) and #349 (`session_013Fd9w3MqxbgdoWNLDQD4Za`; earlier ones archived, D-358; next review chat: pass effort "high", D-343); delete merged branches.

@@ -185,6 +185,22 @@ impl Disk {
         Ok(protocol == Some(2))
     }
 
+    /// Whether the file holds anything a relay stored in it: an envelope, a
+    /// bundle, or the sequence counter the first accepted SEND leaves (it
+    /// stays when every envelope is gone). A file that was only opened holds
+    /// none of them.
+    pub(crate) fn holds_data(&self) -> io::Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM envelopes)
+                     OR EXISTS (SELECT 1 FROM bundles)
+                     OR EXISTS (SELECT 1 FROM meta WHERE key = 'next_seq')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(io_err)
+    }
+
     /// Everything stored, without envelopes older than `ttl` (which are
     /// deleted from the file now). `next_seq` is never below 1 or below any
     /// stored sequence number plus one.
@@ -367,6 +383,37 @@ mod tests {
         let mut seqs: Vec<u64> = loaded.envelopes.iter().map(|e| e.1).collect();
         seqs.sort_unstable();
         assert_eq!(seqs, vec![5, u64::MAX - 1]);
+    }
+
+    /// Each kind of row a relay stores counts as data by itself; a file that
+    /// was only opened, or only marked V2, holds none.
+    #[test]
+    fn holds_data_sees_each_kind_of_stored_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = |name: &str| Disk::open(&dir.path().join(name)).unwrap();
+        let mut disk = fresh("opened.db");
+        assert!(!disk.holds_data().unwrap(), "only opened");
+        disk.mark_v2().unwrap();
+        assert!(!disk.holds_data().unwrap(), "only marked V2");
+
+        let disk = fresh("envelope.db");
+        disk.conn
+            .execute(
+                "INSERT INTO envelopes (seq, recipient, stored_at_ms, bytes) VALUES (1, x'01', 0, x'02')",
+                [],
+            )
+            .unwrap();
+        assert!(disk.holds_data().unwrap(), "an envelope");
+
+        let mut disk = fresh("bundle.db");
+        disk.put_bundle(&[1; 32], b"b").unwrap();
+        assert!(disk.holds_data().unwrap(), "a bundle");
+
+        // What is left once every envelope a relay stored is deleted.
+        let mut disk = fresh("counter.db");
+        disk.store_envelope(1, &[1; 32], now_ms(), b"a", 2).unwrap();
+        disk.delete_envelopes(&[1; 32], &[1]).unwrap();
+        assert!(disk.holds_data().unwrap(), "the sequence counter");
     }
 
     /// A file written by another schema version is refused, not reinterpreted.

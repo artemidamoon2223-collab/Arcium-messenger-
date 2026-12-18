@@ -410,6 +410,12 @@ pub fn serve(listener: TcpListener, config: RelayConfig) -> io::Result<RelayHand
 /// TLS 1.3 with the relay's TLS key, and mailbox operations need AUTH
 /// (`crate::protocol`). Refuses what [`serve`] refuses, and starts nothing
 /// if the TLS configuration cannot be built.
+///
+/// With [`RelayConfig::db`], takes only a file that holds nothing or that a
+/// V2 relay has served. One that holds envelopes, bundles or a sequence
+/// counter without the V2 mark was served by a V1 relay, which authenticated
+/// nothing in it: it is refused with [`io::ErrorKind::InvalidInput`], and
+/// left as it was.
 pub fn serve_v2(listener: TcpListener, config: RelayConfig, keys: &RelayKeys) -> io::Result<RelayHandle> {
     let key = crate::tls::signing_key(keys.tls_seed()).map_err(io::Error::other)?;
     let v2 = V2 {
@@ -451,8 +457,21 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
     if let Some(path) = &config.db {
         let mut disk = Disk::open(path)?;
         // A file a V2 relay has served holds mailboxes only their owners may
-        // read; a V1 relay (no authentication) must not open it.
+        // read; a V1 relay (no authentication) must not open it. And a file
+        // that holds data without the V2 mark was served by a V1 relay:
+        // nothing authenticated who wrote its envelopes and bundles, so a V2
+        // relay must not serve them as its own (tracker R-56). The mark is
+        // written before a V2 relay stores anything, so its own file always
+        // carries it.
         if v2.is_some() {
+            if !disk.is_v2()? && disk.holds_data()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "this database was served by a relay without keys (V1: nothing in it was \
+                     authenticated), and a relay with keys does not take it over: start with a new \
+                     database file",
+                ));
+            }
             disk.mark_v2()?;
         } else if disk.is_v2()? {
             return Err(io::Error::new(

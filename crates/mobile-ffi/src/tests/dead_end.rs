@@ -821,3 +821,65 @@ fn a_damaged_record_of_the_contact_owed_a_notice_does_not_stop_the_round() {
     assert!(chat(&a, &c).contains(&(false, S::Received, "from c".into())), "{r:?}");
     relay.stop();
 }
+
+/// Resolving a conflict sets only the wait for the contact's session: no
+/// banner the user did not cause (identity changed, handshake refused, the
+/// contact restarted) comes with it, also after the next round.
+#[test]
+fn resolving_a_conflict_raises_no_other_banner() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = into_dead_end(&relay, &addr);
+    for when in ["after the resolve", "after a round"] {
+        let c = a.net.conversation(b.pk.clone()).unwrap();
+        assert_eq!(c.session, ChatSessionState::AwaitingPeerSession, "{when}");
+        assert!(!c.identity_mismatch, "{when}");
+        assert!(!c.handshake_refused, "{when}");
+        assert!(!c.peer_reset, "{when}");
+        round(&[&a]);
+    }
+    relay.stop();
+}
+
+/// A contact the relay refused (a full mailbox) gets no notice while its
+/// wait lasts, as it gets no other envelope: one refused SEND, then nothing
+/// until the wait is over. Then the notice goes out, B acts on it, and the
+/// two start again. Waits here: 600 ms.
+#[test]
+fn a_refused_contact_gets_no_notice_while_it_waits() {
+    const LIMIT: usize = 8;
+    let relay = relay::server::serve(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        relay::server::RelayConfig {
+            max_mailbox: LIMIT,
+            canary: Some(CANARY.to_vec()),
+            ..relay::server::RelayConfig::default()
+        },
+    )
+    .unwrap();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = into_dead_end(&relay, &addr);
+    // B's mailbox, filled up with envelopes B drops as malformed.
+    for i in relay.stored(&key(&b)).len()..LIMIT {
+        inject(&addr, &b, vec![i as u8; 10]);
+    }
+    let net = crate::network::NetworkMessenger::new(a.core.clone(), addr.clone(), 600, 2000);
+    let r = net.sync();
+    assert_eq!(r.errors, ["relay refused 1 recipient: Full"], "the notice, refused");
+    assert_eq!(net.refusals_in_a_row(&key(&b)), 1);
+    let r = net.sync();
+    assert!(r.errors.is_empty(), "nothing sent to B while it waits: {r:?}");
+    assert_eq!(net.refusals_in_a_row(&key(&b)), 1);
+    assert!(notices(&relay, &b).is_empty());
+
+    // B reads its mailbox, which empties it (and accepts A's given-up
+    // session). Once the wait is over, A's next round sends the notice.
+    round(&[&b]);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let r = net.sync();
+    assert!(r.errors.is_empty(), "{r:?}");
+    assert_eq!(notices(&relay, &b).len(), 1);
+    rounds(&[&b, &a], 3);
+    both_talk(&a, &b, "after");
+    relay.stop();
+}

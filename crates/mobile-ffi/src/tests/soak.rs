@@ -65,12 +65,14 @@
 //! `cancel_text`, `reset_session` and `resolve_session_conflict`, which the
 //! scenario calls in its own process. One point inside
 //! `resolve_session_conflict` is reached all the same,
-//! `resolve_after_withdrawal`: the child aimed at it resolves a conflict its
-//! round leaves, as the scenario would right after ([`soak_child`]). The
-//! three points of the withdrawal notice are aimed at besides: the first
-//! conflict the user resolves in a scenario, and every other one after it,
-//! dies there; once a resolve completes, each phone's next round dies where
-//! the notice is sent or acted on ([`World::observe`]).
+//! `resolve_after_withdrawal`: the child aimed at it resolves a conflict the
+//! app offers, before its round and after it, as the scenario would
+//! ([`soak_child`]). The three points of the withdrawal notice are aimed at
+//! besides: the first conflict the user resolves in a scenario, and every
+//! other one after it, is resolved in a child that dies there (reopening
+//! completes it); once a resolve completes, the resolver's next `Round`
+//! event dies where the notice is sent, and the contact's next one after
+//! that where it acts on it ([`World::observe`], [`World::step`]).
 //!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
 //! scenarios, in about 20 s of a debug build on an idle machine (more under
@@ -211,7 +213,7 @@ pub(super) enum Ev {
 /// literal names `crash_point(` takes in `network/`; those built with
 /// `format!` are left out, see the module documentation), and
 /// `resolve_after_withdrawal`, which the child reaches by resolving a
-/// conflict after its round ([`soak_child`]); a point the
+/// conflict before or after its round ([`soak_child`]); a point the
 /// step does not reach ends the child after the step. The points most
 /// rounds pass are listed more than once, so a death lands in the middle of
 /// a round more often. Changing this list changes what every seed does.
@@ -631,6 +633,9 @@ struct World {
     /// A death each phone owes at its next `Round` event, at this crash
     /// point (see [`Self::observe`]).
     aimed: [Option<&'static str>; 2],
+    /// A resolve a child began is being completed on reopening: not a new
+    /// conflict (see [`Self::observe`]).
+    completing: bool,
     log: Vec<String>,
 }
 
@@ -737,6 +742,7 @@ impl World {
             gave_up: false,
             refusal_due: 0,
             aimed: [None, None],
+            completing: false,
             log: Vec::new(),
         };
         for p in &w.phones {
@@ -855,24 +861,30 @@ impl World {
             if std::env::var("SOAK_TRACE").is_ok() {
                 eprintln!("{who:?} resolves a conflict");
             }
-            self.count("conflicts resolved");
             self.gave_up = true;
-            // The first resolve of a scenario, and every other one after it,
-            // dies at `resolve_after_withdrawal`, in a child, and is
-            // completed on reopening (`kill` observes again). The crash
-            // points of the withdrawal notice lie on paths a random death
-            // almost never meets.
-            if self.stats["conflicts resolved"] % 2 == 1 {
-                return self.kill(who, "resolve_after_withdrawal", None);
+            // The first conflict of a scenario, and every other one after
+            // it, is resolved in a child that dies at
+            // `resolve_after_withdrawal`; reopening completes it (`kill`
+            // observes again), and that completion is not counted as a new
+            // conflict. The crash points of the withdrawal notice lie on
+            // paths a random death almost never meets.
+            if !std::mem::take(&mut self.completing) {
+                self.count("conflicts resolved");
+                if self.stats["conflicts resolved"] % 2 == 1 {
+                    self.completing = true;
+                    let r = self.kill(who, "resolve_after_withdrawal", None);
+                    self.completing = false;
+                    return r;
+                }
             }
             self.log.push(format!("{who:?} resolves a conflict"));
             if let Err(e) = self.phones[who.i()].dev().net.resolve_session_conflict(peer_pk.clone()) {
                 return fail("resolve-error", format!("{who:?} resolve_session_conflict: {e}"));
             }
-            // Each phone's next round dies where the notice is sent, and
-            // where the contact gives its session up on it, if reached.
+            // The resolver's next `Round` event dies where the notice is
+            // sent, if reached; the contact's next one after that, where it
+            // gives its session up on the notice (see `step`).
             self.aimed[who.i()] = Some("withdrawal_after_send");
-            self.aimed[who.other().i()] = Some("withdrawn_after_retire");
             let entries = self.phones[who.i()].dev().net.chat_entries(peer_pk).unwrap();
             self.check(who, &entries)?;
         }
@@ -1061,7 +1073,13 @@ impl World {
         match ev {
             Ev::Send(who, len) => self.send(who, len)?,
             Ev::Round(who) => match self.aimed[who.i()].take() {
-                Some(point) => self.kill(who, point, None)?,
+                Some(point) => {
+                    self.kill(who, point, None)?;
+                    if point == "withdrawal_after_send" {
+                        // The notice is on the relay now, if one was due.
+                        self.aimed[who.other().i()] = Some("withdrawn_after_retire");
+                    }
+                }
                 None => {
                     self.round(who)?;
                 }
@@ -1404,7 +1422,7 @@ fn soak_child() {
             std::fs::write(dir.join("ok"), b"").unwrap();
         }
     } else {
-        let aimed = std::env::var("ARCIUM_NET_CRASH_AT").as_deref() == Ok("resolve_after_withdrawal");
+        let at_resolve = std::env::var("ARCIUM_NET_CRASH_AT").as_deref() == Ok("resolve_after_withdrawal");
         let resolve = || {
             let offered = device
                 .net
@@ -1413,17 +1431,19 @@ fn soak_child() {
             if offered {
                 std::fs::write(dir.join("resolving"), b"").unwrap();
                 if let Err(e) = device.net.resolve_session_conflict(read("peer")) {
-                    std::fs::write(dir.join("resolve_error"), e.to_string()).unwrap();
+                    if !dir.join("resolve_error").exists() {
+                        std::fs::write(dir.join("resolve_error"), e.to_string()).unwrap();
+                    }
                 }
             }
         };
         // A conflict the app offers now is resolved at once, as the user
         // would; one the round leaves, right after it.
-        if aimed {
+        if at_resolve {
             resolve();
         }
         device.net.sync_conversations();
-        if aimed {
+        if at_resolve {
             resolve();
         }
     }

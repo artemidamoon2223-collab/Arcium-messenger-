@@ -71,8 +71,9 @@
 //! besides: the first conflict the user resolves in a scenario, and every
 //! other one after it, is resolved in a child that dies there (reopening
 //! completes it); once a resolve completes, the resolver's next `Round`
-//! event dies where the notice is sent, and the contact's next one after
-//! that where it acts on it ([`World::observe`], [`World::step`]).
+//! event dies where the notice is sent, if reached, and the contact's next
+//! one after that where it acts on it, if reached ([`World::observe`],
+//! [`World::step`]).
 //!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
 //! scenarios, in about 20 s of a debug build on an idle machine (more under
@@ -1076,7 +1077,8 @@ impl World {
                 Some(point) => {
                     self.kill(who, point, None)?;
                     if point == "withdrawal_after_send" {
-                        // The notice is on the relay now, if one was due.
+                        // The notice is on the relay now, if one was due
+                        // and stored.
                         self.aimed[who.other().i()] = Some("withdrawn_after_retire");
                     }
                 }

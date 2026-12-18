@@ -101,8 +101,15 @@ nc -vz relay.example.org 7700
 
 - The database (`relay.db`, with its `-wal` and `-shm` files) holds only
   undelivered envelopes and bundles; losing it delays delivery (senders
-  retransmit) but loses no message. A backup is optional. A database a V2
-  relay has served is refused by a relay started without `--keys`.
+  retransmit) but loses no message. A backup is optional.
+- A database belongs to one kind of relay. One a relay with `--keys` has
+  served is refused by a relay started without them. One a relay without
+  `--keys` has stored anything in (an envelope or a bundle, even one deleted
+  since) is refused by a relay with `--keys`: nothing authenticated who
+  wrote it. Such a start ends at once with the error "this database was
+  served by a relay without keys"; the file is left as it was. Point
+  `--db` at a new file (or move the old one away; its envelopes are
+  retransmitted by their senders). A missing or empty file is taken.
 - Keep the clock correct (NTP, enabled by default on most distributions):
   envelope ages are recomputed from the wall clock after a restart.
 - The key file must be backed up: without it the apps cannot verify the

@@ -508,3 +508,80 @@ fn a_v1_relay_refuses_a_v2_database() {
     let err = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config).err().expect("refused");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+/// A database a V1 relay has stored anything in is refused by a V2 relay:
+/// nothing authenticated who wrote its envelopes and bundles, and a V2 relay
+/// would serve them to authenticated owners as its own (tracker R-56). The
+/// refusal leaves the file as it was, without the V2 mark.
+#[test]
+fn a_v2_relay_refuses_a_database_a_v1_relay_stored_in() {
+    const BOB: Key = [2; 32];
+    // What the V1 relay is made to store before it stops.
+    type Fill = fn(&mut Connection, &RelayHandle);
+    let cases: [(&str, Fill); 3] = [
+        ("an envelope", |c, _| c.send(BOB, b"planted".to_vec()).unwrap()),
+        ("a bundle", |c, _| c.put_bundle(BOB, vec![5; 204]).unwrap()),
+        ("an envelope deleted since", |c, v1| {
+            c.send(BOB, b"planted".to_vec()).unwrap();
+            let seq = v1.stored(&BOB)[0].0;
+            c.delete(BOB, vec![seq]).unwrap();
+        }),
+    ];
+    let keys = RelayKeys::generate().unwrap();
+    let v1 = |config: &RelayConfig| serve(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone());
+    for (what, fill) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            db: Some(dir.path().join("relay.db")),
+            ..RelayConfig::default()
+        };
+        let relay = v1(&config).unwrap();
+        let mut c = Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        fill(&mut c, &relay);
+        let (stored, bundle) = (relay.stored(&BOB), c.get_bundle(BOB).unwrap());
+        relay.stop();
+
+        let err = serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone(), &keys)
+            .err()
+            .unwrap_or_else(|| panic!("{what}: a V2 relay took the database"));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{what}: {err}");
+        assert!(err.to_string().contains("without keys"), "{what}: {err}");
+
+        // Not marked V2 by the refused start: the V1 relay still opens it,
+        // and it holds what it held.
+        let relay = v1(&config).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let mut c = Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
+        assert_eq!(relay.stored(&BOB), stored, "{what}");
+        assert_eq!(c.get_bundle(BOB).unwrap(), bundle, "{what}");
+        relay.stop();
+    }
+}
+
+/// A V2 relay still takes a database that holds nothing, here one a V1 relay
+/// opened and served without storing anything, and from then on it is that
+/// V2 relay's own: it opens again with what the V2 relay stored.
+#[test]
+fn a_v2_relay_takes_a_database_that_holds_nothing_and_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = RelayConfig {
+        db: Some(dir.path().join("relay.db")),
+        ..RelayConfig::default()
+    };
+    let v1 = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
+    let mut c = Connection::connect(&v1.addr().to_string(), Duration::from_secs(5)).unwrap();
+    assert!(c.fetch([2; 32], 10).unwrap().is_empty());
+    assert_eq!(c.get_bundle([2; 32]).unwrap(), None);
+    v1.stop();
+
+    let keys = RelayKeys::generate().unwrap();
+    let (bob, carol) = (identity(2), identity(4));
+    let (relay, addr) = start_v2(config.clone(), &keys);
+    authed(&addr, &carol).send(bob.pk, env(&carol, b"one")).unwrap();
+    let stored = relay.stored(&bob.pk);
+    assert_eq!(stored.len(), 1);
+    relay.stop();
+
+    let (again, _addr) = start_v2(config, &keys);
+    assert_eq!(again.stored(&bob.pk), stored);
+    again.stop();
+}

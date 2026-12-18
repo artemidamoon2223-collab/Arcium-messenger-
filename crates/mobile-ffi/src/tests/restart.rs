@@ -933,6 +933,7 @@ fn a_second_reset_by_the_contact_keeps_the_notice() {
     for time in ["first", "second"] {
         alice.net.reset_session(bob.pk.clone()).unwrap();
         rounds(&[&alice, &bob, &alice, &bob], 3);
+        assert_eq!(session(&alice, &bob), ChatSessionState::Established, "{time}");
         assert_eq!(session(&bob, &alice), ChatSessionState::Established, "{time}");
         assert!(peer_reset(&bob, &alice), "Bob is told, the {time} time");
     }
@@ -940,8 +941,8 @@ fn a_second_reset_by_the_contact_keeps_the_notice() {
 }
 
 /// A write to the contact's meta racing every try of the removal (here up
-/// to five renames): after three tries the reset gives up with an error the
-/// user can retry, and the session is kept.
+/// to five renames): after three tries the reset gives up with an error,
+/// the session is kept, and the reset succeeds when tried again.
 #[test]
 fn a_meta_write_racing_every_try_of_a_reset_ends_it_with_an_error() {
     fn race(
@@ -967,5 +968,7 @@ fn a_meta_write_racing_every_try_of_a_reset_ends_it_with_an_error() {
     assert_eq!(tries.get(), 3, "three tries");
     assert_eq!(session(&alice, &bob), ChatSessionState::Established, "the session is kept");
     test_hooks::set_between_meta_and_retire(|| {});
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    assert_eq!(session(&alice, &bob), ChatSessionState::None, "tried again");
     relay.stop();
 }

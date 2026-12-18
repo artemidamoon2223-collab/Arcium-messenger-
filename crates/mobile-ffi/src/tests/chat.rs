@@ -529,9 +529,9 @@ fn the_longest_id_and_text_are_accepted_and_entries_are_timestamped() {
     relay.stop();
 }
 
-/// One device writes to two contacts at once, and the first contact reads
-/// first: each text is shown delivered (the entries still open are kept per
-/// contact).
+/// One device writes to two contacts at once, and the contact written to
+/// second reads first: each text is shown delivered (the entries still open
+/// are kept per contact).
 #[test]
 fn texts_to_two_contacts_are_each_shown_delivered() {
     let relay = start_relay();

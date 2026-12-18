@@ -829,10 +829,12 @@ fn a_restart_on_a_refusal_raises_no_banner() {
     carol.net.sync_conversations();
     bob.net.sync_conversations();
     assert_eq!(refusals_for(&relay, carol), 1, "Bob refused Carol's handshake");
+    let dead = handshake_of(carol, &bob).unwrap();
     let r = carol.net.sync_conversations();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_ne!(handshake_of(carol, &bob), Some(dead), "Carol started again");
     let c = carol.net.conversation(bob.pk.clone()).unwrap();
-    assert_eq!(c.session, ChatSessionState::AwaitingPeer, "Carol started again");
+    assert_eq!(c.session, ChatSessionState::AwaitingPeer);
     assert!(!c.identity_mismatch && !c.handshake_refused && !c.peer_reset, "{c:?}");
     relay.stop();
 }

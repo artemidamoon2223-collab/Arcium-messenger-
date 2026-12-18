@@ -465,9 +465,9 @@ mod tests {
         assert_eq!(loaded.next_seq, 2);
     }
 
-    /// A `-wal` or `-shm` file whose permissions cannot be set for any reason
-    /// but its absence fails the open: here a link to a path under a plain
-    /// file (not a directory).
+    /// A `-wal` file (the `-shm` goes through the same loop) whose
+    /// permissions cannot be set for any reason but its absence fails the
+    /// open: here a link to a path under a plain file (not a directory).
     #[cfg(unix)]
     #[test]
     fn a_side_file_that_cannot_be_restricted_fails_the_open() {

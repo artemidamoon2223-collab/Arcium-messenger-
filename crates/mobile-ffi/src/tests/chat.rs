@@ -497,3 +497,121 @@ fn a_committed_text_still_queued_shows_not_delivered_once_its_session_is_given_u
     assert!(!alice.core.has_session(to_bob).unwrap(), "no session was needed for it");
     relay.stop();
 }
+
+/// The longest app id and the longest text are accepted, and each entry
+/// carries the local time it was recorded.
+#[test]
+fn the_longest_id_and_text_are_accepted_and_entries_are_timestamped() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let before = now();
+    let long_id = alice.net.chat_send(bob.pk.clone(), vec![1; 63], "x".into()).unwrap();
+    let long_text = alice
+        .net
+        .chat_send(bob.pk.clone(), b"long".to_vec(), "x".repeat(16 * 1024))
+        .unwrap();
+    let after = now();
+    for e in [&long_id, &long_text] {
+        assert!(
+            (before..=after).contains(&e.timestamp_ms),
+            "{} not in {before}..={after}",
+            e.timestamp_ms
+        );
+    }
+    relay.stop();
+}
+
+/// One device writes to two contacts at once, and the contact written to
+/// second reads first: each text is shown delivered (the entries still open
+/// are kept per contact).
+#[test]
+fn texts_to_two_contacts_are_each_shown_delivered() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, carol) = (Device::new(&addr, 1), Device::new(&addr, 2), Device::new(&addr, 3));
+    meet(&alice, &bob);
+    meet(&alice, &carol);
+    round(&[&bob, &carol]);
+    say(&alice, &bob, "b1", "to bob");
+    say(&alice, &carol, "c1", "to carol");
+    rounds(&[&alice, &carol, &alice], 2);
+    assert_eq!(chat(&alice, &carol), [(true, S::Delivered, "to carol".into())]);
+    rounds(&[&bob, &alice], 2);
+    assert_eq!(chat(&bob, &alice), [(false, S::Received, "to bob".into())]);
+    assert_eq!(chat(&alice, &bob), [(true, S::Delivered, "to bob".into())]);
+    relay.stop();
+}
+
+/// The longest name, 128 bytes, is accepted and shown.
+#[test]
+fn the_longest_name_is_accepted() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice
+        .net
+        .add_named_contact(bob.core.contact_card().unwrap(), "x".repeat(128))
+        .unwrap();
+    assert_eq!(alice.net.conversation(bob.pk.clone()).unwrap().name, "x".repeat(128));
+    relay.stop();
+}
+
+/// Bob's round with Alice's first text waiting and his own text queued:
+/// the report counts what the round's sync took. Fetched: Alice's
+/// handshake and two messages; accepted: the two messages and one session;
+/// published: two envelopes, not Bob's text, which this round commits once
+/// it holds Alice's session and the next round sends.
+#[test]
+fn a_round_reports_what_its_sync_took() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    round(&[&bob]);
+    say(&bob, &alice, "b1", "queued by bob");
+    say(&alice, &bob, "a1", "first from alice");
+    round(&[&alice]);
+    let r = bob.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        (r.published, r.fetched, r.accepted, r.sessions_accepted),
+        (2, 3, 2, 1),
+        "{r:?}"
+    );
+    assert!(chat(&bob, &alice).contains(&(true, S::Pending, "queued by bob".into())));
+    relay.stop();
+}
+
+/// A text the relay refused to store (the contact's mailbox is full) is
+/// shown pending, not transmitted.
+#[test]
+fn a_text_the_relay_refused_is_not_shown_transmitted() {
+    let relay = relay::server::serve(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        relay::server::RelayConfig {
+            max_mailbox: 8,
+            ..relay::server::RelayConfig::default()
+        },
+    )
+    .unwrap();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let bob_key: [u8; 32] = bob.pk.clone().try_into().unwrap();
+    let free = 8 - relay.stored(&bob_key).len();
+    for i in 0..free {
+        inject(&addr, &bob, vec![i as u8; 10]);
+    }
+    say(&alice, &bob, "a1", "refused");
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e == "relay refused 1 recipient: Full"), "{:?}", r.errors);
+    assert_eq!(chat(&alice, &bob).last().unwrap(), &(true, S::Pending, "refused".into()));
+    relay.stop();
+}

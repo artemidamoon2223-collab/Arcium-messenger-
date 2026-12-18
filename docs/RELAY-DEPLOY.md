@@ -129,6 +129,11 @@ nc -vz relay.example.org 7700
   days old; after that a refused SEND drops them (the relay looks at most
   once a minute). A restart does not clear them when `--db` is set. Denial
   of service is not prevented (tracker R-54).
+- While the 1 GiB is full, each such look pauses every request for a time
+  that grows with the envelopes stored (under a second per million
+  envelopes in one test). Deleting 500,000 expired envelopes at once grew
+  the database's write-ahead log to about the database's size in that
+  test, so keep at least that much disk free.
 - Anyone can still send to any mailbox (needed for first contact), but only
   after AUTH and only as itself: the relay stores an envelope only if its
   sender field is the authenticated key (tracker R-9). A full mailbox refuses

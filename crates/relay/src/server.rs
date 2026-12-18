@@ -17,9 +17,10 @@
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
 //! keys cannot exhaust its memory or disk. An expired envelope is dropped
-//! when its mailbox is next written or read, and, so that envelopes for keys
-//! nobody reads do not hold that cap past the TTL, from every mailbox when
-//! the cap refuses a SEND (at most once a minute, `State::sweep_expired`).
+//! when its mailbox is next sent to or fetched from, and, so that envelopes
+//! for keys nobody reads hold that cap at most about a minute past the TTL,
+//! from every mailbox when a SEND to a mailbox that is not full would pass
+//! the cap (at most once a minute, `State::sweep_expired`).
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
@@ -328,12 +329,15 @@ impl State {
 
     /// Drops the envelopes older than `ttl` from every mailbox, from memory
     /// and (in one transaction) from the disk, unless a sweep ran less than
-    /// [`SWEEP_INTERVAL`] ago. Called when the relay-wide cap refuses a SEND:
-    /// otherwise an envelope expires only when its own mailbox is written or
-    /// read, and envelopes for keys nobody reads would hold the cap past the
-    /// TTL (tracker R-54). Its cost grows with the envelopes stored, so it
-    /// runs at most once per interval, however many SENDs the cap refuses.
-    /// The disk delete is best effort, as in [`State::forget_expired`].
+    /// [`SWEEP_INTERVAL`] ago. Called when a SEND to a mailbox that is not
+    /// full would pass the relay-wide cap: otherwise an envelope expires only
+    /// when its own mailbox is sent to or fetched from, and envelopes for keys
+    /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
+    /// grows with the envelopes stored and the mailboxes ever sent to (R-60),
+    /// and every request waits while it runs, so it runs at most once per
+    /// interval, however many SENDs the cap refuses, also when it finds
+    /// nothing expired. The disk delete is best effort, as in
+    /// [`State::forget_expired`].
     fn sweep_expired(&mut self, now: Instant, ttl: Duration, log: &dyn Fn(String)) {
         if self
             .last_sweep
@@ -865,8 +869,9 @@ fn short(k: &Key) -> String {
 }
 
 /// Answers one request. An error means a change could not be committed to
-/// [`RelayConfig::db`]: nothing changed in memory either, and the request
-/// must not be answered.
+/// [`RelayConfig::db`]: nothing changed in memory either (except that
+/// envelopes past the TTL may have been dropped), and the request must not
+/// be answered.
 fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Result<Response> {
     let mut s = state.lock().expect("relay state");
     let now = Instant::now();
@@ -1848,5 +1853,43 @@ mod tests {
         state.lock().unwrap().last_sweep = Some(earlier);
         assert_eq!(send(2, 1), Response::Ok, "the interval has passed");
         assert_eq!(state.lock().unwrap().total_bytes, 1);
+    }
+
+    /// A sweep that finds nothing expired still starts the interval: while a
+    /// flood is younger than the TTL, the SENDs the cap refuses go through
+    /// every mailbox at most once per [`SWEEP_INTERVAL`], not once each.
+    #[test]
+    fn a_sweep_that_finds_nothing_expired_still_uses_the_interval() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let send = |to: u8, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![to; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(1, 10), Response::Ok);
+        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "nothing expired yet");
+        assert!(state.lock().unwrap().last_sweep.is_some(), "the sweep ran, finding nothing");
+        age_all(&state, 10);
+        assert_eq!(
+            send(2, 1),
+            Response::Error(ErrorCode::Full),
+            "within the interval: no second sweep"
+        );
+        assert_eq!(state.lock().unwrap().total_bytes, 10);
     }
 }

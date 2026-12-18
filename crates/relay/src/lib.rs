@@ -125,7 +125,8 @@ mod tests {
         c.send(unread, vec![1; MAX_ENVELOPE / 2]).unwrap();
         c.send(unread, vec![2; MAX_ENVELOPE / 2]).unwrap();
         // The cap is reached. (A SEND refused now would sweep nothing yet
-        // and use the sweep's interval: `server::tests` covers that.)
+        // and use the sweep's interval:
+        // `server::tests::a_sweep_that_finds_nothing_expired_still_uses_the_interval`.)
         std::thread::sleep(Duration::from_millis(150));
         c.send(bob, vec![3]).unwrap();
         assert!(relay.stored(&unread).is_empty());

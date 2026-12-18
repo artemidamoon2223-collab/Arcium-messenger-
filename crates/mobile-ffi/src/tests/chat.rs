@@ -563,3 +563,52 @@ fn the_longest_name_is_accepted() {
     assert_eq!(alice.net.conversation(bob.pk.clone()).unwrap().name, "x".repeat(128));
     relay.stop();
 }
+
+/// A round in which the contact's first text arrives and the user's own
+/// queued text is then committed syncs with the relay twice; its report
+/// adds up both syncs (the counts as observed for this exchange).
+#[test]
+fn a_round_reports_what_both_of_its_reads_took() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    round(&[&bob]);
+    say(&bob, &alice, "b1", "queued by bob");
+    say(&alice, &bob, "a1", "first from alice");
+    round(&[&alice]);
+    let r = bob.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        (r.published, r.fetched, r.accepted, r.sessions_accepted),
+        (2, 3, 2, 1),
+        "{r:?}"
+    );
+    relay.stop();
+}
+
+/// A text the relay refused to store (the contact's mailbox is full) is
+/// shown pending, not transmitted.
+#[test]
+fn a_text_the_relay_refused_is_not_shown_transmitted() {
+    let relay = relay::server::serve(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        relay::server::RelayConfig {
+            max_mailbox: 8,
+            ..relay::server::RelayConfig::default()
+        },
+    )
+    .unwrap();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let bob_key: [u8; 32] = bob.pk.clone().try_into().unwrap();
+    let free = 8 - relay.stored(&bob_key).len();
+    for i in 0..free {
+        inject(&addr, &bob, vec![i as u8; 10]);
+    }
+    say(&alice, &bob, "a1", "refused");
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e.starts_with("relay refused")), "{:?}", r.errors);
+    assert_eq!(chat(&alice, &bob).last().unwrap(), &(true, S::Pending, "refused".into()));
+    relay.stop();
+}

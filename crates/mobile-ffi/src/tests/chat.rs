@@ -497,3 +497,34 @@ fn a_committed_text_still_queued_shows_not_delivered_once_its_session_is_given_u
     assert!(!alice.core.has_session(to_bob).unwrap(), "no session was needed for it");
     relay.stop();
 }
+
+/// The longest app id and the longest text are accepted, and each entry
+/// carries the local time it was recorded.
+#[test]
+fn the_longest_id_and_text_are_accepted_and_entries_are_timestamped() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    meet(&alice, &bob);
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let before = now();
+    let long_id = alice.net.chat_send(bob.pk.clone(), vec![1; 63], "x".into()).unwrap();
+    let long_text = alice
+        .net
+        .chat_send(bob.pk.clone(), b"long".to_vec(), "x".repeat(16 * 1024))
+        .unwrap();
+    let after = now();
+    for e in [&long_id, &long_text] {
+        assert!(
+            (before..=after).contains(&e.timestamp_ms),
+            "{} not in {before}..={after}",
+            e.timestamp_ms
+        );
+    }
+    relay.stop();
+}

@@ -906,3 +906,19 @@ fn a_reset_clears_the_notes_of_forgotten_chains() {
     assert_eq!((r.dropped, r.published), (1, 0), "noted afresh under the new session: {r:?}");
     relay.stop();
 }
+
+/// Starting again clears the notices of the session it replaces: Bob, told
+/// that Alice started again, starts again himself, and the notice goes at
+/// once, before any round.
+#[test]
+fn a_reset_clears_the_notice_of_the_contacts_reset() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    rounds(&[&alice, &bob, &alice, &bob], 3);
+    assert!(peer_reset(&bob, &alice), "Bob is told");
+    bob.net.reset_session(alice.pk.clone()).unwrap();
+    assert!(!peer_reset(&bob, &alice), "his own reset clears it");
+    relay.stop();
+}

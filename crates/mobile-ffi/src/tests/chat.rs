@@ -528,3 +528,24 @@ fn the_longest_id_and_text_are_accepted_and_entries_are_timestamped() {
     }
     relay.stop();
 }
+
+/// One device writes to two contacts at once, and the first contact reads
+/// first: each text is shown delivered (the entries still open are kept per
+/// contact).
+#[test]
+fn texts_to_two_contacts_are_each_shown_delivered() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, carol) = (Device::new(&addr, 1), Device::new(&addr, 2), Device::new(&addr, 3));
+    meet(&alice, &bob);
+    meet(&alice, &carol);
+    round(&[&bob, &carol]);
+    say(&alice, &bob, "b1", "to bob");
+    say(&alice, &carol, "c1", "to carol");
+    rounds(&[&alice, &carol, &alice], 2);
+    assert_eq!(chat(&alice, &carol), [(true, S::Delivered, "to carol".into())]);
+    rounds(&[&bob, &alice], 2);
+    assert_eq!(chat(&bob, &alice), [(false, S::Received, "to bob".into())]);
+    assert_eq!(chat(&alice, &bob), [(true, S::Delivered, "to bob".into())]);
+    relay.stop();
+}

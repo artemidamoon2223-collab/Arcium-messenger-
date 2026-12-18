@@ -771,3 +771,44 @@ fn a_restart_killed_at_each_step_completes_without_losing_or_repeating_a_text() 
         relay.stop();
     }
 }
+
+/// Deleting one contact leaves the refusals queued for the others: Carol's
+/// refusal, kept while the relay refused her, still goes out after Bob
+/// deletes another contact.
+#[test]
+fn deleting_a_contact_keeps_the_refusals_queued_for_others() {
+    let relay = relay::server::serve(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        relay::server::RelayConfig {
+            max_mailbox: 8,
+            canary: Some(CANARY.to_vec()),
+            ..relay::server::RelayConfig::default()
+        },
+    )
+    .unwrap();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    let other = writers.iter().find(|w| w.pk != carol.pk).unwrap();
+    carol.net.sync_conversations();
+    let free = 8 - relay.stored(&key(carol)).len();
+    for i in 0..free {
+        inject(&addr, carol, vec![i as u8; 10]);
+    }
+
+    let net = crate::network::NetworkMessenger::new(bob.core.clone(), addr.clone(), 600, 2000);
+    let r = net.sync();
+    assert!(r.errors.iter().any(|e| e.starts_with("relay refused")), "{:?}", r.errors);
+    net.delete_contact(other.pk.clone()).unwrap();
+    let mut conn = relay::client::Connection::connect(&addr, Duration::from_secs(2)).unwrap();
+    let stored: Vec<u64> = relay.stored(&key(carol)).into_iter().map(|(seq, _)| seq).collect();
+    conn.delete(key(carol), stored).unwrap();
+
+    std::thread::sleep(Duration::from_millis(700));
+    net.sync();
+    assert_eq!(refusals_for(&relay, carol), 1, "Carol's refusal outlived the deletion");
+    relay.stop();
+}

@@ -82,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p e2e-out
-          ./target/debug/arcium-relay --listen 0.0.0.0:7700 --log \
+          ./target/debug/arcium-relay --listen 0.0.0.0:7700 --insecure-dev-only --log \
             --canary CANARY-PLAINTEXT-7f3a > e2e-out/relay.log 2>&1 &
           ./target/debug/arcium-relay keygen --out "$RUNNER_TEMP/relay-v2.keys" \
             --address 10.0.2.2:7701 > e2e-out/relay-v2.address

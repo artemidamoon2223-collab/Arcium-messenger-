@@ -87,10 +87,10 @@ default. Rules: `messaging/RelayRules.kt` (unit tests in
   mailbox (the relay's operator still can). Settings shows "Encrypted relay
   (V2)".
 - **Debug builds only** (`DEV_RELAY_ALLOWED` in `app/build.gradle.kts`) also
-  accept `host:port` of a development relay (`arcium-relay` without
-  `--keys`): no TLS and no authentication, so anyone on the network sees
-  what the relay sees and anyone who reaches it can read or delete any
-  mailbox. Settings shows "Development relay (V1)". A release build refuses
+  accept `host:port` of a development relay (`arcium-relay
+  --insecure-dev-only` in place of `--keys`): no TLS and no authentication,
+  so anyone on the network sees what the relay sees and anyone who reaches
+  it can read or delete any mailbox. Settings shows "Development relay (V1)". A release build refuses
   it, and ignores one stored by an earlier build.
 - A string that starts with `arcium-relay-v2:` but is malformed is refused,
   never read as `host:port`. The Rust core parses the string again on every

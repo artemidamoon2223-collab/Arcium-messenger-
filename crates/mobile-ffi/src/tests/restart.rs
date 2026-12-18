@@ -922,3 +922,50 @@ fn a_reset_clears_the_notice_of_the_contacts_reset() {
     assert!(!peer_reset(&bob, &alice), "his own reset clears it");
     relay.stop();
 }
+
+/// The contact starts again twice before the user writes: the notice that
+/// it did stays after the second time.
+#[test]
+fn a_second_reset_by_the_contact_keeps_the_notice() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    for time in ["first", "second"] {
+        alice.net.reset_session(bob.pk.clone()).unwrap();
+        rounds(&[&alice, &bob, &alice, &bob], 3);
+        assert_eq!(session(&bob, &alice), ChatSessionState::Established, "{time}");
+        assert!(peer_reset(&bob, &alice), "Bob is told, the {time} time");
+    }
+    relay.stop();
+}
+
+/// A write to the contact's meta racing every try of the removal (here up
+/// to five renames): after three tries the reset gives up with an error the
+/// user can retry, and the session is kept.
+#[test]
+fn a_meta_write_racing_every_try_of_a_reset_ends_it_with_an_error() {
+    fn race(
+        net: Arc<crate::network::NetworkMessenger>,
+        to: Vec<u8>,
+        tries: std::rc::Rc<std::cell::Cell<u32>>,
+    ) {
+        test_hooks::set_between_meta_and_retire(move || {
+            tries.set(tries.get() + 1);
+            net.rename_contact(to.clone(), format!("renamed {}", tries.get())).unwrap();
+            if tries.get() < 5 {
+                race(net, to, tries);
+            }
+        });
+    }
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let tries = std::rc::Rc::new(std::cell::Cell::new(0));
+    race(alice.net.clone(), bob.pk.clone(), tries.clone());
+    let r = alice.net.reset_session(bob.pk.clone());
+    assert!(matches!(r, Err(CoreError::Storage { .. })), "{r:?}");
+    assert_eq!(tries.get(), 3, "three tries");
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established, "the session is kept");
+    test_hooks::set_between_meta_and_retire(|| {});
+    relay.stop();
+}

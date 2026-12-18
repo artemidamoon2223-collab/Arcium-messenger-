@@ -251,6 +251,100 @@ fn a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again() {
     relay.stop();
 }
 
+/// As above, but the handshake reaches Bob in time and is recorded, while
+/// its first message is held back until two rotations later: the session
+/// can no longer be made from that handshake (its signed prekey is gone).
+/// The message is dropped and counted, the round reports the refusal, and
+/// the conversation shows that a handshake could not be accepted; no
+/// session is made.
+#[test]
+fn a_first_message_past_its_handshakes_grace_is_refused() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    bob.net.set_now(Some(T0));
+    meet(&alice, &bob);
+    round(&[&bob]);
+    say(&alice, &bob, "a1", "held back");
+    round(&[&alice]);
+    let held = withhold(&relay, &addr, &bob);
+    let (handshakes, messages): (Vec<Vec<u8>>, Vec<Vec<u8>>) = held
+        .into_iter()
+        .partition(|e| matches!(Envelope::decode(e), Some(Envelope::Handshake { .. })));
+    assert_eq!(handshakes.len(), 1, "Alice's handshake");
+    assert!(!messages.is_empty(), "and her first message");
+    for env in handshakes {
+        inject(&addr, &bob, env);
+    }
+    round(&[&bob]);
+    assert_ne!(session(&bob, &alice), ChatSessionState::Established);
+
+    bob.net.set_now(Some(T0 + P));
+    round(&[&bob]);
+    bob.net.set_now(Some(T0 + 2 * P));
+    round(&[&bob]);
+    for env in messages {
+        inject(&addr, &bob, env);
+    }
+    let r = bob.net.sync_conversations();
+    assert_eq!(r.errors, ["handshake refused: signed prekey is stale"], "{r:?}");
+    assert_eq!(r.dropped, 1, "the refused message is counted as dropped: {r:?}");
+    assert_ne!(session(&bob, &alice), ChatSessionState::Established);
+    assert!(bob.net.conversation(alice.pk.clone()).unwrap().handshake_refused);
+    relay.stop();
+}
+
+/// Refusals in one round: one per contact. Alice's handshake is held back,
+/// she resets and her second handshake is held back too; Carol's is held
+/// back as well. Two rotations later Bob reads all three, each past its
+/// grace: Alice gets one refusal, not two (one is queued per contact),
+/// Carol gets hers in the same round, and the round counts both as
+/// published.
+#[test]
+fn stale_handshakes_of_two_contacts_draw_one_refusal_each() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, carol) = (Device::new(&addr, 1), Device::new(&addr, 2), Device::new(&addr, 3));
+    bob.net.set_now(Some(T0));
+    meet(&alice, &bob);
+    meet(&carol, &bob);
+    round(&[&bob]);
+    say(&alice, &bob, "a1", "first session");
+    say(&carol, &bob, "c1", "from carol");
+    round(&[&alice, &carol]);
+    let mut held = withhold(&relay, &addr, &bob);
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    round(&[&alice]);
+    held.extend(withhold(&relay, &addr, &bob));
+    let handshakes = |from: &Device| {
+        held.iter()
+            .filter(|e| matches!(Envelope::decode(e), Some(Envelope::Handshake { sender, .. }) if sender == key(from)))
+            .count()
+    };
+    assert_eq!(handshakes(&alice), 2, "two handshakes of Alice's");
+    assert_eq!(handshakes(&carol), 1);
+
+    bob.net.set_now(Some(T0 + P));
+    round(&[&bob]);
+    bob.net.set_now(Some(T0 + 2 * P));
+    round(&[&bob]);
+    for env in held {
+        inject(&addr, &bob, env);
+    }
+    let r = bob.net.sync_conversations();
+    let refusals = |to: &Device| {
+        relay
+            .stored(&key(to))
+            .into_iter()
+            .filter(|(_, e)| matches!(Envelope::decode(e), Some(Envelope::Refusal { .. })))
+            .count()
+    };
+    assert_eq!(refusals(&alice), 1, "one refusal per contact: {r:?}");
+    assert_eq!(refusals(&carol), 1, "{r:?}");
+    assert_eq!(r.published, 2, "both refusals counted: {r:?}");
+    relay.stop();
+}
+
 /// Option B across rotations: a restart built from the bundle before one
 /// rotation replaces the session; one that arrives two rotations later is
 /// refused, and Alice makes it again from the current bundle.

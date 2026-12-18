@@ -884,7 +884,7 @@ impl World {
             }
             // The resolver's next `Round` event dies where the notice is
             // sent, if reached; the contact's next one after that, where it
-            // gives its session up on the notice (see `step`).
+            // gives its session up on the notice, if reached (see `step`).
             self.aimed[who.i()] = Some("withdrawal_after_send");
             let entries = self.phones[who.i()].dev().net.chat_entries(peer_pk).unwrap();
             self.check(who, &entries)?;

@@ -106,6 +106,40 @@ mod tests {
         relay.stop();
     }
 
+    /// Envelopes for a key nobody reads no longer hold the relay-wide cap
+    /// past the TTL (tracker R-54): once they are expired, the first SEND
+    /// the cap would refuse drops them and is stored, and a restart from the
+    /// database (with a longer TTL) does not bring them back.
+    #[test]
+    fn expired_envelopes_nobody_reads_free_the_relay_wide_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RelayConfig {
+            ttl: Duration::from_millis(100),
+            max_total_bytes: MAX_ENVELOPE,
+            db: Some(dir.path().join("relay.db")),
+            ..RelayConfig::default()
+        };
+        let relay = start(config.clone());
+        let mut c = conn(&relay);
+        let (unread, bob) = ([7u8; 32], [2u8; 32]);
+        c.send(unread, vec![1; MAX_ENVELOPE / 2]).unwrap();
+        c.send(unread, vec![2; MAX_ENVELOPE / 2]).unwrap();
+        // The cap is reached. (A SEND refused now would sweep nothing yet
+        // and use the sweep's interval: `server::tests` covers that.)
+        std::thread::sleep(Duration::from_millis(150));
+        c.send(bob, vec![3]).unwrap();
+        assert!(relay.stored(&unread).is_empty());
+        relay.stop();
+
+        let relay = start(RelayConfig {
+            ttl: Duration::from_secs(3600),
+            ..config
+        });
+        assert!(relay.stored(&unread).is_empty(), "their rows were deleted");
+        assert_eq!(relay.stored(&bob).len(), 1);
+        relay.stop();
+    }
+
     #[test]
     fn a_malformed_request_is_refused_and_the_relay_keeps_serving() {
         let relay = start(RelayConfig::default());

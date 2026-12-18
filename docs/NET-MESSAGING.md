@@ -413,8 +413,12 @@ mailbox survives restarts; ages are computed from the host's wall clock at
 load, so the host needs a correct clock). A mailbox holds at most 4096
 envelopes, and all mailboxes together at most 1 GiB of envelopes
 (`RelayConfig::max_total_bytes`); a SEND beyond either is refused with FULL,
-never made room for. The capacity can be set lower (`--max-mailbox N`,
-`RelayConfig::max_mailbox`), never higher: 4096 is what one round's scan
+never made room for by dropping an envelope younger than 7 days. An older
+one is dropped when its mailbox is next written or read, and from every
+mailbox when the relay-wide cap refuses a SEND (at most once a minute), so
+envelopes for keys nobody reads do not hold that cap past their 7 days
+(tracker R-54); until then they do. The capacity can be set lower
+(`--max-mailbox N`, `RelayConfig::max_mailbox`), never higher: 4096 is what one round's scan
 covers (`MAX_SCAN_ENVELOPES`), and `serve` refuses 0 or more than 4096 with
 `InvalidInput` before starting anything, so no configuration of this relay
 holds entries a round cannot reach. Identical bytes still stored for the

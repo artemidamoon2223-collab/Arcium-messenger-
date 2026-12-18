@@ -2644,3 +2644,8 @@ D-446 (2026-12-18, OWNER instruction in session `013Fd9w1cvWkf8PdQtwHFi9Z` ("Arc
 - Fresh check per `repo-change-protocol` §9, model Opus, read-only, of `17e1ed8`: statuses and form right; 2 ERROR (who waits on the lock; "by the Owner's word" for the unguarded library), 5 IMPRECISE (evidence sources, #359's head, the heads the checks read, R-56's test, Linux vs emulators), 5 NIT; all applied in `258c9dd`. No agent read `258c9dd`.
 - CI on `258c9dd`: 6/6 success. CI on `main` `e7cfabb`: 9/9 success.
 - Open, only on the Owner's word: «Мерж 361»; the debug Settings hint `SettingsScreen.kt:134` and `--insecure-dev-only` (app code).
+
+D-447 (2026-12-18, OWNER instruction in session `013Fd9w1cvWkf8PdQtwHFi9Z` ("Arcium 1.22"), verbatim: «Мерж 361».; AGENT record of "Arcium 1.22" otherwise).
+- Merged per `repo-change-protocol` §7: head `258c9dd` as expected, draft marked ready; every check run on it success (6/6); `mergeable_state` clean, not behind `main` (required checks from `branches/main` protection: core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test; rulesets: none); merge commit pinned to the head.
+- **`main` = `976114cada3f24857d598bff02caf22f2fc03601`** (parents `e7cfabb`, `258c9dd`), verified on a fresh fetch: its tree equals #361's head. No open PR. Branch `claude/optimistic-hawking-mpn6l6-tracker` kept (deletes are the Owner's). Unsubscribed from #361.
+- The tracker now records R-56 and R-58 FIXED, R-54 PARTIAL ("Update 2026-12-18: relay fixes, R-56 and R-58 fixed, R-54 partial"). Open, only on the Owner's word: the debug Settings hint `SettingsScreen.kt:134` and `--insecure-dev-only` (app code).

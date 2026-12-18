@@ -512,7 +512,8 @@ fn a_v1_relay_refuses_a_v2_database() {
 /// A database a V1 relay has stored anything in is refused by a V2 relay:
 /// nothing authenticated who wrote its envelopes and bundles, and a V2 relay
 /// would serve them to authenticated owners as its own (tracker R-56). The
-/// refusal leaves the file as it was, without the V2 mark.
+/// refusal leaves the file's rows as they were: no V2 mark, and no envelope
+/// dropped as expired.
 #[test]
 fn a_v2_relay_refuses_a_database_a_v1_relay_stored_in() {
     const BOB: Key = [2; 32];
@@ -541,7 +542,14 @@ fn a_v2_relay_refuses_a_database_a_v1_relay_stored_in() {
         let (stored, bundle) = (relay.stored(&BOB), c.get_bundle(BOB).unwrap());
         relay.stop();
 
-        let err = serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone(), &keys)
+        // With a TTL every stored envelope is past: a start that loaded the
+        // file (and deleted expired rows) before refusing would show below.
+        std::thread::sleep(Duration::from_millis(20));
+        let short_ttl = RelayConfig {
+            ttl: Duration::from_millis(1),
+            ..config.clone()
+        };
+        let err = serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), short_ttl, &keys)
             .err()
             .unwrap_or_else(|| panic!("{what}: a V2 relay took the database"));
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{what}: {err}");

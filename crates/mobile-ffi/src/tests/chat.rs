@@ -549,3 +549,17 @@ fn texts_to_two_contacts_are_each_shown_delivered() {
     assert_eq!(chat(&alice, &bob), [(true, S::Delivered, "to bob".into())]);
     relay.stop();
 }
+
+/// The longest name, 128 bytes, is accepted and shown.
+#[test]
+fn the_longest_name_is_accepted() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice
+        .net
+        .add_named_contact(bob.core.contact_card().unwrap(), "x".repeat(128))
+        .unwrap();
+    assert_eq!(alice.net.conversation(bob.pk.clone()).unwrap().name, "x".repeat(128));
+    relay.stop();
+}

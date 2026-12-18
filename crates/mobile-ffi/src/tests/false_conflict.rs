@@ -580,18 +580,21 @@ fn flags_of(d: &Device, with: &Device) -> u8 {
 }
 
 /// A conflict the contact settled by accepting the device's own session
-/// after all (the conflict flag is set here directly): resolving it clears
-/// the conflict and leaves every other flag as it was.
+/// after all (the conflict flag is set here directly, beside the notice of
+/// a reset by the contact): resolving it clears the conflict and leaves the
+/// other flag as it was.
 #[test]
 fn resolving_a_conflict_the_contact_settled_clears_only_the_conflict() {
     const FLAG_CONFLICT: u8 = 16;
+    const FLAG_PEER_RESET: u8 = 32;
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (v, c) = own_session(&addr, true);
     rounds(&[&c, &v], 2);
     assert_eq!(session(&v, &c), ChatSessionState::Established);
+    v.net.set_flags_for_test(&c.pk, FLAG_PEER_RESET);
     let before = flags_of(&v, &c);
-    assert_eq!(before & FLAG_CONFLICT, 0);
+    assert_eq!(before & (FLAG_CONFLICT | FLAG_PEER_RESET), FLAG_PEER_RESET);
     v.net.set_flags_for_test(&c.pk, FLAG_CONFLICT);
     v.net.resolve_session_conflict(c.pk.clone()).unwrap();
     assert_eq!(flags_of(&v, &c), before);

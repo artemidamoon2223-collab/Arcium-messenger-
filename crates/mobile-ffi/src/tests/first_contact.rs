@@ -812,3 +812,27 @@ fn deleting_a_contact_keeps_the_refusals_queued_for_others() {
     assert_eq!(refusals_for(&relay, carol), 1, "Carol's refusal outlived the deletion");
     relay.stop();
 }
+
+/// A writer whose first message was refused starts again on the refusal,
+/// and its conversation raises no banner: it is not told of a changed
+/// identity, a refused handshake or a reset by the contact.
+#[test]
+fn a_restart_on_a_refusal_raises_no_banner() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    // Bob refuses Carol's handshake when she sends it again.
+    carol.net.sync_conversations();
+    bob.net.sync_conversations();
+    assert_eq!(refusals_for(&relay, carol), 1, "Bob refused Carol's handshake");
+    let r = carol.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let c = carol.net.conversation(bob.pk.clone()).unwrap();
+    assert_eq!(c.session, ChatSessionState::AwaitingPeer, "Carol started again");
+    assert!(!c.identity_mismatch && !c.handshake_refused && !c.peer_reset, "{c:?}");
+    relay.stop();
+}

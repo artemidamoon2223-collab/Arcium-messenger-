@@ -907,9 +907,9 @@ fn a_reset_clears_the_notes_of_forgotten_chains() {
     relay.stop();
 }
 
-/// Starting again clears the notices of the session it replaces: Bob, told
-/// that Alice started again, starts again himself, and the notice goes at
-/// once, before any round.
+/// Starting again clears the notice that the contact started again: Bob,
+/// told that Alice did, starts again himself, and the notice goes at once,
+/// before any round.
 #[test]
 fn a_reset_clears_the_notice_of_the_contacts_reset() {
     let relay = start_relay();

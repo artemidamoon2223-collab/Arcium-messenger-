@@ -341,6 +341,25 @@ impl Disk {
         tx.commit().map_err(io_err)
     }
 
+    /// Deletes the envelopes `rows` names, each by its recipient and number,
+    /// in one transaction (one commit for a relay-wide expiry, however many
+    /// mailboxes it touches). Rows not stored are ignored, as by `DELETE`.
+    pub(crate) fn delete_rows(&mut self, rows: &[(Key, u64)]) -> io::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(io_err)?;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM envelopes WHERE seq = ?1 AND recipient = ?2")
+                .map_err(io_err)?;
+            for (recipient, seq) in rows {
+                stmt.execute(params![*seq as i64, &recipient[..]]).map_err(io_err)?;
+            }
+        }
+        tx.commit().map_err(io_err)
+    }
+
     /// Stores (or replaces) `owner`'s bundle.
     pub(crate) fn put_bundle(&mut self, owner: &Key, bytes: &[u8]) -> io::Result<()> {
         self.conn
@@ -496,6 +515,21 @@ mod tests {
         assert!(disk.rewrite_envelope(9, &[1; 32], b"abc", 8).is_err(), "not stored");
         assert_eq!(rows(&disk), before);
         assert_eq!(disk.load(Duration::from_secs(60)).unwrap().next_seq, 8);
+    }
+
+    /// `delete_rows` deletes exactly the rows it names, across recipients,
+    /// and ignores a number stored for another recipient or not at all.
+    #[test]
+    fn delete_rows_deletes_exactly_the_named_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut disk = Disk::open(&dir.path().join("relay.db")).unwrap();
+        disk.store_envelope(1, &[1; 32], now_ms(), b"a", 2).unwrap();
+        disk.store_envelope(2, &[2; 32], now_ms(), b"b", 3).unwrap();
+        disk.store_envelope(3, &[2; 32], now_ms(), b"c", 4).unwrap();
+        disk.delete_rows(&[([1; 32], 1), ([2; 32], 3), ([1; 32], 2), ([9; 32], 99)]).unwrap();
+        let loaded = disk.load(Duration::from_secs(60)).unwrap();
+        let left: Vec<(Key, u64)> = loaded.envelopes.iter().map(|e| (e.0, e.1)).collect();
+        assert_eq!(left, vec![([2; 32], 2)]);
     }
 
     /// Deleting numbers that are not stored, or another recipient's, changes

@@ -1181,9 +1181,10 @@ conflict (section 10, "Conflict"; section 8).
   session of its own beside that one, a conflict to resolve again; the
   record stays until this device holds a session the contact
   authenticated a message on. While the device waits, it sends the notice
-  on that schedule for as long as it waits: soon after the first send, at
-  most once per 5 minutes, and at once again after each restart of the
-  app; also when the contact holds no session or no longer has this
+  on that schedule for as long as it waits: soon after the first send,
+  then after waits that double with each send up to 5 minutes (from then
+  on at most once per 5 minutes), and at once again after each restart of
+  the app; also when the contact holds no session or no longer has this
   device as a contact. A meta record of the contact that cannot be read
   counts as no wait (the round then still reads the mailbox).
 - The receiver acts on a notice only if its tag checks as a refusal's
@@ -1671,9 +1672,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   the contact's session, while the contact holds an established session
   made from the handshake the device gave up. No replay and no attacker are
   needed for that: ordinary timing (a message waits for the other device's
-  next round) and a reset on the contact's side before the user resolves
-  reach it (`docs/PRE-CONFIRMATION-DESIGN.md` section 3; ten seeds of the
-  long test). The withdrawal notice (section 6, reason 5) ends that case:
+  next round) and a reset on the contact's side, before or after the user
+  resolves, reach it (`docs/PRE-CONFIRMATION-DESIGN.md` section 3; ten
+  seeds of the long test). The withdrawal notice (section 6, reason 5) ends that case:
   the contact gives that session up and starts again. It does not end
   these: a relay that withholds the notice for good (the dead end then
   stays as before the notice; a relay can withhold any envelope); a

@@ -2024,14 +2024,19 @@ entry per logical message, never written by the ratchet.
   a refusal, a reset, the contact's restart or withdrawal), its texts are
   marked before they are abandoned, and a process death between the two
   steps leaves marked texts in the outbox of a session this device still
-  holds; the next round abandons them and sends none. That round does not
-  complete the step that was cut: a reset or a resolution is completed by
-  calling it again; the restart after a refusal, and the contact's restart
-  or withdrawal, by the message that started it (the refusal, the
-  contact's first message under a new handshake, its withdrawal notice),
-  which stays on the relay until it is handled. A round already past that
-  check may send a cancelled text once more; the Android app cancels on
-  its sync thread, between rounds. An error after the mark leaves the entry
+  holds; the next round abandons them and sends none. Whether that round
+  also completes the step that was cut depends on the step. A reset or a
+  resolution is completed by no round, only by calling it again. The
+  restart after a refusal, and the contact's restart or withdrawal, are
+  completed by the round that reaches the message that started the step
+  (the refusal, the contact's first message under a new handshake, its
+  withdrawal notice), which stays on the relay until it is handled: after
+  publishing its outbox, where it abandons the marked texts, the round
+  handles that message again. That is the same round, unless its budget
+  runs out first (section 7) or the relay dropped the message, which the
+  contact then sends again. A round already past `publish_pending`'s check
+  may send a cancelled text once more; the Android app cancels on its sync
+  thread, between rounds. An error after the mark leaves the entry
   `Cancelled` and the text unsent; calling again completes it.
   `Cancelled` claims nothing about the peer: a copy the relay already
   accepted may still reach it and be accepted there, and its receipt then

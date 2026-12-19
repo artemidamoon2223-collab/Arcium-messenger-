@@ -1336,7 +1336,11 @@ impl NetworkMessenger {
     /// One round for every conversation: records what the local stores hold,
     /// runs `sync`, starts a session for each contact with queued texts and
     /// none yet (after the fetch, so a waiting handshake from the contact is
-    /// accepted instead), commits queued texts and sends them. Failures are
+    /// accepted instead), and commits queued texts. If its pass over the
+    /// contacts started a session, or a text was committed after that pass,
+    /// a second `sync` sends what is committed; otherwise a text committed
+    /// during that pass (for a session the first `sync` accepted) waits for
+    /// the next round. Failures are
     /// listed in the report; nothing local is lost.
     ///
     /// The round as a whole has one round budget (`ROUND_BUDGET`, tracker

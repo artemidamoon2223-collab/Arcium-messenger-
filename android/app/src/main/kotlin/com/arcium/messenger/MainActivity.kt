@@ -28,7 +28,10 @@ class MainActivity : ComponentActivity() {
         // with whatever key the other app chose (tracker R-57). So the intent
         // is replaced by the launcher's own, before anything reads it. Runs
         // on every creation, also when the system recreates the activity
-        // with the intent it was first started with.
+        // with the intent it was first started with. A later intent reaches
+        // onNewIntent, which this activity does not override, so nothing
+        // reads it; handing one to the navigation library there
+        // (handleDeepLink) would need the same cleaning.
         super.onCreate(savedInstanceState)
         // Keeps conversations out of screenshots, screen recordings and the
         // recent-apps preview (tracker R-18 a). The user cannot screenshot

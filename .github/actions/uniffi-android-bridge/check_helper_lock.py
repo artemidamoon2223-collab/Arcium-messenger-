@@ -18,6 +18,9 @@ when all of the following hold:
   6. Every package of the helper's lockfile except the helper itself comes
      from the crates.io registry and has a checksum; the helper itself is the
      only package without a source.
+  7. `uniffi` is the helper's only dependency, in the manifest (given by
+     `version` and `features` alone, so not renamed and not taken from a path,
+     a git repository or another registry) and in the lockfile.
 
 A missing or unparseable file fails. That the lockfile satisfies the manifest
 is not checked here: `cargo install --locked` in action.yml refuses a lockfile
@@ -27,6 +30,9 @@ Usage: check_helper_lock.py              check the repository this file is in
        check_helper_lock.py --self-test  check the checker itself
 """
 
+import contextlib
+import io
+import json
 import re
 import sys
 import tempfile
@@ -72,9 +78,17 @@ def check(root):
 
     dependencies = manifest.get("dependencies")
     required = dependencies.get("uniffi") if isinstance(dependencies, dict) else None
-    required = required.get("version") if isinstance(required, dict) else required
+    if isinstance(required, dict):
+        if not set(required) <= {"version", "features"}:
+            errors.append(f"{HELPER / 'Cargo.toml'}: uniffi may be given by version and features only, not {sorted(required)}")
+        required = required.get("version")
     if required != f"={version}":
         errors.append(f"{HELPER / 'Cargo.toml'} requires uniffi {required!r}, the root Cargo.lock has ={version}")
+    declared = sorted(name for table, entries in manifest.items() if isinstance(entries, dict)
+                      for name in (entries if table.endswith("dependencies") else ()))
+    declared += sorted(f"target.{name}" for name in manifest.get("target", {}))
+    if declared != ["uniffi"]:
+        errors.append(f"{HELPER / 'Cargo.toml'} declares dependencies {declared}, expected only uniffi")
 
     helper_uniffi = [p["version"] for p in helper_packages if p["name"] == "uniffi"]
     if helper_uniffi != [version]:
@@ -94,6 +108,8 @@ def check(root):
                 errors.append(f"{HELPER / 'Cargo.lock'}: {label} differs from the root Cargo.lock in source or checksum")
         if "source" not in p:
             unsourced.append(p["name"])
+            if p["name"] == HELPER_NAME and p.get("dependencies") != ["uniffi"]:
+                errors.append(f"{HELPER / 'Cargo.lock'}: the helper depends on {p.get('dependencies')}, expected only uniffi")
         elif p["source"] != REGISTRY or not CHECKSUM_RE.fullmatch(str(p.get("checksum"))):
             errors.append(f"{HELPER / 'Cargo.lock'}: {label} is not a crates.io package with a checksum")
     if unsourced != [HELPER_NAME]:
@@ -104,10 +120,11 @@ def check(root):
 def self_test():
     def lock(*entries):
         text = "version = 4\n"
-        for name, version, source, checksum in entries:
+        for name, version, source, checksum, *dependencies in entries:
             text += f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
             text += f'source = "{source}"\n' if source else ""
             text += f'checksum = "{checksum}"\n' if checksum else ""
+            text += f"dependencies = {json.dumps(dependencies[0])}\n" if dependencies else ""
         return text
 
     a, b = "a" * 64, "b" * 64
@@ -115,7 +132,7 @@ def self_test():
     core = ("uniffi_core", "0.28.3", REGISTRY, a)
     serde = ("serde", "1.0.0", REGISTRY, a)
     clap = ("clap", "4.0.0", REGISTRY, a)
-    me = (HELPER_NAME, "0.1.0", None, None)
+    me = (HELPER_NAME, "0.1.0", None, None, ["uniffi"])
     manifest = '[package]\nname = "x"\n\n[dependencies]\nuniffi = { version = "=0.28.3", features = ["cli"] }\n'
     good_root = lock(uniffi, core, serde, ("app", "0.1.0", None, None))
     good_helper = lock(uniffi, core, serde, clap, me)
@@ -148,6 +165,19 @@ def self_test():
         ("a package from git with a checksum", good_root, lock(uniffi, core, ("clap", "4.0.0", git, a), me), manifest, False),
         ("a package without a checksum", good_root, lock(uniffi, core, ("clap", "4.0.0", REGISTRY, None), me), manifest, False),
         ("a short checksum", good_root, lock(uniffi, core, ("clap", "4.0.0", REGISTRY, "abc"), me), manifest, False),
+        ("a checksum with trailing text", good_root, lock(uniffi, core, ("clap", "4.0.0", REGISTRY, a + "0"), me), manifest, False),
+        ("manifest renames another crate to uniffi", good_root, good_helper,
+         '[dependencies]\nuniffi = { package = "other", version = "=0.28.3" }\n', False),
+        ("manifest takes uniffi from a path", good_root, good_helper,
+         '[dependencies]\nuniffi = { version = "=0.28.3", path = "../x" }\n', False),
+        ("manifest with a second dependency", good_root, good_helper, manifest + 'serde = "1"\n', False),
+        ("manifest with a build dependency", good_root, good_helper, manifest + '\n[build-dependencies]\ncc = "1"\n', False),
+        ("manifest with a target dependency", good_root, good_helper,
+         manifest + '\n[target."cfg(unix)".dependencies]\nlibc = "0.2"\n', False),
+        ("the helper depends on a second crate in the lockfile", good_root,
+         lock(uniffi, core, serde, clap, (HELPER_NAME, "0.1.0", None, None, ["clap", "uniffi"])), manifest, False),
+        ("the helper without dependencies in the lockfile", good_root,
+         lock(uniffi, core, serde, clap, (HELPER_NAME, "0.1.0", None, None)), manifest, False),
         ("a second package without a source", good_root,
          lock(uniffi, core, ("clap", "4.0.0", None, None), me), manifest, False),
         ("the helper itself missing", good_root, lock(uniffi, core, serde, clap), manifest, False),
@@ -171,19 +201,18 @@ def self_test():
             errors = check(root)
             if (not errors) is not ok:
                 failed.append(f"{name}: expected {'no errors' if ok else 'an error'}, got {errors}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = run(root)
+            if code != (0 if ok else 1):
+                failed.append(f"{name}: the whole run exits {code}")
     for f in failed:
         print(f"SELF-TEST FAIL: {f}")
     print(f"self-test: {len(cases)} cases, {len(failed)} failed")
     return 1 if failed else 0
 
 
-def main(argv):
-    if argv[1:] == ["--self-test"]:
-        return self_test()
-    if argv[1:]:
-        print(__doc__)
-        return 2
-    root = Path(__file__).resolve().parents[3]
+def run(root):
+    """Print the result for the repository at `root`; the exit code."""
     errors = check(root)
     for e in errors:
         print(f"ERROR: {e}")
@@ -192,6 +221,15 @@ def main(argv):
         count = len(packages(root / HELPER / "Cargo.lock"))
         print(f"uniffi-bindgen helper lockfile: uniffi {version} as in the root Cargo.lock; {count} packages")
     return 1 if errors else 0
+
+
+def main(argv):
+    if argv[1:] == ["--self-test"]:
+        return self_test()
+    if argv[1:]:
+        print(__doc__)
+        return 2
+    return run(Path(__file__).resolve().parents[3])
 
 
 if __name__ == "__main__":

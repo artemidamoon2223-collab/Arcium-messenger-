@@ -184,7 +184,7 @@ jobs:
             echo "uniffi_version=${UNIFFI_VERSION}"
             echo "runner_lockfile_sha256=$(sha256sum Cargo.lock | awk '{print $1}')"
             echo "runner_lockfile_ephemeral=false"
-            echo "bindgen_helper_ephemeral=true"
+            echo "bindgen_helper_ephemeral=false"
             echo "bindgen_helper_lockfile_sha256=$(sha256sum "${HELPER_DIR}/Cargo.lock" | awk '{print $1}')"
             echo "rustc=$(rustc --version)"
             echo "cargo=$(cargo --version)"

@@ -133,13 +133,16 @@ jobs:
       # dependencies of whichever version is newest on crates.io (F-5).
       # Both tracked lockfiles are audited: the workspace's and the
       # uniffi-bindgen helper's, whose crates run in CI and write the Kotlin
-      # compiled into the app.
+      # compiled into the app. cargo-audit reads .cargo/audit.toml from the
+      # directory it runs in; the helper's lockfile is audited from another
+      # one, so the ignores written for the workspace do not apply to it.
       - name: Cargo audit (known CVEs)
         run: |
           cargo install cargo-audit --version 0.22.2 --locked --quiet
           cargo audit --version
           cargo audit --file Cargo.lock
-          cargo audit --file .github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock
+          test ! -e "${RUNNER_TEMP}/.cargo/audit.toml"
+          (cd "${RUNNER_TEMP}" && cargo audit --file "${GITHUB_WORKSPACE}/.github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock")
       - name: Cargo.lock is tracked and was not rewritten
         run: |
           git ls-files --error-unmatch Cargo.lock

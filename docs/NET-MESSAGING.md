@@ -1953,7 +1953,16 @@ entry per logical message, never written by the ratchet.
   on, `publish_pending` never sends the text: before sending each text it
   reads its entry, and abandons a `Cancelled` one instead. This covers a
   cancel cut by a crash between the two steps, and a text another thread
-  commits after reading the entry as `Queued` before the mark. A round
+  commits after reading the entry as `Queued` before the mark. The check
+  treats an entry that reads `NotDelivered` the same way (tracker R-55):
+  wherever a session is given up (a conflict resolution, the restart after
+  a refusal, a reset, the contact's restart or withdrawal), its texts are
+  marked before they are abandoned, and a process death between the two
+  steps leaves marked texts in the outbox of a session this device still
+  holds; the next round abandons them and sends none. That round does not
+  complete the step that was cut: a reset or a resolution is completed by
+  calling it again, a restart by the refusal or the contact's message,
+  which is still on the relay. A round
   already past that check may send it once more; the Android app cancels on
   its sync thread, between rounds. An error after the mark leaves the entry
   `Cancelled` and the text unsent; calling again completes it.

@@ -602,6 +602,61 @@ fn resolving_a_conflict_the_contact_settled_clears_only_the_conflict() {
     relay.stop();
 }
 
+/// Tracker R-61: a handshake this device refuses leaves no stored warning
+/// for the contact, whatever the reason. Nothing authenticates a handshake
+/// (here it is made from the contact's public identity key and this
+/// device's served bundle alone), so the warning would be anyone's to set
+/// who can write to the mailbox in the contact's name. The round still
+/// reports the refusal, and a refusal with a reason on the wire still goes
+/// to the contact.
+#[test]
+fn a_refused_handshake_leaves_no_stored_warning() {
+    // What makes the handshake unacceptable, and how many refusals the
+    // contact is sent for it.
+    let cases: [(&str, fn(&mut Vec<u8>), usize); 2] = [
+        ("an unknown flag bit", |h| h[2] = 1, 0),
+        ("a one-time prekey this device does not hold", |h| h[83] ^= 1, 1),
+    ];
+    for (what, spoil, refusals) in cases {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (v, c) = two(&addr, true);
+        meet(&v, &c);
+        round(&[&c, &v]);
+        assert_eq!(session(&v, &c), ChatSessionState::None);
+        let before = flags_of(&v, &c);
+        let mut forged = forged_handshake(&addr, &c, &v);
+        spoil(&mut forged);
+        inject(
+            &addr,
+            &v,
+            Envelope::Handshake {
+                sender: key(&c),
+                handshake: forged,
+            }
+            .encode(),
+        );
+        let r = v.net.sync_conversations();
+        assert!(
+            r.errors.iter().any(|e| e.starts_with("handshake refused")),
+            "{what}: {:?}",
+            r.errors
+        );
+        assert_eq!(r.dropped, 1, "{what}: counted as dropped");
+        let conv = v.net.conversation(c.pk.clone()).unwrap();
+        assert!(!conv.handshake_refused, "{what}: {conv:?}");
+        assert_eq!(flags_of(&v, &c), before, "{what}: no flag stored");
+        assert_eq!(session(&v, &c), ChatSessionState::None, "{what}");
+        let sent = relay
+            .stored(&key(&c))
+            .iter()
+            .filter(|(_, e)| matches!(Envelope::decode(e), Some(Envelope::Refusal { .. })))
+            .count();
+        assert_eq!(sent, refusals, "{what}: what the contact is sent is unchanged");
+        relay.stop();
+    }
+}
+
 /// While a session is held, a round clears the banners of a changed
 /// identity and of a refused handshake (the flags are set here directly).
 #[test]

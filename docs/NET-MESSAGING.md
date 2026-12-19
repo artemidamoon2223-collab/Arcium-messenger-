@@ -985,7 +985,17 @@ A message with no session yet either creates it (it authenticates under the
 recorded handshake), is deleted (it does not), or waits on the relay (no
 handshake recorded). If the prekeys the recorded handshake names rotated or
 were consumed by another contact's first message since, the message is
-deleted and the handshake flagged as refused.
+deleted and the round reports the refusal.
+
+A refused handshake leaves nothing stored for the user (tracker R-61; Owner
+decision 2026-12-15), here and where a handshake itself is refused
+(**Refusals**, below): nothing authenticated it, and its bytes are public,
+so whoever can write to the mailbox in the contact's name (on a V2 relay
+its operator, on a V1 relay anyone) can make one that is refused. The round
+that refuses it lists `handshake refused: …` among its errors, which is not
+kept. A "could not be accepted" flag stored by an earlier build is still
+shown, until a session with the contact exists, a reset, or the switch to
+version 3.
 
 **Signed prekey (tracker R-6).** At the start of every round, before the
 bundle is published and before anything is read from the mailbox, the

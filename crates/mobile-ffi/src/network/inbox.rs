@@ -77,7 +77,12 @@ impl NetworkMessenger {
                         Ok(Fate::Delete)
                     }
                     Err(e) => {
-                        chat::set_flag(self, &sender, chat::HANDSHAKE_REFUSED)?;
+                        // Nothing is stored for the user (tracker R-61):
+                        // nothing authenticated this handshake, its bytes
+                        // are public, so whoever can write to the mailbox
+                        // in the contact's name can make one that is
+                        // refused. The round reports it, below.
+                        //
                         // No session holds this handshake and its prekeys are
                         // gone: tell the initiator, so it can start again.
                         self.refuse_handshake(sender, &handshake, &e)?;
@@ -265,13 +270,15 @@ impl NetworkMessenger {
                 Ok(Fate::Delete)
             }
             // The recorded handshake can no longer be answered: the
-            // prekeys it names rotated or were consumed since.
+            // prekeys it names rotated or were consumed since. Reported,
+            // and nothing stored for the user: no key was derived, so
+            // neither the handshake nor this message was authenticated
+            // (tracker R-61).
             Err(
                 e @ (CoreError::StaleSignedPrekey
                 | CoreError::OneTimePrekeyUnavailable { .. }
                 | CoreError::OneTimePrekeyRequired),
             ) => {
-                chat::set_flag(self, &sender, chat::HANDSHAKE_REFUSED)?;
                 report.dropped += 1;
                 report.errors.push(format!("handshake refused: {e}"));
                 Ok(Fate::Delete)
@@ -317,8 +324,8 @@ impl NetworkMessenger {
     /// never show a conflict on this device, and with this device's key the
     /// greater nobody could resolve it. A refusal changes nothing at a peer
     /// whose current handshake it does not name, so one elicited by a forged
-    /// handshake is dropped there. The `HANDSHAKE_REFUSED` flag is not set:
-    /// `sync_conversations` clears it whenever a session exists.
+    /// handshake is dropped there. No flag is set for the user, as for any
+    /// refused handshake (tracker R-61).
     fn record_beside(
         &self,
         peer: [u8; 32],

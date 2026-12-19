@@ -2091,10 +2091,8 @@ mod tests {
                 [unauthorized(), unauthorized(), unauthorized(), Response::NotFound.encode()],
                 "{auth:?}"
             );
-            assert!(
-                longest_read <= DROPPED_AT_A_TIME,
-                "{auth:?}: a read of {longest_read} bytes at once"
-            );
+            // A fixed 4 KiB, written out: not the constant under test.
+            assert!(longest_read <= 4096, "{auth:?}: a read of {longest_read} bytes at once");
             let s = state.lock().unwrap();
             assert!(s.mailboxes.is_empty() && s.bundles.is_empty(), "{auth:?}: nothing stored");
         }
@@ -2154,7 +2152,7 @@ mod tests {
         for auth in [Auth::None, Auth::Refused] {
             let state = Mutex::new(State::default());
             let (answers, longest_read) = served(&state, Some(auth), &frames);
-            assert!(longest_read <= DROPPED_AT_A_TIME, "{auth:?}: none of them was held");
+            assert!(longest_read <= 4096, "{auth:?}: none of them was held");
             assert_eq!(answers.len(), frames.len());
             for (body, answer) in frames.iter().zip(&answers) {
                 assert_eq!(

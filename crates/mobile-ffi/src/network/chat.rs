@@ -67,7 +67,11 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// this device first saw that the contact has updated, in either direction
 /// (with no text queued it stays).
 const FLAG_ACCEPT_ONLY: u8 = 4;
-/// A handshake from the peer was refused.
+/// A handshake from the peer was refused. No longer set (tracker R-61): the
+/// checks that refuse a handshake authenticate nothing, and whoever can
+/// write to the mailbox in the contact's name can make one that is refused,
+/// so a refusal must not leave a stored warning. Still read, shown and
+/// cleared: an earlier build may have stored it.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 /// The contact restarted the session (option B): its first message under a
 /// new handshake replaced the session this device held, and the texts
@@ -279,7 +283,8 @@ pub struct Conversation {
     /// The relay served a bundle for this contact that does not match the
     /// pinned card. Queued texts are not sent.
     pub identity_mismatch: bool,
-    /// A handshake from this contact could not be accepted.
+    /// A handshake from this contact could not be accepted. Only as an
+    /// earlier build stored it: this build never sets it (tracker R-61).
     pub handshake_refused: bool,
     /// The contact restarted the secure session (option B): texts this
     /// device had committed to the old one read `NotDelivered`. Cleared when
@@ -646,8 +651,7 @@ struct Refresh {
 }
 
 /// Sets `flag` for `peer`. Used by the network layer when the contact's
-/// first message shows a conflict, and when it could not accept a
-/// handshake.
+/// first message shows a conflict.
 pub(super) fn set_flag(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -848,7 +852,6 @@ pub(super) fn has_flag(messenger: &NetworkMessenger, peer: &[u8; 32], flag: u8) 
 }
 
 pub(super) const CONFLICT: u8 = FLAG_CONFLICT;
-pub(super) const HANDSHAKE_REFUSED: u8 = FLAG_HANDSHAKE_REFUSED;
 
 #[uniffi::export]
 impl NetworkMessenger {

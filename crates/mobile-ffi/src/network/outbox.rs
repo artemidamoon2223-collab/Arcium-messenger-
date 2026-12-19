@@ -182,10 +182,13 @@ impl NetworkMessenger {
             // way).
             let hold = self.core.hold(*handle)?;
             for m in self.core.pending_outgoing_all(*handle)? {
-                // A text the user cancelled is never sent again: abandoned
-                // here instead (`chat::cancel_text`; R-15).
+                // A text whose history entry reads `Cancelled` (the user
+                // cancelled it: `chat::cancel_text`; R-15) or `NotDelivered`
+                // (given up with its session, where a crash came between
+                // the mark and the abandoning: R-55) is never sent again:
+                // abandoned here instead.
                 if let Some((&client_id::TEXT, app_id)) = m.client_message_id.split_first() {
-                    if self.cancelled_text(peer, app_id)? {
+                    if self.given_up_text(peer, app_id)? {
                         self.core.abandon_outgoing(*handle, m.message_id)?;
                         continue;
                     }

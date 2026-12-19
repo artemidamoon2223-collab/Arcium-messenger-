@@ -1754,7 +1754,7 @@ entry per logical message, never written by the ratchet.
 | `Pending` | committed to the outbox (encrypted) |
 | `Transmitted` | the relay accepted it; nothing is known about the peer |
 | `Delivered` | the peer's authenticated receipt arrived (its device committed it); not a read receipt |
-| `NotDelivered` | given up after a conflict resolution, or named by the peer in a GONE message (it arrived after its key was gone); the peer never accepts it |
+| `NotDelivered` | given up: with its session (a conflict resolution, a reset, the restart after a refusal, the contact's restart or withdrawal), or named by the peer in a GONE message (it arrived after its key was gone); never sent after that (tracker R-55), though a copy sent before its session was given up may still have reached the peer |
 | `Cancelled` | given up by the user (`cancel_text`); no longer sent, and a copy the relay already accepted may still be accepted by the peer |
 | `Received` | a text from the peer |
 
@@ -1969,8 +1969,19 @@ entry per logical message, never written by the ratchet.
   on, `publish_pending` never sends the text: before sending each text it
   reads its entry, and abandons a `Cancelled` one instead. This covers a
   cancel cut by a crash between the two steps, and a text another thread
-  commits after reading the entry as `Queued` before the mark. A round
-  already past that check may send it once more; the Android app cancels on
+  commits after reading the entry as `Queued` before the mark. The check
+  treats an entry that reads `NotDelivered` the same way (tracker R-55):
+  wherever a session is given up (a conflict resolution, the restart after
+  a refusal, a reset, the contact's restart or withdrawal), its texts are
+  marked before they are abandoned, and a process death between the two
+  steps leaves marked texts in the outbox of a session this device still
+  holds; the next round abandons them and sends none. That round does not
+  complete the step that was cut: a reset or a resolution is completed by
+  calling it again; the restart after a refusal, and the contact's restart
+  or withdrawal, by the message that started it (the refusal, the
+  contact's first message under a new handshake, its withdrawal notice),
+  which stays on the relay until it is handled. A round already past that
+  check may send a cancelled text once more; the Android app cancels on
   its sync thread, between rounds. An error after the mark leaves the entry
   `Cancelled` and the text unsent; calling again completes it.
   `Cancelled` claims nothing about the peer: a copy the relay already

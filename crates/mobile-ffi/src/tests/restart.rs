@@ -876,6 +876,60 @@ fn process_death_at_each_restart_step_repeats_safely() {
     }
 }
 
+/// Tracker R-55: the device dies inside `reset_session` after marking the
+/// session's texts `NotDelivered` and before abandoning them, and the reset
+/// is not called again. The next round does not send a marked text, neither
+/// one sent before the mark nor one only committed: it abandons each
+/// (`publish_pending`), so nothing this device shows `NotDelivered` leaves
+/// it after the mark. The reset itself was not completed: the old session
+/// is still there and carries a later text.
+#[cfg(unix)]
+#[test]
+fn a_reset_killed_after_its_marks_never_sends_a_marked_text() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    say(&alice, &bob, "a2", "sent before the reset");
+    round(&[&alice]);
+    say(&alice, &bob, "a3", "only committed");
+    let wires = |d: &Device| [pending_text_wire(d, &bob, "a2"), pending_text_wire(d, &bob, "a3")];
+    let before = wires(&alice);
+    assert!(before.iter().all(Option::is_some), "both wait for a receipt");
+    super::network_crash::run_child(&alice, &addr, "reset", Some("reset_after_mark"), &bob.pk);
+
+    let log = SendLog::start(&addr);
+    let alice = alice.restart(&log.addr);
+    for text in ["sent before the reset", "only committed"] {
+        assert!(chat(&alice, &bob).contains(&(true, S::NotDelivered, text.into())), "{text}");
+    }
+    assert_eq!(wires(&alice), before, "marked, still in the outbox");
+
+    round(&[&alice]);
+    for wire in before.iter().flatten() {
+        assert!(!log.messages().contains(wire), "a text marked NotDelivered was sent");
+    }
+    assert_eq!(wires(&alice), [None, None], "abandoned instead");
+    rounds(&[&bob, &alice], 2);
+    assert!(
+        !chat(&bob, &alice).iter().any(|e| e.2 == "only committed"),
+        "never on the wire, so never received"
+    );
+    for text in ["sent before the reset", "only committed"] {
+        assert!(chat(&alice, &bob).contains(&(true, S::NotDelivered, text.into())), "{text}");
+    }
+
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established, "the old session");
+    assert!(!peer_reset(&bob, &alice), "nothing was restarted");
+    say(&alice, &bob, "a4", "after");
+    let after = pending_text_wire(&alice, &bob, "a4").expect("committed");
+    rounds(&[&alice, &bob, &alice], 2);
+    assert!(chat(&bob, &alice).contains(&(false, S::Received, "after".into())));
+    assert!(chat(&alice, &bob).contains(&(true, S::Delivered, "after".into())));
+    // The log sees what this device sends: its silence above is not blindness.
+    assert!(log.messages().contains(&after), "the log saw the later text");
+    relay.stop();
+}
+
 /// R-21: giving the session up (a reset) clears the notes of messages of
 /// chains it no longer knows. The next session with the contact has the same
 /// handle, and a message noted before counts as seen once under it.

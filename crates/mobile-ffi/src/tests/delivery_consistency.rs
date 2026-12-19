@@ -187,6 +187,47 @@ fn a_resolution_killed_between_its_passes_and_repeated_never_shows_delivered() {
     }
 }
 
+/// Tracker R-55, the same window in `resolve_session_conflict`: the
+/// resolving process dies after marking its texts `NotDelivered` and before
+/// abandoning them, and a round comes before the call is repeated. The
+/// round does not send the marked text again; the repeated call then
+/// completes the resolution, and the peer never shows the text.
+#[cfg(unix)]
+#[test]
+fn a_resolution_killed_after_its_marks_never_sends_the_marked_text() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (g, s) = conflict(&addr);
+    let (app_id, text) = if g.byte == 1 { ("a", "from alice") } else { ("b", "from bob") };
+    let wire = pending_text_wire(&g, &s, app_id).expect("committed to the session in conflict");
+    super::network_crash::run_child(&g, &addr, "resolve", Some("resolve_after_mark"), &s.pk);
+
+    let log = SendLog::start(&addr);
+    let g = g.restart(&log.addr);
+    assert_eq!(state_of(&g, &s, text), Some(S::NotDelivered));
+    assert_eq!(pending_text_wire(&g, &s, app_id), Some(wire.clone()), "marked, still in the outbox");
+
+    round(&[&g]);
+    assert!(!log.messages().contains(&wire), "a text marked NotDelivered was sent");
+    assert_eq!(pending_text_wire(&g, &s, app_id), None, "abandoned instead");
+    round(&[&s, &g]);
+    assert!(!received(&s, &g).contains(&text.to_string()), "the peer never shows it");
+
+    // The resolution was not completed; repeating the call completes it.
+    g.net.resolve_session_conflict(s.pk.clone()).unwrap();
+    rounds(&[&g, &s, &g, &s], 2);
+    assert_eq!(g.net.conversation(s.pk.clone()).unwrap().session, ChatSessionState::Established);
+    assert_eq!(state_of(&g, &s, text), Some(S::NotDelivered));
+    assert!(!received(&s, &g).contains(&text.to_string()));
+    // The log sees what this device sends: its silence above is not blindness.
+    say(&g, &s, "after", "after the resolution");
+    let after = pending_text_wire(&g, &s, "after").expect("committed to the new session");
+    rounds(&[&g, &s], 2);
+    assert!(log.messages().contains(&after), "the log saw the later text");
+    assert!(received(&s, &g).contains(&"after the resolution".to_string()));
+    relay.stop();
+}
+
 /// Real threads: one keeps sending from the chat while the other resolves
 /// the conflict, repeated. Whatever the interleaving, nothing sent is lost,
 /// nothing abandoned is shown Delivered, and everything shown Delivered was

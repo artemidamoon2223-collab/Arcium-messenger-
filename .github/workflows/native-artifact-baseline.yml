@@ -69,39 +69,20 @@ jobs:
           )"
           test -n "${UNIFFI_VERSION}"
 
-          HELPER_DIR="${RUNNER_TEMP}/uniffi-bindgen-helper"
+          # The tracked helper package and lockfile the bridge action builds
+          # uniffi-bindgen from (R-70); its uniffi must be the root lockfile's.
+          BRIDGE_ACTION=".github/actions/uniffi-android-bridge"
+          HELPER_DIR="${BRIDGE_ACTION}/bindgen-helper"
           HELPER_TARGET_DIR="${RUNNER_TEMP}/uniffi-bindgen-helper-target"
 
+          git ls-files --error-unmatch \
+            "${HELPER_DIR}/Cargo.toml" "${HELPER_DIR}/Cargo.lock" "${HELPER_DIR}/src/main.rs" >/dev/null
+          python3 "${BRIDGE_ACTION}/check_helper_lock.py" --self-test
+          python3 "${BRIDGE_ACTION}/check_helper_lock.py"
+
           rm -rf \
-            "${HELPER_DIR}" \
             "${HELPER_TARGET_DIR}" \
             "${RUNNER_TEMP}/uniffi-tools"
-
-          mkdir -p "${HELPER_DIR}/src"
-
-          cat > "${HELPER_DIR}/Cargo.toml" <<EOF
-          [package]
-          name = "arcium-uniffi-bindgen-helper"
-          version = "0.1.0"
-          edition = "2021"
-          publish = false
-
-          [[bin]]
-          name = "uniffi-bindgen"
-          path = "src/main.rs"
-
-          [dependencies]
-          uniffi = { version = "=${UNIFFI_VERSION}", features = ["cli"] }
-          EOF
-
-          cat > "${HELPER_DIR}/src/main.rs" <<'EOF'
-          fn main() {
-              uniffi::uniffi_bindgen_main();
-          }
-          EOF
-
-          cargo generate-lockfile --manifest-path "${HELPER_DIR}/Cargo.toml"
-          test -s "${HELPER_DIR}/Cargo.lock"
 
           CARGO_TARGET_DIR="${HELPER_TARGET_DIR}" \
             cargo install \

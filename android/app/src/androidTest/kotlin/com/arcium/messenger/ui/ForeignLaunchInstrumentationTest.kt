@@ -5,13 +5,13 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arcium.messenger.ArciumApp
 import com.arcium.messenger.MainActivity
 import com.arcium.messenger.startup.StartupState
+import com.arcium.messenger.ui.chat.ChatState
 import com.arcium.messenger.ui.chat.ChatViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,24 +56,42 @@ class ForeignLaunchInstrumentationTest {
 
     @Test
     fun foreignNavigationFieldsAreDroppedAndTheAppStaysUp() {
-        ActivityScenario.launch<MainActivity>(hostile()).use { scenario ->
-            scenario.onActivity { activity ->
-                val intent = activity.intent
-                assertNull("data", intent.data)
-                assertFalse(DEEP_LINK_IDS, intent.hasExtra(DEEP_LINK_IDS))
-                assertFalse(DEEP_LINK_ARGS, intent.hasExtra(DEEP_LINK_ARGS))
-                assertNull("extras", intent.extras)
-                assertEquals(Intent.ACTION_MAIN, intent.action)
-            }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        // Started as another app would start it. Not through ActivityScenario:
+        // that follows its activity by comparing the activity's intent with
+        // the one it launched, and the activity replaces its intent.
+        // startActivitySync matches the activity before its onCreate.
+        val activity = instrumentation.startActivitySync(
+            hostile().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            // Read on the main thread, checked here: a failed assertion on
+            // the main thread would end the process instead of the test.
+            var intent: Intent? = null
+            instrumentation.runOnMainSync { intent = Intent(activity.intent) }
+            val seen = checkNotNull(intent)
+            assertNull("data", seen.data)
+            assertFalse(DEEP_LINK_IDS, seen.hasExtra(DEEP_LINK_IDS))
+            assertFalse(DEEP_LINK_ARGS, seen.hasExtra(DEEP_LINK_ARGS))
+            assertNull("extras", seen.extras)
+            assertEquals(Intent.ACTION_MAIN, seen.action)
             // The screens are built once start-up is ready; a chat opened
             // with the forged key would end the process from there on.
             waitUntil("start-up") { ArciumApp.startup.state.value == StartupState.Ready }
-            val instrumentation = InstrumentationRegistry.getInstrumentation()
             repeat(3) {
                 instrumentation.waitForIdleSync()
                 Thread.sleep(1_000)
             }
-            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            var state: Lifecycle.State? = null
+            var finishing = true
+            instrumentation.runOnMainSync {
+                state = activity.lifecycle.currentState
+                finishing = activity.isFinishing
+            }
+            assertEquals(Lifecycle.State.RESUMED, state)
+            assertFalse("finishing", finishing)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
     }
 
@@ -83,25 +101,38 @@ class ForeignLaunchInstrumentationTest {
         waitUntil("start-up") { ArciumApp.startup.state.value == StartupState.Ready }
         val wrong = listOf<String?>(null, "", "zz", "abc", "+1".repeat(32), "a".repeat(66))
         for (peer in wrong) {
+            // Run on the main thread, checked here: a throw or a failed
+            // assertion on the main thread would end the process instead of
+            // the test.
+            var thrown: Throwable? = null
+            var first: ChatState? = null
+            var last: ChatState? = null
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                val handle = SavedStateHandle(if (peer == null) emptyMap() else mapOf("peer" to peer))
-                val model = ChatViewModel(handle)
-                val state = model.state.value
-                assertEquals("$peer", "This conversation cannot be opened: it names no contact.", state.error)
-                assertNull("$peer", state.conversation)
-                // Every action does nothing.
-                model.onInput("text")
-                model.send()
-                model.resetSession()
-                model.resolveConflict()
-                model.deleteContact {}
-                assertFalse("$peer", model.state.value.sending)
+                try {
+                    val args = if (peer == null) emptyMap() else mapOf("peer" to peer)
+                    val model = ChatViewModel(SavedStateHandle(args))
+                    first = model.state.value
+                    // Every action does nothing.
+                    model.onInput("text")
+                    model.send()
+                    model.resetSession()
+                    model.resolveConflict()
+                    model.deleteContact {}
+                    last = model.state.value
+                } catch (t: Throwable) {
+                    thrown = t
+                }
             }
+            assertNull("$peer: ${thrown?.stackTraceToString()}", thrown)
+            assertEquals("$peer", NO_CONTACT, first?.error)
+            assertNull("$peer", first?.conversation)
+            assertFalse("$peer", checkNotNull(last).sending)
         }
     }
 
     private companion object {
         const val DEEP_LINK_IDS = "android-support-nav:controller:deepLinkIds"
         const val DEEP_LINK_ARGS = "android-support-nav:controller:deepLinkArgs"
+        const val NO_CONTACT = "This conversation cannot be opened: it names no contact."
     }
 }

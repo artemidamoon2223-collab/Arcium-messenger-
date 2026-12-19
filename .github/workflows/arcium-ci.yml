@@ -40,6 +40,16 @@ jobs:
       # .claude/hooks/guard.py asks the owner before known merge and deploy paths.
       - name: Claude guard hook self-test
         run: python3 .claude/hooks/guard.py --self-test
+      # R-72: android/gradlew runs gradle-wrapper.jar, a binary no diff review
+      # can read, and that jar downloads the Gradle distribution. Both must be
+      # what Gradle publishes: the jar's SHA-256 and distributionSha256Sum in
+      # gradle-wrapper.properties are compared with the checksums on Gradle's
+      # site. This step needs the network: no answer after the retries fails
+      # the job.
+      - name: Gradle wrapper checker self-test
+        run: python3 .github/scripts/check_gradle_wrapper.py --self-test
+      - name: Gradle wrapper jar and distribution are the ones Gradle publishes
+        run: python3 .github/scripts/check_gradle_wrapper.py
 
   # ── Job 1: Core Rust — root workspace only, no Arcium toolchain needed ──
   # arcium-psi borsh tests are NOT here: arcium-macros reads build/psi_intersect.arcis

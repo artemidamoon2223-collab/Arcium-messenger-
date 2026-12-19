@@ -131,9 +131,9 @@ fun SettingsScreen(
             if (state.devRelayAllowed) {
                 Text(
                     "This debug build also accepts host:port of a development relay " +
-                        "(arcium-relay without --keys): no TLS and no authentication, so anyone " +
-                        "on the network sees what the relay sees, and anyone who reaches it can " +
-                        "read or delete any mailbox.",
+                        "(arcium-relay --insecure-dev-only): no TLS and no authentication, so " +
+                        "anyone on the network sees what the relay sees, and anyone who reaches " +
+                        "it can read or delete any mailbox.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

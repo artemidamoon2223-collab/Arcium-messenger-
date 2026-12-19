@@ -6,13 +6,24 @@ diff review cannot read, and that jar downloads and runs the Gradle
 distribution named in `gradle-wrapper.properties` (R-72). This exits 0 only
 when all of the following hold:
 
-  1. `distributionUrl` is exactly
+  1. `gradle-wrapper.properties` is ASCII text of `key=value` lines and
+     nothing else: a key of letters and digits, `=`, a value without spaces.
+     No comment, blank line, other separator, control character or repeated
+     key. The wrapper reads the file as Java properties, where `:` or a space
+     also separates, `\\uXXXX` is a character, a line ending in `\\` goes on
+     and the last of two equal keys wins; a file limited to this form and to
+     the values below reads the same there as here.
+  2. Its keys are exactly those of EXPECTED, with the values given there: the
+     distribution is unpacked under GRADLE_USER_HOME (an unpacked distribution
+     that is already in place is run without a download or a checksum, so the
+     place must not be one a commit can fill).
+  3. `distributionUrl` is exactly
      https\\://services.gradle.org/distributions/gradle-<version>-<bin|all>.zip
-  2. `distributionSha256Sum` is set, and is the SHA-256 Gradle publishes for
-     that file (<the same URL>.sha256). The wrapper jar itself refuses a
-     download whose SHA-256 is not `distributionSha256Sum`; this check ties
-     that value to Gradle's own.
-  3. The SHA-256 of `gradle-wrapper.jar` is the one Gradle publishes for the
+  4. `distributionSha256Sum` is the SHA-256 Gradle publishes for that file
+     (<the same URL>.sha256). The wrapper jar itself refuses a download whose
+     SHA-256 is not `distributionSha256Sum`; this check ties that value to
+     Gradle's own.
+  5. The SHA-256 of `gradle-wrapper.jar` is the one Gradle publishes for the
      wrapper jar of release WRAPPER_JAR_RELEASE
      (.../gradle-<release>-wrapper.jar.sha256). A wrapper jar need not be of
      the same release as the distribution it downloads; when the jar is
@@ -27,7 +38,8 @@ or an answer that is not 64 hex digits fails. Nothing is skipped and nothing
 is remembered between runs.
 
 Not covered: the Gradle plugins and Maven dependencies the build downloads
-(no dependency verification); `android/gradlew`, a text file open to review;
+(no dependency verification); `android/gradlew`, a text file open to review,
+and what else a build is told on its command line or in its environment;
 a wrapper jar or distribution replaced at Gradle's own site together with its
 published checksum.
 
@@ -61,10 +73,23 @@ RETRY_DELAYS = (2, 4, 8)  # seconds before attempts 2, 3 and 4
 TIMEOUT = 10  # seconds, per request
 MAX_BODY = 1024
 
+# Every key of gradle-wrapper.properties and the value it must have; the two
+# with None are compared with Gradle's site instead.
+EXPECTED = {
+    "distributionBase": "GRADLE_USER_HOME",
+    "distributionPath": "wrapper/dists",
+    "distributionSha256Sum": None,
+    "distributionUrl": None,
+    "networkTimeout": "10000",
+    "validateDistributionUrl": "true",
+    "zipStoreBase": "GRADLE_USER_HOME",
+    "zipStorePath": "wrapper/dists",
+}
+LINE_RE = re.compile(r"([A-Za-z0-9]+)=([!-~]*)")
 DISTRIBUTION_URL_RE = re.compile(
-    r"https\\://services\.gradle\.org/distributions/(gradle-(\d+(?:\.\d+){1,2})-(?:bin|all)\.zip)"
+    r"https\\://services\.gradle\.org/distributions/(gradle-(\d+(?:\.\d+){1,2})-(?:bin|all)\.zip)", re.ASCII
 )
-RELEASE_RE = re.compile(r"\d+(?:\.\d+){1,2}")
+RELEASE_RE = re.compile(r"\d+(?:\.\d+){1,2}", re.ASCII)
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -84,8 +109,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def allowed(url, hosts):
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme == "https" and parts.hostname in hosts and parts.port in (None, 443) and not parts.username
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return parts.scheme == "https" and parts.hostname in hosts and parts.port in (None, 443) and "@" not in parts.netloc
+    except ValueError:  # a port that is not a number
+        return False
 
 
 def http_get(url, timeout=TIMEOUT, permitted=lambda url: allowed(url, ALLOWED_HOSTS)):
@@ -134,15 +162,14 @@ def published_sha256(name, fetch):
 
 
 def read_properties(path):
-    """{key: value} of a .properties file with one `key=value` per line; no duplicates."""
+    """{key: value} of a file that is only `key=value` lines (rule 1 of the docstring)."""
     properties = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.lstrip().startswith(("#", "!")):
-            continue
-        key, separator, value = line.partition("=")
-        if not separator or key != key.strip() or value != value.strip() or key in properties:
-            raise CheckError(f"{path.name}: cannot read the line {line!r}")
-        properties[key] = value
+    lines = path.read_bytes().decode("ascii").split("\n")
+    for line in lines[:-1] if lines[-1] == "" else lines:
+        match = LINE_RE.fullmatch(line)
+        if not match or match.group(1) in properties:
+            raise CheckError(f"{path.name}: not a `key=value` line, or a key given twice: {line!r}")
+        properties[match.group(1)] = match.group(2)
     return properties
 
 
@@ -155,12 +182,20 @@ def check(root, fetch):
     except (OSError, UnicodeDecodeError, CheckError) as e:
         return [f"{WRAPPER_DIR}: {e}"]
 
-    url = DISTRIBUTION_URL_RE.fullmatch(properties.get("distributionUrl", ""))
-    pinned = properties.get("distributionSha256Sum", "")
+    if sorted(properties) != sorted(EXPECTED):
+        return [f"{WRAPPER_DIR}: gradle-wrapper.properties has the keys {sorted(properties)}, expected {sorted(EXPECTED)}"]
+    for key, value in EXPECTED.items():
+        if value is not None and properties[key] != value:
+            errors.append(f"{WRAPPER_DIR}: gradle-wrapper.properties: {key} is {properties[key]!r}, expected {value!r}")
+    if errors:
+        return errors
+
+    url = DISTRIBUTION_URL_RE.fullmatch(properties["distributionUrl"])
+    pinned = properties["distributionSha256Sum"]
     if not url:
         errors.append(
             "distributionUrl is not https\\://services.gradle.org/distributions/gradle-<version>-<bin|all>.zip: "
-            + repr(properties.get("distributionUrl"))
+            + repr(properties["distributionUrl"])
         )
     elif not SHA256_RE.fullmatch(pinned):
         errors.append(f"distributionSha256Sum is not set to 64 lowercase hex digits: {pinned!r}")
@@ -237,9 +272,13 @@ def self_test():
     zip_url = f"{DISTRIBUTIONS}gradle-8.9-bin.zip.sha256"
     good_properties = (
         "distributionBase=GRADLE_USER_HOME\n"
+        "distributionPath=wrapper/dists\n"
         f"distributionSha256Sum={zip_sum}\n"
         "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-bin.zip\n"
+        "networkTimeout=10000\n"
         "validateDistributionUrl=true\n"
+        "zipStoreBase=GRADLE_USER_HOME\n"
+        "zipStorePath=wrapper/dists\n"
     )
     site = {jar_url: jar_sum + "\n", zip_url: zip_sum}
 
@@ -256,7 +295,7 @@ def self_test():
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / WRAPPER_DIR).mkdir(parents=True)
             if properties is not None:
-                (Path(tmp) / WRAPPER_DIR / "gradle-wrapper.properties").write_text(properties)
+                (Path(tmp) / WRAPPER_DIR / "gradle-wrapper.properties").write_bytes(properties.encode("utf-8"))
             if jar is not None:
                 (Path(tmp) / WRAPPER_DIR / "gradle-wrapper.jar").write_bytes(jar)
             return check(Path(tmp), fetch), calls
@@ -288,7 +327,6 @@ def self_test():
 
     # The distribution.
     for name, kwargs in [
-        ("no distributionSha256Sum", {"properties": swap(f"distributionSha256Sum={zip_sum}\n", "")}),
         ("an empty distributionSha256Sum", {"properties": swap(zip_sum, "")}),
         ("a short distributionSha256Sum", {"properties": swap(zip_sum, zip_sum[:63])}),
         ("an uppercase distributionSha256Sum", {"properties": swap(zip_sum, "A" * 64)}),
@@ -304,7 +342,9 @@ def self_test():
         ("a path that climbs out", {"properties": swap("gradle-8.9-bin.zip", "../x/gradle-8.9-bin.zip")}),
         ("a query after the file", {"properties": swap("gradle-8.9-bin.zip", "gradle-8.9-bin.zip?x=1")}),
         ("a release candidate", {"properties": swap("gradle-8.9-bin", "gradle-8.9-rc-1-bin")}),
-        ("no distributionUrl", {"properties": swap("distributionUrl=", "distributionUrlX=")}),
+        ("an escaped character after the file", {"properties": swap("gradle-8.9-bin.zip", "gradle-8.9-bin.zip\\u0041")}),
+        ("a distributionUrl line that goes on", {"properties": swap("gradle-8.9-bin.zip", "gradle-8.9-bin.zip\\")}),
+        ("a distributionUrl without the escaped colon", {"properties": swap("https\\://", "https://")}),
     ]:
         errors, _ = errors_for(**kwargs)
         expect(name, len(errors) == 1 and "distribution" in errors[0])
@@ -317,11 +357,42 @@ def self_test():
         ("a key with a space before =", swap("distributionSha256Sum=", "distributionSha256Sum =")),
         ("a value with a space after =", swap("distributionSha256Sum=", "distributionSha256Sum= ")),
         ("a line without =", good_properties + "distributionSha256Sum\n"),
+        # What Java reads differently from a plain `key=value` reading.
+        ("a key written with \\u (Java reads a second distributionUrl)",
+         good_properties + "distribution\\u0055rl=https\\://example.org/gradle-8.9-bin.zip\n"),
+        ("a second distributionUrl after a colon", good_properties + "distributionUrl:https\\://example.org/x.zip?a=b\n"),
+        ("a second distributionUrl after a space", good_properties + "distributionUrl https\\://example.org/x.zip?a=b\n"),
+        ("a second distributionUrl after a tab", good_properties + "distributionUrl\thttps\\://example.org/x.zip?a=b\n"),
+        ("a line that goes on into the next", swap("distributionPath=wrapper/dists\n", "distributionPath=wrapper/dists\\\n")),
+        ("an indented line", swap("networkTimeout", " networkTimeout")),
+        ("a comment line", "# a comment\n" + good_properties),
+        ("a ! comment line", "! a comment\n" + good_properties),
+        ("a blank line", swap("networkTimeout", "\nnetworkTimeout")),
+        ("Windows line ends", good_properties.replace("\n", "\r\n")),
+        ("a form feed between two lines", swap("\nnetworkTimeout", "\fnetworkTimeout")),
+        ("a bare carriage return between two lines (a line end to Java)", swap("\nnetworkTimeout", "\rnetworkTimeout")),
+        ("a character outside ASCII", swap("gradle-8.9-bin", "gradle-\u0668.9-bin")),
+        ("a byte order mark", "\ufeff" + good_properties),
+        ("an empty file", ""),
+        # The keys, and the values that say where the distribution is unpacked.
+        ("a key the wrapper does not have here", good_properties + "extra=1\n"),
+        ("no distributionSha256Sum", swap(f"distributionSha256Sum={zip_sum}\n", "")),
+        ("no distributionUrl", swap("distributionUrl=", "distributionUrlX=")),
+        ("no validateDistributionUrl", swap("validateDistributionUrl=true\n", "")),
+        ("the distribution unpacked inside the project", swap("distributionBase=GRADLE_USER_HOME", "distributionBase=PROJECT")),
+        ("the distribution unpacked in another directory", swap("distributionPath=wrapper/dists", "distributionPath=fakedists")),
+        ("the zip kept inside the project", swap("zipStoreBase=GRADLE_USER_HOME", "zipStoreBase=PROJECT")),
+        ("the zip kept in another directory", swap("zipStorePath=wrapper/dists", "zipStorePath=fakedists")),
+        ("an escaped base", swap("distributionBase=GRADLE_USER_HOME", "distributionBase=GRADLE\\u005fUSER_HOME")),
+        ("distributionUrl validation switched off", swap("validateDistributionUrl=true", "validateDistributionUrl=false")),
+        ("another network timeout", swap("networkTimeout=10000", "networkTimeout=1")),
     ]:
         errors, calls = errors_for(properties=properties)
         expect(name, len(errors) == 1 and calls == [])
-    errors, _ = errors_for(properties="# a comment\n\n! another\n" + good_properties)
-    expect("comments and blank lines are skipped", errors == [])
+    errors, calls = errors_for(properties=good_properties[:-1])
+    expect("no line end after the last line", errors == [] and len(calls) == 2)
+    errors, calls = errors_for(properties=swap("distributionBase=GRADLE_USER_HOME", "distributionBase=PROJECT").replace("zipStoreBase=GRADLE_USER_HOME", "zipStoreBase=PROJECT"))
+    expect("two wrong values: both reported, nothing fetched", len(errors) == 2 and calls == [])
     errors, _ = errors_for(properties=swap(zip_sum, other), jar=b"other")
     expect("both wrong: both reported", len(errors) == 2)
 
@@ -359,6 +430,11 @@ def self_test():
         ("https://example.org/services.gradle.org", False),
         ("https://services.gradle.org@example.org/x", False),
         ("https://user@services.gradle.org/x", False),
+        ("https://:password@services.gradle.org/x", False),
+        ("https://services.gradle.org:99999/x", False),
+        ("https://services.gradle.org:port/x", False),
+        ("https://services.gradle.org./x", False),
+        ("https://SERVICES.gradle.org/x", True),
         ("https://services.gradle.org:8443/x", False),
         ("https://gradle.org/x", False),
         ("file:///etc/passwd", False),
@@ -440,6 +516,8 @@ def self_test():
         expect("run: a changed jar exits 1", status == 1 and "ERROR: gradle-wrapper.jar has SHA-256" in printed)
         status, printed, sleeps = whole(properties=swap(zip_sum, other))
         expect("run: a wrong distributionSha256Sum exits 1", status == 1 and "ERROR: distributionSha256Sum is" in printed)
+        status, printed, sleeps = whole(properties=swap("distributionBase=GRADLE_USER_HOME", "distributionBase=PROJECT"))
+        expect("run: a distribution unpacked inside the project exits 1", status == 1 and "ERROR" in printed and _LocalSite.seen == [])
         _LocalSite.table["/distributions/gradle-8.9-bin.zip.sha256"] = (500, None, b"")
         status, printed, sleeps = whole()
         expect(

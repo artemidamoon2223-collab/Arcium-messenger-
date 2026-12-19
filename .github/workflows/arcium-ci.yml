@@ -44,11 +44,13 @@ jobs:
       # can read, and that jar downloads the Gradle distribution. Both must be
       # what Gradle publishes: the jar's SHA-256 and distributionSha256Sum in
       # gradle-wrapper.properties are compared with the checksums on Gradle's
-      # site. This step needs the network: no answer after the retries fails
-      # the job.
+      # site, and the rest of that file is held to one fixed form (the script
+      # says why). The second step needs the network: no answer after the
+      # retries, or within its time limit, fails the job.
       - name: Gradle wrapper checker self-test
         run: python3 .github/scripts/check_gradle_wrapper.py --self-test
       - name: Gradle wrapper jar and distribution are the ones Gradle publishes
+        timeout-minutes: 10
         run: python3 .github/scripts/check_gradle_wrapper.py
 
   # ── Job 1: Core Rust — root workspace only, no Arcium toolchain needed ──

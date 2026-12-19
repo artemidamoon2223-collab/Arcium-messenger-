@@ -161,9 +161,10 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
             _state.value = ChatState(error = NO_CONTACT_ERROR)
         } else {
             viewModelScope.launch { service.revision.collect { reload() } }
-            viewModelScope.launch {
-                service.link.collect { _state.value = _state.value.copy(link = it) }
-            }
+        }
+        // Also without a peer: the banner then shows the relay's real state.
+        viewModelScope.launch {
+            service.link.collect { _state.value = _state.value.copy(link = it) }
         }
     }
 

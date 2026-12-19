@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 
 /**
  * Tracker R-57: another app starts the launcher activity with the navigation
- * library's deep-link extras and a data URI naming the chat route, both
+ * library's deep-link extras, or with a data URI naming the chat route, each
  * carrying a key that is not one ("zz"). The activity drops them before its
  * screens are built, and the app stays up; a chat screen given a wrong key
  * shows an error instead of ending the process. On the emulator only: what
@@ -33,18 +33,27 @@ class ForeignLaunchInstrumentationTest {
 
     private val chatRoute = "android-app://androidx.navigation/chat/{peer}"
 
-    private fun hostile(): Intent =
+    private fun launcher(): Intent =
         Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setData(Uri.parse("android-app://androidx.navigation/chat/zz"))
-            // The ids a route-based graph uses: the graph (no route: 0), then
-            // the chat destination (the hash of its route as a deep link).
+
+    /**
+     * The library's deep-link extras: the ids a route-based graph uses (the
+     * graph, which has no route: 0; then the chat destination, the hash of
+     * its route as a deep link) and their arguments.
+     */
+    private fun withExtras(): Intent =
+        launcher()
             .putExtra(DEEP_LINK_IDS, intArrayOf(0, chatRoute.hashCode()))
             .putParcelableArrayListExtra(
                 DEEP_LINK_ARGS,
                 arrayListOf(Bundle(), Bundle().apply { putString("peer", "zz") }),
             )
+
+    /** A data URI matching the chat route's implicit deep link; read when there are no ids. */
+    private fun withData(): Intent =
+        launcher().setData(Uri.parse("android-app://androidx.navigation/chat/zz"))
 
     private fun waitUntil(what: String, condition: () -> Boolean) {
         val until = System.currentTimeMillis() + 60_000
@@ -56,13 +65,22 @@ class ForeignLaunchInstrumentationTest {
 
     @Test
     fun foreignNavigationFieldsAreDroppedAndTheAppStaysUp() {
+        // Each way separately: the library reads the data only when there
+        // are no ids.
+        launchDropsAndStaysUp(withExtras())
+        launchDropsAndStaysUp(withData())
+    }
+
+    private fun launchDropsAndStaysUp(hostile: Intent) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         // Started as another app would start it. Not through ActivityScenario:
         // that follows its activity by comparing the activity's intent with
         // the one it launched, and the activity replaces its intent.
-        // startActivitySync matches the activity before its onCreate.
+        // startActivitySync matches the activity before its onCreate. In a
+        // task of its own, so the system never just brings an earlier task
+        // with an equal intent to the front instead of creating the activity.
         val activity = instrumentation.startActivitySync(
-            hostile().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            hostile.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
         ) as MainActivity
         try {
             // Read on the main thread, checked here: a failed assertion on
@@ -92,6 +110,7 @@ class ForeignLaunchInstrumentationTest {
             assertFalse("finishing", finishing)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
         }
     }
 

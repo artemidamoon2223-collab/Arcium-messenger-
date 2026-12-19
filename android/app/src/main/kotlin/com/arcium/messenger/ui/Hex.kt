@@ -11,9 +11,10 @@ fun String.hexToBytes(): ByteArray {
 /**
  * The contact key a chat route names: exactly 64 hex digits (32 bytes), or
  * null for anything else (missing, empty, another length, a sign or any
- * other character). Routes are made by this app's own screens, but the
- * launcher activity is exported, so a route value can also come from
- * another app (tracker R-57); a wrong one must not end the process.
+ * other character). Routes are made by this app's own screens, and
+ * `MainActivity` drops the navigation fields another app could put on its
+ * launch (tracker R-57); this check is the second line: should a wrong value
+ * reach a route all the same, it must not end the process.
  */
 fun peerKeyOrNull(hex: String?): ByteArray? {
     if (hex == null || hex.length != 64) return null

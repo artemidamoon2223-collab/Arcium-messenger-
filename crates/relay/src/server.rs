@@ -16,11 +16,14 @@
 //! SEND to a full mailbox is refused with `FULL`, never by dropping an older
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
-//! keys cannot exhaust its memory or disk. An expired envelope is dropped
-//! when its mailbox is next sent to or fetched from, and, so that envelopes
-//! for keys nobody reads hold that cap at most about a minute past the TTL,
-//! from every mailbox when a SEND to a mailbox that is not full would pass
-//! the cap (at most once a minute, `State::sweep_expired`).
+//! keys cannot exhaust its memory or disk. A mailbox exists in memory only
+//! while it holds an envelope: a SEND that is refused adds none, and one
+//! whose last envelope is deleted or expires is removed (tracker R-60). An
+//! expired envelope is dropped when its mailbox is next sent to or fetched
+//! from, and, so that envelopes for keys nobody reads hold that cap at most
+//! about a minute past the TTL, from every mailbox when a SEND to a mailbox
+//! that is not full would pass the cap (at most once a minute,
+//! `State::sweep_expired`).
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
@@ -296,6 +299,13 @@ struct State {
     /// A new envelope's number is the larger of `next_seq` and `origin`
     /// plus this source's monotonic time ([`State::number`]).
     time: TimeSource,
+    /// Only mailboxes that hold an envelope: one is added when an envelope
+    /// is stored in it and removed when its last envelope goes (deleted,
+    /// expired), so there are at most as many as envelopes stored (tracker
+    /// R-60). On V2 every stored envelope holds its sender
+    /// (`ENVELOPE_SENDER`, 37 bytes at least), so
+    /// [`RelayConfig::max_total_bytes`] bounds that number; V1 stores an
+    /// empty envelope, which adds nothing to the cap.
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
@@ -322,9 +332,11 @@ impl State {
     }
 
     /// Deletes from the disk the envelopes of `recipient` that expired from
-    /// memory. Best effort: an envelope left behind is older than the TTL and
-    /// is dropped when the file is next loaded.
+    /// memory, and removes its mailbox if that left it empty. Best effort:
+    /// an envelope left behind on disk is older than the TTL and is dropped
+    /// when the file is next loaded.
     fn forget_expired(&mut self, recipient: &Key, expired: &[(u64, usize)], log: &dyn Fn(String)) {
+        self.remove_if_empty(recipient);
         self.total_bytes -= expired.iter().map(|(_, len)| len).sum::<usize>();
         if let Some(disk) = self.disk.as_mut() {
             let seqs: Vec<u64> = expired.iter().map(|(seq, _)| *seq).collect();
@@ -334,17 +346,25 @@ impl State {
         }
     }
 
+    /// Removes `recipient`'s mailbox if it holds no envelope (tracker R-60).
+    fn remove_if_empty(&mut self, recipient: &Key) {
+        if self.mailboxes.get(recipient).is_some_and(|m| m.len() == 0) {
+            self.mailboxes.remove(recipient);
+        }
+    }
+
     /// Drops the envelopes older than `ttl` from every mailbox, from memory
     /// and (in one transaction) from the disk, unless a sweep ran less than
     /// [`SWEEP_INTERVAL`] ago. Called when a SEND to a mailbox that is not
     /// full would pass the relay-wide cap: otherwise an envelope expires only
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
-    /// grows with the envelopes stored and the mailboxes ever sent to (R-60),
+    /// grows with the envelopes stored and with the mailboxes (the map's
+    /// capacity, which keeps the most mailboxes held at once since start),
     /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
-    /// nothing expired. The disk delete is best effort, as in
-    /// [`State::forget_expired`].
+    /// nothing expired. A mailbox it empties is removed. The disk delete is
+    /// best effort, as in [`State::forget_expired`].
     fn sweep_expired(&mut self, now: Instant, ttl: Duration, log: &dyn Fn(String)) {
         if self
             .last_sweep
@@ -355,12 +375,13 @@ impl State {
         self.last_sweep = Some(now);
         let mut rows = Vec::new();
         let mut freed = 0;
-        for (recipient, mailbox) in &mut self.mailboxes {
+        self.mailboxes.retain(|recipient, mailbox| {
             for (seq, len) in expire(mailbox, now, ttl) {
                 freed += len;
                 rows.push((*recipient, seq));
             }
-        }
+            mailbox.len() > 0
+        });
         if rows.is_empty() {
             return;
         }
@@ -944,7 +965,10 @@ fn fetch_after(
     };
     let expired = expire(m, now, config.ttl);
     s.forget_expired(recipient, &expired, log);
-    let m = s.mailboxes.get(recipient).expect("present above");
+    // Gone if every envelope in it had expired.
+    let Some(m) = s.mailboxes.get(recipient) else {
+        return Vec::new();
+    };
     // status(1) count(2), then seq(8) len(4) envelope per entry.
     let mut size = 3;
     m.entries
@@ -1016,11 +1040,14 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             }
             // Hashed once on both paths: new bytes and stored ones.
             let envelope_digest = digest(&envelope);
-            let mailbox = s.mailboxes.entry(recipient).or_default();
-            let expired = expire(mailbox, now, config.ttl);
-            s.forget_expired(&recipient, &expired, &log);
-            let mailbox = s.mailboxes.get_mut(&recipient).expect("inserted above");
-            if let Some(existing) = mailbox.find(&envelope_digest) {
+            // A mailbox is added only below, once the envelope is stored, so
+            // a refused SEND leaves none behind (tracker R-60).
+            if let Some(mailbox) = s.mailboxes.get_mut(&recipient) {
+                let expired = expire(mailbox, now, config.ttl);
+                s.forget_expired(&recipient, &expired, &log);
+            }
+            let found = s.mailboxes.get(&recipient).and_then(|m| m.find(&envelope_digest));
+            if let Some(existing) = found {
                 log(format!(
                     "SEND to={} len={} seq={existing} (duplicate)",
                     short(&recipient),
@@ -1034,7 +1061,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 }
                 return Ok(Response::Ok);
             }
-            let mailbox_len = mailbox.len();
+            let mailbox_len = s.mailboxes.get(&recipient).map_or(0, Mailbox::len);
             // At the relay-wide cap, envelopes expired in other mailboxes may
             // still count against it: drop them first.
             if mailbox_len < config.max_mailbox
@@ -1064,8 +1091,8 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             }
             s.total_bytes += envelope.len();
             s.mailboxes
-                .get_mut(&recipient)
-                .expect("inserted above")
+                .entry(recipient)
+                .or_default()
                 .insert(seq, now, envelope, envelope_digest);
             s.next_seq = next;
             Response::Ok
@@ -1105,6 +1132,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                     }
                 }
             }
+            s.remove_if_empty(&recipient);
             s.total_bytes -= freed;
             log(format!(
                 "DELETE for={} count={}",
@@ -1142,10 +1170,12 @@ mod tests {
             .unwrap()
         };
         let numbers = || -> Vec<u64> {
-            state.lock().unwrap().mailboxes[&[1u8; 32]].entries.keys().copied().collect()
+            let s = state.lock().unwrap();
+            s.mailboxes.get(&[1u8; 32]).map(|m| m.entries.keys().copied().collect()).unwrap_or_default()
         };
         assert_eq!(send(1), Response::Error(ErrorCode::Full));
         assert!(numbers().is_empty());
+        assert!(state.lock().unwrap().mailboxes.is_empty(), "the refused SEND added no mailbox");
         state.lock().unwrap().next_seq = u64::MAX - 1;
         assert_eq!(send(2), Response::Ok);
         assert_eq!(numbers(), [u64::MAX - 1]);
@@ -1169,7 +1199,7 @@ mod tests {
             &config,
         );
         assert_eq!(refused.unwrap(), Response::Error(ErrorCode::Full));
-        assert!(state.lock().unwrap().mailboxes[&[1u8; 32]].entries.is_empty());
+        assert!(state.lock().unwrap().mailboxes.is_empty(), "the refused SEND added no mailbox");
         assert_eq!(state.lock().unwrap().next_seq, 1);
     }
 
@@ -1687,6 +1717,17 @@ mod tests {
             &config,
         );
         assert!(send.is_err(), "{send:?}");
+        // To a key with no mailbox: none added (tracker R-60).
+        let to_new_key = handle(
+            Request::Send {
+                recipient: [2; 32],
+                envelope: vec![7],
+            },
+            &state,
+            &config,
+        );
+        assert!(to_new_key.is_err(), "{to_new_key:?}");
+        assert!(!state.lock().unwrap().mailboxes.contains_key(&[2u8; 32]), "no mailbox added");
         // The same bytes as the stored envelope: answered, like a new one,
         // only after a commit, so not answered either.
         let duplicate = handle(
@@ -1894,8 +1935,9 @@ mod tests {
         assert!(swept());
         let s = state.lock().unwrap();
         assert_eq!(s.total_bytes, 2 + 6);
-        assert!(s.mailboxes[&[1u8; 32]].entries.is_empty());
-        assert!(s.mailboxes[&[2u8; 32]].entries.is_empty());
+        assert!(!s.mailboxes.contains_key(&[1u8; 32]), "emptied by the sweep: removed");
+        assert!(!s.mailboxes.contains_key(&[2u8; 32]), "emptied by the sweep: removed");
+        assert_eq!(s.mailboxes.len(), 2, "the mailboxes of 3 and 4 hold an envelope each");
         let mut on_disk: Vec<Key> = s
             .disk
             .as_ref()
@@ -1908,6 +1950,169 @@ mod tests {
             .collect();
         on_disk.sort_unstable();
         assert_eq!(on_disk, vec![[3; 32], [4; 32]], "their rows are deleted too");
+    }
+
+    /// The recipients that have a mailbox in memory, in order.
+    fn mailbox_keys(state: &Mutex<State>) -> Vec<Key> {
+        let mut keys: Vec<Key> = state.lock().unwrap().mailboxes.keys().copied().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Tracker R-60: a SEND that is refused, whatever refuses it, adds no
+    /// mailbox (nor does one whose commit fails:
+    /// `a_change_that_cannot_be_stored_is_neither_answered_nor_made`). A flood of SENDs to new keys while the relay-wide cap is
+    /// reached leaves the map as it was, however many keys it names; a SEND
+    /// that is stored adds the mailbox it is stored in.
+    #[test]
+    fn a_refused_send_adds_no_mailbox() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: MAX_ENVELOPE,
+            ..RelayConfig::default()
+        };
+        let send = |to: Key, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: to,
+                    envelope: vec![7; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        let too_large = Response::Error(ErrorCode::TooLarge);
+        assert_eq!(send([1; 32], MAX_ENVELOPE + 1), too_large);
+        assert!(mailbox_keys(&state).is_empty(), "too large: no mailbox");
+        assert_eq!(send([1; 32], MAX_ENVELOPE), Response::Ok);
+        assert_eq!(mailbox_keys(&state), [[1; 32]], "stored: its mailbox");
+        for i in 0..10_000u32 {
+            let mut to = [0u8; 32];
+            to[..4].copy_from_slice(&i.to_le_bytes());
+            to[31] = 2;
+            assert_eq!(send(to, 1), Response::Error(ErrorCode::Full));
+        }
+        assert_eq!(mailbox_keys(&state), [[1; 32]], "10,000 refused SENDs to new keys: no mailbox");
+        assert!(state.lock().unwrap().last_sweep.is_some(), "the cap's sweep ran, finding nothing");
+
+        // Out of numbers: refused too, with room under the cap.
+        let state = Mutex::new(State {
+            next_seq: u64::MAX,
+            ..State::default()
+        });
+        let refused = handle(
+            Request::Send {
+                recipient: [3; 32],
+                envelope: vec![1],
+            },
+            &state,
+            &config,
+        );
+        assert_eq!(refused.unwrap(), Response::Error(ErrorCode::Full));
+        assert!(mailbox_keys(&state).is_empty(), "out of numbers: no mailbox");
+    }
+
+    /// Tracker R-60: a mailbox whose last envelope goes is removed, whether
+    /// the owner deletes it, it expires when the mailbox is read or sent to
+    /// (also by a SEND then refused), or the relay-wide sweep drops it. A
+    /// mailbox that still holds an envelope stays, and a removed one comes
+    /// back with the next envelope stored in it.
+    #[test]
+    fn a_mailbox_whose_last_envelope_goes_is_removed() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            max_mailbox: 2,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let request = |req: Request| handle(req, &state, &config).unwrap();
+        let send = |to: u8, fill: u8, len: usize| {
+            request(Request::Send {
+                recipient: [to; 32],
+                envelope: vec![fill; len],
+            })
+        };
+        let stored = |to: u8| -> Vec<u64> {
+            let s = state.lock().unwrap();
+            s.mailboxes[&[to; 32]].entries.keys().copied().collect()
+        };
+
+        // DELETE: of one envelope of two, the mailbox stays; of the last
+        // (and a number it never held), it goes.
+        assert_eq!(send(1, 1, 1), Response::Ok);
+        assert_eq!(send(1, 2, 1), Response::Ok);
+        let numbers = stored(1);
+        let delete = |seqs: Vec<u64>| {
+            request(Request::Delete {
+                recipient: [1; 32],
+                seqs,
+            })
+        };
+        assert_eq!(delete(vec![numbers[0]]), Response::Ok);
+        assert_eq!(mailbox_keys(&state), [[1; 32]]);
+        assert_eq!(delete(vec![numbers[1], 77]), Response::Ok);
+        assert!(mailbox_keys(&state).is_empty(), "deleted to empty: removed");
+        // A DELETE for a key with no mailbox adds none.
+        assert_eq!(delete(vec![1]), Response::Ok);
+        assert!(mailbox_keys(&state).is_empty());
+        assert_eq!(state.lock().unwrap().total_bytes, 0);
+
+        // Expiry when the mailbox is read: FETCH and FETCH_AFTER.
+        assert_eq!(send(2, 2, 1), Response::Ok);
+        assert_eq!(send(3, 3, 1), Response::Ok);
+        age_all(&state, 10);
+        assert_eq!(
+            request(Request::Fetch {
+                recipient: [2; 32],
+                max: 10
+            }),
+            Response::Items(Vec::new())
+        );
+        assert_eq!(mailbox_keys(&state), [[3; 32]], "expired on FETCH: removed");
+        assert_eq!(
+            request(Request::FetchAfter {
+                recipient: [3; 32],
+                after: 0,
+                max: 10
+            }),
+            Response::Items(Vec::new())
+        );
+        assert!(mailbox_keys(&state).is_empty(), "expired on FETCH_AFTER: removed");
+        assert_eq!(state.lock().unwrap().total_bytes, 0);
+
+        // Expiry when the mailbox is sent to, by a SEND the cap then refuses
+        // (with no relay-wide sweep: one ran just now).
+        assert_eq!(send(4, 4, 1), Response::Ok);
+        age_all(&state, 10);
+        assert_eq!(send(5, 5, 9), Response::Ok, "1 + 9 bytes: at the cap, not past it");
+        state.lock().unwrap().last_sweep = Some(Instant::now());
+        assert_eq!(send(4, 4, 2), Response::Error(ErrorCode::Full), "9 + 2 bytes pass the cap");
+        assert_eq!(mailbox_keys(&state), [[5; 32]], "expired on a refused SEND: removed");
+        assert_eq!(state.lock().unwrap().total_bytes, 9);
+
+        // The relay-wide sweep empties a mailbox: removed.
+        age_all(&state, 10);
+        state.lock().unwrap().last_sweep = None;
+        assert_eq!(send(6, 6, 2), Response::Ok, "the sweep dropped the 9 expired bytes");
+        assert_eq!(mailbox_keys(&state), [[6; 32]], "emptied by the sweep: removed");
+
+        // Removed, then stored in again: the mailbox is back, its index too.
+        assert_eq!(send(1, 9, 3), Response::Ok);
+        assert_eq!(stored(1).len(), 1);
+        assert_index_matches(&state.lock().unwrap().mailboxes[&[1u8; 32]]);
+        assert_eq!(send(1, 9, 3), Response::Ok, "a duplicate");
+        assert_eq!(stored(1).len(), 1);
+        assert_eq!(state.lock().unwrap().total_bytes, 2 + 3);
     }
 
     /// The sweep runs at most once per [`SWEEP_INTERVAL`]: within it, the cap

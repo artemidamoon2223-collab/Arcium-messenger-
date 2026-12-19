@@ -244,6 +244,40 @@ fn the_wait_for_an_onion_connection_does_not_use_up_the_round_budget() {
     relay.stop();
 }
 
+/// Tracker R-67: a `sync_conversations` round's budget is its first
+/// `sync`'s, counted from when that connection is open, so the wait for it
+/// does not use it up either: with every onion connection taking longer
+/// than the whole budget, the round still starts the session its queued
+/// text needs. Budget scaled down to 2 s.
+#[test]
+fn the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget() {
+    use crate::network::chat::ChatSessionState;
+    let (relay, direct) = start_relay_v2();
+    let onion = RelayAddress::new(&onion_host(), direct.port(), *direct.tls_pin(), *direct.auth_pk()).unwrap();
+    let onion = onion.to_string();
+    let tor = |delay| {
+        Arc::new(StandInTor {
+            target: Some(direct.socket_addr()),
+            asked: Arc::new(Mutex::new(Vec::new())),
+            delay,
+        })
+    };
+    let (mut alice, mut bob) = (Device::new(&onion, 1), Device::new(&onion, 2));
+    over(&mut alice, &onion, tor(Duration::from_millis(2500)));
+    over(&mut bob, &onion, tor(Duration::ZERO));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
+    alice.net.chat_send(bob.pk.clone(), b"a1".to_vec(), "after a slow start".into()).unwrap();
+    alice
+        .net
+        .set_limits(Duration::from_secs(5), Duration::from_secs(2), Duration::from_secs(300));
+    let r = alice.net.sync_conversations();
+    let session = alice.net.conversation(bob.pk.clone()).unwrap().session;
+    assert_ne!(session, ChatSessionState::None, "no session started: {:?}", r.errors);
+    relay.stop();
+}
+
 /// A malformed development address is refused before any connection: every
 /// operation fails with the address's error, and neither Tor ([`NoTor`]
 /// panics) nor the direct path is asked (Arcium 2 R275-2).

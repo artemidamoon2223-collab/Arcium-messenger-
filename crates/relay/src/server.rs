@@ -19,11 +19,11 @@
 //! keys cannot exhaust its memory or disk. A mailbox exists in memory only
 //! while it holds an envelope: a SEND that is refused adds none, and one
 //! whose last envelope is deleted or expires is removed (tracker R-60). An
-//! expired envelope is dropped
-//! when its mailbox is next sent to or fetched from, and, so that envelopes
-//! for keys nobody reads hold that cap at most about a minute past the TTL,
-//! from every mailbox when a SEND to a mailbox that is not full would pass
-//! the cap (at most once a minute, `State::sweep_expired`).
+//! expired envelope is dropped when its mailbox is next sent to or fetched
+//! from, and, so that envelopes for keys nobody reads hold that cap at most
+//! about a minute past the TTL, from every mailbox when a SEND to a mailbox
+//! that is not full would pass the cap (at most once a minute,
+//! `State::sweep_expired`).
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
@@ -294,8 +294,11 @@ struct State {
     time: TimeSource,
     /// Only mailboxes that hold an envelope: one is added when an envelope
     /// is stored in it and removed when its last envelope goes (deleted,
-    /// expired), so their number is bounded by the envelopes stored, which
-    /// [`RelayConfig::max_total_bytes`] bounds (tracker R-60).
+    /// expired), so there are at most as many as envelopes stored (tracker
+    /// R-60). On V2 every stored envelope holds its sender
+    /// (`ENVELOPE_SENDER`, 37 bytes at least), so
+    /// [`RelayConfig::max_total_bytes`] bounds that number; V1 stores an
+    /// empty envelope, which adds nothing to the cap.
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
@@ -349,8 +352,9 @@ impl State {
     /// full would pass the relay-wide cap: otherwise an envelope expires only
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
-    /// grows with the envelopes stored and the mailboxes that hold them, and
-    /// every request waits while it runs, so it runs at most once per
+    /// grows with the envelopes stored and with the mailboxes (the map's
+    /// capacity, which keeps the most mailboxes held at once since start),
+    /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
     /// nothing expired. A mailbox it empties is removed. The disk delete is
     /// best effort, as in [`State::forget_expired`].
@@ -1619,6 +1623,17 @@ mod tests {
             &config,
         );
         assert!(send.is_err(), "{send:?}");
+        // To a key with no mailbox: none added (tracker R-60).
+        let to_new_key = handle(
+            Request::Send {
+                recipient: [2; 32],
+                envelope: vec![7],
+            },
+            &state,
+            &config,
+        );
+        assert!(to_new_key.is_err(), "{to_new_key:?}");
+        assert!(!state.lock().unwrap().mailboxes.contains_key(&[2u8; 32]), "no mailbox added");
         // The same bytes as the stored envelope: answered, like a new one,
         // only after a commit, so not answered either.
         let duplicate = handle(
@@ -1928,7 +1943,8 @@ mod tests {
     }
 
     /// Tracker R-60: a SEND that is refused, whatever refuses it, adds no
-    /// mailbox. A flood of SENDs to new keys while the relay-wide cap is
+    /// mailbox (nor does one whose commit fails:
+    /// `a_change_that_cannot_be_stored_is_neither_answered_nor_made`). A flood of SENDs to new keys while the relay-wide cap is
     /// reached leaves the map as it was, however many keys it names; a SEND
     /// that is stored adds the mailbox it is stored in.
     #[test]
@@ -2057,10 +2073,12 @@ mod tests {
         assert!(mailbox_keys(&state).is_empty(), "expired on FETCH_AFTER: removed");
         assert_eq!(state.lock().unwrap().total_bytes, 0);
 
-        // Expiry when the mailbox is sent to, by a SEND the cap then refuses.
+        // Expiry when the mailbox is sent to, by a SEND the cap then refuses
+        // (with no relay-wide sweep: one ran just now).
         assert_eq!(send(4, 4, 1), Response::Ok);
         age_all(&state, 10);
         assert_eq!(send(5, 5, 9), Response::Ok, "1 + 9 bytes: at the cap, not past it");
+        state.lock().unwrap().last_sweep = Some(Instant::now());
         assert_eq!(send(4, 4, 2), Response::Error(ErrorCode::Full), "9 + 2 bytes pass the cap");
         assert_eq!(mailbox_keys(&state), [[5; 32]], "expired on a refused SEND: removed");
         assert_eq!(state.lock().unwrap().total_bytes, 9);

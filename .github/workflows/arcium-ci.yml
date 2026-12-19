@@ -20,14 +20,24 @@ jobs:
   # ── Job 0: every external action is pinned to a full commit SHA (F-5) ──
   # A tag or branch can be moved upstream to point at different code; a commit
   # SHA cannot. Scans every workflow and local action, so a new workflow is
-  # checked without being listed anywhere.
+  # checked without being listed anywhere. Each pinned SHA must also be the
+  # commit that the tag in its comment points at in the action's own
+  # repository (R-74: GitHub runs a fork's commit under the upstream name).
+  # That is asked of the GitHub API, so this step needs the network: no
+  # answer after the retries fails the job. The token only reads public
+  # repositories here and raises the request limit; the workflow's
+  # permissions stay contents: read. The time limit bounds a run in which the
+  # API answers slowly on every attempt; a run that reaches it fails.
   action-pins:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Checker self-test
         run: python3 .github/scripts/check_action_pins.py --self-test
       - name: Action references are pinned
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/check_action_pins.py
       # CLAUDE.md «Ревью и CI»: a blocking check is never made advisory without
       # the owner. Known forms only (see the script's docstring): any
@@ -133,17 +143,34 @@ jobs:
         run: python3 .github/scripts/check_rustsec_2026_0387.py --self-test
       - name: RUSTSEC-2026-0387 guard (crypto-bigint not in the build graph)
         run: python3 .github/scripts/check_rustsec_2026_0387.py
+      # The uniffi-bindgen helper of the Android bridge action is a package of
+      # its own with its own tracked lockfile (R-70). Its uniffi must be this
+      # workspace's; the Android workflows run the same check before they
+      # build it, and this job runs it on every pull request.
+      - name: uniffi-bindgen helper lockfile checker self-test
+        run: python3 .github/actions/uniffi-android-bridge/check_helper_lock.py --self-test
+      - name: uniffi-bindgen helper lockfile matches the root Cargo.lock
+        run: python3 .github/actions/uniffi-android-bridge/check_helper_lock.py
       # --version pins cargo-audit itself; --locked alone pins only the
       # dependencies of whichever version is newest on crates.io (F-5).
+      # Both tracked lockfiles are audited: the workspace's and the
+      # uniffi-bindgen helper's, whose crates run in CI and write the Kotlin
+      # compiled into the app. cargo-audit reads .cargo/audit.toml from the
+      # directory it runs in; the helper's lockfile is audited from another
+      # one, so the ignores written for the workspace do not apply to it.
       - name: Cargo audit (known CVEs)
         run: |
           cargo install cargo-audit --version 0.22.2 --locked --quiet
           cargo audit --version
           cargo audit --file Cargo.lock
+          test ! -e "${RUNNER_TEMP}/.cargo/audit.toml"
+          (cd "${RUNNER_TEMP}" && cargo audit --file "${GITHUB_WORKSPACE}/.github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock")
       - name: Cargo.lock is tracked and was not rewritten
         run: |
           git ls-files --error-unmatch Cargo.lock
           git diff --exit-code -- Cargo.lock
+          git ls-files --error-unmatch .github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock
+          git diff --exit-code -- .github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock
       # Last, after every check passed; never on a pull request.
       - name: Save the cargo cache (push to main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-restore.outputs.cache-hit != 'true'

@@ -1,0 +1,27 @@
+# The uniffi-bindgen that action.yml (next to this directory) builds and runs
+# to generate the Kotlin bindings compiled into the app. It is a package of
+# its own with its own tracked Cargo.lock, so that every crate built for it is
+# the version recorded here (R-70) and `cargo audit` can read that graph.
+#
+# The uniffi version must be the one in the repository-root Cargo.lock:
+# check_helper_lock.py (same directory as action.yml) fails otherwise. After
+# changing uniffi in the root, change the version below to match and run
+# `cargo update -p uniffi --precise <version>` here, and review the lockfile
+# diff like any other dependency change.
+
+[package]
+name = "arcium-uniffi-bindgen-helper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { version = "=0.28.3", features = ["cli"] }
+
+# Not a member of the repository-root workspace: this empty table makes the
+# package its own workspace root, with the lockfile beside this file.
+[workspace]

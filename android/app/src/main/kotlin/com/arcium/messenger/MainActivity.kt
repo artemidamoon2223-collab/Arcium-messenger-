@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
         // is replaced by the launcher's own, before anything reads it. Runs
         // on every creation, also when the system recreates the activity
         // with the intent it was first started with.
-        intent = launcherIntent(this)
         super.onCreate(savedInstanceState)
         // Keeps conversations out of screenshots, screen recordings and the
         // recent-apps preview (tracker R-18 a). The user cannot screenshot

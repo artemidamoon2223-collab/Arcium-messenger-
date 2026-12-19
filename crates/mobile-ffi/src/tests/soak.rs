@@ -287,7 +287,10 @@ pub(super) fn shape(seed: u64, steps: usize) -> Shape {
 }
 
 /// Whether the scenario of `seed` starts in the dead end ([`dead_end`]):
-/// one seed in 16 of those that start with a session.
+/// one seed in 16 of those that start with a session. Such a seed recorded
+/// before the dead end was added (its scenario, or a `SOAK_KEEP` list for
+/// it) no longer replays the same events; with `SOAK_STEPS` under 18 its
+/// list is longer than the steps asked.
 fn starts_in_dead_end(seed: u64, shape: Shape) -> bool {
     !shape.cold && seed % 16 == 5
 }
@@ -304,7 +307,7 @@ fn starts_in_dead_end(seed: u64, shape: Shape) -> bool {
 /// reached only through `accept_withdrawal`, which random conflicts almost
 /// never build (D-441). Holding and handing back up to four envelopes takes
 /// all of A's mailbox, as the scripted test takes it.
-pub(super) fn dead_end() -> Vec<Ev> {
+fn dead_end() -> Vec<Ev> {
     use Ev::*;
     use Who::*;
     let mut out = vec![Reset(A), Reset(B), Round(B)];
@@ -1669,8 +1672,8 @@ fn soak_quick() {
 
 /// The [`dead_end`] alone: the deaths aimed at the withdrawal notice's
 /// three points are all reached, `withdrawn_after_retire` included (D-441),
-/// and the calm after them ends with one session and every text delivered
-/// or given up as the checks allow.
+/// and the scenario passes the checks of its calm end
+/// ([`World::calm_and_check`]).
 #[test]
 fn soak_dead_end_reaches_the_notices_crash_points() {
     let events = dead_end();

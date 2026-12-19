@@ -874,11 +874,11 @@ fn deleting_a_contact_keeps_the_refusals_queued_for_others() {
     relay.stop();
 }
 
-/// The restart on a refusal clears the conflict flag and only it (D-441,
-/// mutant `restart_after_refusal`'s `&= !FLAG_CONFLICT` → `&= FLAG_CONFLICT`):
-/// with a conflict and a notice of the contact's restart set when the
-/// refusal arrives, the new session awaits the contact, not a resolution,
-/// and the notice stays until the user writes.
+/// The restart on a refusal clears the conflict flag and keeps the notice of
+/// the contact's restart (D-441, mutant `restart_after_refusal`'s
+/// `&= !FLAG_CONFLICT` → `&= FLAG_CONFLICT`): with both set when the refusal
+/// arrives, the new session awaits the contact, not a resolution, and the
+/// notice is still shown.
 #[test]
 fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_other_flags() {
     const FLAG_CONFLICT: u8 = 16;
@@ -901,6 +901,63 @@ fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_other_flags() {
     let c = carol.net.conversation(bob.pk.clone()).unwrap();
     assert_eq!(c.session, ChatSessionState::AwaitingPeer, "the conflict is cleared");
     assert!(c.peer_reset, "the other flags stay: {c:?}");
+    relay.stop();
+}
+
+/// A restart on a refusal whose start is refused below the contact's version
+/// floor sets the floor note (D-441, mutant: `restart_after_refusal`'s
+/// `BelowVersionFloor` arm deleted). This build knows one version, so the
+/// test raises its own to 4 and writes a floor of 4 for Bob by hand, as
+/// `tests::version_floor` does: Bob's version-3 bundle is then below it.
+#[test]
+fn a_restart_on_a_refusal_below_the_floor_sets_the_floor_note() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    carol.net.sync_conversations();
+    bob.net.sync_conversations();
+    assert_eq!(refusals_for(&relay, carol), 1, "Bob refused Carol's handshake");
+    carol.core.set_versions_for_test(crate::version_floor::Versions { own: 4, min: 3 });
+    let floor_key = crate::version_floor::version_floor_key(&key(&bob));
+    carol.core.store.lock().unwrap().put(&floor_key, &[4]).unwrap();
+    let r = carol.sync();
+    assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+    assert!(r.errors[0].starts_with("restarting the session"), "{:?}", r.errors);
+    assert!(!carol.core.has_session(handle(&bob)).unwrap(), "the refused session went, no new one");
+    let note = carol.net.conversation(bob.pk.clone()).unwrap().note;
+    assert_eq!(note, crate::network::chat::NOTE_PEER_BELOW_FLOOR);
+    relay.stop();
+}
+
+/// A storage error of the restart on a refusal ends the round and is not
+/// listed as a failed restart (D-441, mutant: `restart_after_refusal`'s
+/// storage arm made unreachable): the refusal stays on the relay. The error
+/// is made as `tests::version_floor` makes it: a second core on the same
+/// store writes the floor record while the start raises it.
+#[test]
+fn a_storage_error_of_a_restart_on_a_refusal_is_returned() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    carol.net.sync_conversations();
+    bob.net.sync_conversations();
+    assert_eq!(refusals_for(&relay, carol), 1, "Bob refused Carol's handshake");
+    carol.core.set_versions_for_test(crate::version_floor::Versions { own: 3, min: 2 });
+    let other = crate::ArciumCore::new(carol.path.clone(), vec![carol.byte; 32]).unwrap();
+    let floor_key = crate::version_floor::version_floor_key(&key(&bob));
+    crate::version_floor::hooks::set_before_raise(move || other.store.lock().unwrap().put(&floor_key, &[3]).unwrap());
+    let r = carol.sync();
+    assert!(r.errors.iter().any(|e| e.starts_with("storage error")), "{:?}", r.errors);
+    assert!(r.errors.iter().all(|e| !e.starts_with("restarting the session")), "{:?}", r.errors);
+    assert_eq!(refusals_for(&relay, carol), 1, "the refusal is kept");
     relay.stop();
 }
 

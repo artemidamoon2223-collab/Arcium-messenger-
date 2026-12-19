@@ -477,6 +477,85 @@ fn send_and_receive_before_the_marker(dir: &str) {
     relay.stop();
 }
 
+/// Before the marker the three calls that make a session are refused too
+/// (`establish_session_responder`, `establish_session_initiator`,
+/// `start_session`), and so are `mark_read` and `undelivered`. Each is
+/// called twice: with arguments that pass its own checks as far as the
+/// store (a well-formed handshake and bundle of version 3, made by devices
+/// this one has not pinned; the pinned contact's key), and with ones it
+/// refuses at once for a reason of its own (no handshake, no bundle, a key
+/// of 31 bytes). Both end in the switch's error: the gate is the first
+/// thing each call does (`ArciumCore::require_switched`), before it reads
+/// an argument or the store, and nothing is written. The first kind is
+/// also stopped by the gate of `ArciumCore::lock`; only the second tells
+/// that the call's own gate is there.
+#[test]
+fn making_a_session_before_the_marker_is_refused() {
+    for dir in EVERY {
+        making_a_session_before_the_marker(dir);
+    }
+}
+
+fn making_a_session_before_the_marker(dir: &str) {
+    let relay = start_relay();
+    let path_a = copy_of(dir, "every-alice.db");
+    let bob_pk = identity_of(&copy_of(dir, "every-bob.db"), 2);
+    let to_bob = core_crypto::session_handle::local_session_handle(&bob_pk);
+    // A bundle and a handshake of version 3, made by two other devices
+    // before the hook below makes every switch on this thread fail.
+    let (dave, bundle) = peer_with_prekeys(8);
+    let carol = fresh_core(9);
+    carol.save_identity(Identity::generate()).unwrap();
+    pin_both(&carol, &dave);
+    let handshake = carol.establish_session_initiator(1, bundle.clone()).unwrap();
+    let raw = |path: &str| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn.prepare("SELECT k, v FROM kv ORDER BY k").unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows
+    };
+    let untouched = raw(&path_a);
+
+    switch_hooks::set_failing(true);
+    let alice = ArciumCore::new(path_a.clone(), key32(1)).unwrap();
+    let net = NetworkMessenger::new(alice.clone(), relay.addr().to_string(), 0, 2000);
+    let refused = |r: Result<(), CoreError>, what: &str| {
+        assert!(
+            matches!(&r, Err(CoreError::Storage { msg }) if msg.contains("switch fails")),
+            "{dir}: {what}: {r:?}"
+        );
+    };
+    let (pinned, short) = (bob_pk.to_vec(), vec![0u8; 31]);
+    refused(alice.establish_session_responder(to_bob, handshake), "establish_session_responder");
+    refused(
+        alice.establish_session_responder(to_bob, Vec::new()),
+        "establish_session_responder, no handshake",
+    );
+    refused(
+        alice.establish_session_initiator(to_bob, bundle).map(|_| ()),
+        "establish_session_initiator",
+    );
+    refused(
+        alice.establish_session_initiator(to_bob, Vec::new()).map(|_| ()),
+        "establish_session_initiator, no bundle",
+    );
+    refused(net.start_session(pinned.clone()), "start_session");
+    refused(net.start_session(short.clone()), "start_session, a short key");
+    refused(net.mark_read(pinned.clone(), vec![0; 32]).map(|_| ()), "mark_read");
+    refused(net.mark_read(short.clone(), vec![0; 32]).map(|_| ()), "mark_read, a short key");
+    refused(net.undelivered(pinned).map(|_| ()), "undelivered");
+    refused(net.undelivered(short).map(|_| ()), "undelivered, a short key");
+    assert_eq!(raw(&path_a), untouched, "{dir}: nothing was written");
+    assert!(relay.stored(&bob_pk).is_empty(), "{dir}: nothing was sent");
+
+    switch_hooks::set_failing(false);
+    relay.stop();
+}
+
 /// A switch stopped after its retirement and before its marker (as a
 /// process death there) leaves the gate closed; the next start runs it
 /// again, and the store ends as one switched in one go.

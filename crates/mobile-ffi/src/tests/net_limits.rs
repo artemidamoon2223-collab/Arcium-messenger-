@@ -6,6 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::net_harness::*;
@@ -360,4 +361,246 @@ fn sent_records_are_pruned_after_a_failed_round() {
     let r = alice.sync();
     assert!(!r.errors.is_empty(), "the relay is gone, the round fails");
     assert!(alice.net.sent_keys().is_empty(), "{}", alice.net.sent_keys().len());
+}
+
+/// The texts `from` shows in its conversation with `with`, and whether each
+/// is delivered.
+fn delivered_texts(from: &Device, with: &Device) -> Vec<(String, bool)> {
+    use crate::network::chat::ChatEntryState;
+    from.net
+        .chat_entries(with.pk.clone())
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.outgoing)
+        .map(|e| {
+            let text = e.text.0;
+            (text, e.state == ChatEntryState::Delivered)
+        })
+        .collect()
+}
+
+/// `alice` and `others`, each pinning the other under a name; each of the
+/// others has its bundle on the relay, and `alice` has one text queued for
+/// each, with no session yet.
+fn queued_for_all(addr: &str, others: usize) -> (Device, Vec<Device>) {
+    let alice = Device::new(addr, 40);
+    let others: Vec<Device> = (0..others).map(|i| Device::new(addr, 41 + i as u8)).collect();
+    for o in &others {
+        alice.net.add_named_contact(o.core.contact_card().unwrap(), "peer".into()).unwrap();
+        o.net.add_named_contact(alice.core.contact_card().unwrap(), "peer".into()).unwrap();
+        o.net.publish_prekeys().unwrap();
+        alice.net.chat_send(o.pk.clone(), o.pk.clone(), format!("for {}", o.byte)).unwrap();
+    }
+    (alice, others)
+}
+
+/// Rounds of `sync_conversations` for every device until the texts `alice`
+/// queued all read delivered; none may report an error.
+fn deliver_all(alice: &Device, others: &[Device]) {
+    for _ in 0..10 {
+        for d in std::iter::once(alice).chain(others) {
+            let r = d.net.sync_conversations();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+        }
+        if others.iter().all(|o| delivered_texts(alice, o) == [(format!("for {}", o.byte), true)]) {
+            for o in others {
+                let texts: Vec<String> = o
+                    .net
+                    .chat_entries(alice.pk.clone())
+                    .unwrap()
+                    .into_iter()
+                    .filter(|e| !e.outgoing)
+                    .map(|e| e.text.0)
+                    .collect();
+                assert_eq!(texts, [format!("for {}", o.byte)], "each text once");
+            }
+            return;
+        }
+    }
+    panic!("not every text was delivered");
+}
+
+/// Tracker R-67: a `sync_conversations` round has the round budget as a
+/// whole. Past it (here at once: a budget of zero), the round starts no
+/// session and no second `sync`, reports the budget line once (its first
+/// `sync`, cut too, carries the same line), and loses nothing: the next
+/// rounds, within their budget, start the sessions and deliver every text
+/// once.
+#[test]
+fn a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do() {
+    use crate::network::chat::ChatSessionState;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, others) = queued_for_all(&addr, 3);
+    alice.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
+    let r = alice.net.sync_conversations();
+    assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
+    for o in &others {
+        assert_eq!(alice.net.conversation(o.pk.clone()).unwrap().session, ChatSessionState::None);
+        assert!(stored_messages(&relay, o).is_empty(), "nothing sent to {}", o.byte);
+        assert_eq!(delivered_texts(&alice, o), [(format!("for {}", o.byte), false)]);
+    }
+
+    alice.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    deliver_all(&alice, &others);
+    relay.stop();
+}
+
+/// Tracker R-67: the budget is checked before every session start and
+/// before the second `sync`. A start that ends past the budget (the hook
+/// waits past it) is the round's last relay work: no connection is opened
+/// after it, so the other contacts' starts and the second `sync` wait for
+/// the next round, and the started session's first message is not sent in
+/// this one. The next rounds deliver every text.
+#[test]
+fn a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work() {
+    use crate::network::chat::{test_hooks, ChatSessionState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, others) = queued_for_all(&addr, 3);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let net = over(&alice, &addr, Direct { opened: Arc::clone(&opened), ..Default::default() });
+    let budget = Duration::from_secs(2);
+    net.set_limits(Duration::from_secs(30), budget, Duration::from_secs(300));
+    let at_start = Arc::new(AtomicUsize::new(0));
+    let (count, seen) = (Arc::clone(&opened), Arc::clone(&at_start));
+    test_hooks::set_after_start(move || {
+        seen.store(count.load(Ordering::SeqCst), Ordering::SeqCst);
+        std::thread::sleep(budget + Duration::from_millis(200));
+    });
+    let r = net.sync_conversations();
+    assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
+    assert_eq!(opened.load(Ordering::SeqCst), at_start.load(Ordering::SeqCst), "no connection after the start");
+    let started: Vec<u8> = others
+        .iter()
+        .filter(|o| net.conversation(o.pk.clone()).unwrap().session != ChatSessionState::None)
+        .map(|o| o.byte)
+        .collect();
+    assert_eq!(started.len(), 1, "one start, then the budget had passed: {started:?}");
+    for o in &others {
+        assert!(stored_messages(&relay, o).is_empty(), "no second sync: nothing sent to {}", o.byte);
+    }
+    drop(net);
+
+    alice.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    deliver_all(&alice, &others);
+    relay.stop();
+}
+
+/// Tracker R-67, the time: every relay answer takes 300 ms, and eight
+/// contacts each need a session started (a GET_BUNDLE each) and their texts
+/// sent. Without a bound on the round as a whole, one round would spend
+/// about 0.3 s per start and two SENDs per contact on top of its first
+/// `sync` (some 9 s here, and about a minute per contact on a relay that
+/// stalls each request to its deadline). With the round budget at 1 s it
+/// ends within its first `sync` plus one start, and reports the budget
+/// line; the later rounds deliver every text.
+#[test]
+fn a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, others) = queued_for_all(&addr, 8);
+    let slow = slow_relay(&addr, Duration::from_millis(300));
+    let net = NetworkMessenger::new(alice.core.clone(), slow, 0, 2000);
+    net.set_limits(Duration::from_secs(2), Duration::from_secs(1), Duration::from_secs(300));
+    let started = Instant::now();
+    let r = net.sync_conversations();
+    let took = started.elapsed();
+    assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "{:?}", r.errors);
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    println!("a conversation round over a slow relay with 8 starts due: {took:?}");
+    drop(net);
+    deliver_all(&alice, &others);
+    relay.stop();
+}
+
+/// Never asked: the relays of these tests are not onions.
+struct NoTor;
+
+impl crate::network::tor::OnionPath for NoTor {
+    fn connector(&self) -> Result<Box<dyn relay::client::Connector>, crate::CoreError> {
+        panic!("a relay that is not an onion asked for Tor");
+    }
+}
+
+/// Plain TCP, after waiting the number of milliseconds `wait` holds;
+/// counts the connections asked for in `opened`.
+#[derive(Default)]
+struct Direct {
+    wait: Arc<std::sync::atomic::AtomicU64>,
+    opened: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl relay::client::Connector for Direct {
+    fn connect(&self, addr: &str, timeout: Duration) -> std::io::Result<Box<dyn relay::client::RelayStream>> {
+        use std::sync::atomic::Ordering;
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(self.wait.load(Ordering::SeqCst)));
+        relay::client::TcpConnector.connect(addr, timeout)
+    }
+}
+
+/// `d`'s messenger over `direct`, with no onion path.
+fn over(d: &Device, addr: &str, direct: Direct) -> Arc<NetworkMessenger> {
+    NetworkMessenger::with_paths(d.core.clone(), addr.to_string(), 0, 2000, Arc::new(NoTor), Arc::new(direct))
+}
+
+/// Tracker R-67: the second `sync` of a round has a budget that ends with
+/// the round's. Here it starts in time, but its connection opens only after
+/// the round's budget has run out (from the session's start on, every
+/// connection waits longer than the whole budget): it reads its mailbox's
+/// first page, sends nothing (not the new session's first message, not the
+/// text), and the round reports the budget line once. With a budget of its
+/// own it would have sent both. The next rounds deliver the text.
+#[test]
+fn the_second_sync_of_a_round_ends_with_the_rounds_budget() {
+    use crate::network::chat::{test_hooks, ChatSessionState};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, others) = queued_for_all(&addr, 1);
+    let wait = Arc::new(AtomicU64::new(0));
+    let net = over(&alice, &addr, Direct { wait: Arc::clone(&wait), ..Default::default() });
+    let budget = Duration::from_secs(3);
+    net.set_limits(Duration::from_secs(10), budget, Duration::from_secs(300));
+    let later = Arc::clone(&wait);
+    test_hooks::set_after_start(move || later.store(3500, Ordering::SeqCst));
+    let r = net.sync_conversations();
+    assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
+    assert_ne!(net.conversation(others[0].pk.clone()).unwrap().session, ChatSessionState::None, "started");
+    assert!(stored_messages(&relay, &others[0]).is_empty(), "nothing sent past the round's budget");
+    drop(net);
+    deliver_all(&alice, &others);
+    relay.stop();
+}
+
+/// Tracker R-67: a round whose first `sync` runs out (here before resending
+/// the first messages of two sessions) and which then finds the budget gone
+/// before a third contact's start reports the budget line once, not once
+/// for each.
+#[test]
+fn a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, mut others) = queued_for_all(&addr, 2);
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    for o in &others {
+        assert!(!stored_messages(&relay, o).is_empty(), "sent to {}", o.byte);
+    }
+    let carol = Device::new(&addr, 50);
+    alice.net.add_named_contact(carol.core.contact_card().unwrap(), "peer".into()).unwrap();
+    carol.net.add_named_contact(alice.core.contact_card().unwrap(), "peer".into()).unwrap();
+    carol.net.publish_prekeys().unwrap();
+    alice.net.chat_send(carol.pk.clone(), carol.pk.clone(), format!("for {}", carol.byte)).unwrap();
+    alice.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
+    let r = alice.net.sync_conversations();
+    assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
+    assert!(stored_messages(&relay, &carol).is_empty(), "no start for carol");
+
+    alice.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    others.push(carol);
+    deliver_all(&alice, &others);
+    relay.stop();
 }

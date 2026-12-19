@@ -642,7 +642,9 @@ unchanged: TLS 1.3 to the pinned key, HELLO, AUTH (section 3).
   first); each request as a whole 60 s instead of 30 s; every read and write
   keeps `timeout_ms`; the TLS handshake and HELLO keep their 30 s; a round
   keeps its 120 s budget, counted from when its connection is open (section
-  7), so neither Tor's start nor the wait for the stream uses it up. The
+  7), so neither Tor's start nor the wait for the stream uses it up; a
+  `sync_conversations` round has that budget as a whole, and the wait for
+  each further connection it opens counts against it. The
   relay closes a V2 connection whose TLS handshake takes more than 10 s
   (section 3); over a rendezvous circuit that limit is tighter than the
   client's, and may need raising on a relay that serves over Tor (plan step
@@ -1266,6 +1268,23 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   end, rounds start from the beginning again. A round that ran out ends
   within the budget plus a few request deadlines (the request in flight, each
   pass's first page and deletion).
+- **One conversation round: the same 120 s as a whole** (tracker R-67). A
+  `sync_conversations` round has one budget: that of its first `sync`,
+  counted from when that `sync`'s connection is open, or from the round's
+  start if it opened none. After the first `sync`, the budget is checked
+  before every relay request the round would start for a contact (a
+  session's start, the switch wait's bundle fetch, section 6) and before the
+  second `sync`, whose own budget ends with the round's. Once it has run
+  out, no such request starts: a contact not reached keeps its queued texts
+  and its flags and is tried in the next round, a text committed in this
+  round is sent by the next round's first `sync`, and the report carries the
+  budget line above once. The round's work on local state goes on for every
+  contact. So the number of contacts no longer lengthens a round: one that
+  ran out ends within the first `sync`'s bound, plus the one contact request
+  in flight, plus, if the second `sync` started before the budget ran out,
+  that `sync`'s connection and the few request deadlines a cut round takes.
+  Before, each contact that needed a session could add a connection and its
+  request deadlines of its own.
 - **Retransmission: 5 s, doubling, at most 5 minutes apart.** Each message or
   handshake waits `retransmit_after_ms` after its first send and twice as
   long after each further one, up to 5 minutes: at most 9 sends in 10
@@ -1277,6 +1296,7 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 |---|---|
 | relay too slow for a request, or trickling bytes | the request fails after 30 s; the round ends as for a lost connection |
 | round budget exhausted | processed envelopes are deleted, the report says so (not as a network error), the next round continues where the passes stopped |
+| conversation round budget exhausted | the contacts not reached and the texts committed in the round wait for the next round; the report says so once (not as a network error) |
 | relay unreachable, connection lost | `sync` reports it; nothing local changes; next sync repeats |
 | relay refuses to store an envelope for a recipient (its mailbox is full) | nothing more is sent to that recipient in this round; the round goes on for every other recipient and for this device's own mailbox. The report carries `relay refused N recipient(s): Full`, which is not a network error. Nothing is sent to that recipient until a wait has passed (as between retransmissions: `retransmit_after_ms`, doubling with each refusal in a row, at most 5 minutes; kept in memory), so its envelopes keep their order. The first envelope stored for it ends the wait. Texts stay pending; a refused receipt is not acknowledged and is sent later |
 | a pending message whose envelope is longer than the relay stores (`relay::protocol::MAX_ENVELOPE`, 64 KiB; possible only for a message an older build committed, through `send_text` or the raw `send_message`, before both were bounded, and since the switch to version 3 deleted every outgoing message of an earlier build, section 10, no such message remains after it; never a conversation text, since `chat_send` refuses one over 16 KiB; tracker R-26) | checked before it is sent: it is abandoned unsent, so a relay with this build's limit never refuses it (TOO_LARGE) and its frame never passes the 1 MiB limit (an error that would end the round before the mailbox is read). The messages after it to that contact go on in the same round. The report carries `gave up a pending message too large for the relay`, which is not a network error. Its send record reads abandoned: `send_text` with its id returns `Abandoned`, and so does the raw `send_message` with its id and a plaintext of at most 32,647 bytes (the original, longer plaintext is refused with `InvalidArgument` before the record is read). No history entry follows such a message, so the history's mapping of an abandoned text to `NotDelivered` is not reached by this path. Residual: a relay whose limit is smaller than this build's (but at least 32,768, the largest envelope this build sends) still answers TOO_LARGE for an older build's message whose envelope is 32,769 to 65,536 bytes long; that is handled as a FULL refusal, so the contact's queue waits behind it on every try, as before |
@@ -1775,7 +1795,8 @@ entry per logical message, never written by the ratchet.
   says acknowledged for its own message id; with or without a session.
 - **Sessions.** `sync_conversations` runs `sync` first, so a waiting handshake
   from the contact and its first message are accepted, and only then starts a
-  session for a contact with queued texts and none yet. A recorded handshake
+  session for a contact with queued texts and none yet (within the round's
+  budget, section 7). A recorded handshake
   whose first message has not arrived is not a session and does not stop that
   (both sides then hold their own unconfirmed session: the conflict below).
   `Established` means a message from the contact authenticated under the
@@ -2049,6 +2070,7 @@ entry per logical message, never written by the ratchet.
 | one recipient's full mailbox: the round goes on for everyone else, the wait and its doubling, order of the waiting texts, a refused receipt | `tests::send_refusal` | runtime, local relay holding 8 envelopes per mailbox; waits scaled down |
 | process death at each boundary | `tests::network_crash` (child `abort()`) | process crash |
 | request deadline against a trickling relay; round budget on a slow relay with every text received once; a cut round continuing past a page of kept envelopes; backoff to the cap | `tests::net_limits`, `relay` client tests | runtime, local sockets; time scaled down in tests |
+| a `sync_conversations` round has one budget as a whole: past it, no session start, no switch-wait fetch and no second `sync`, the budget line once, nothing lost (the next rounds start the sessions and deliver every text once); a start that ends past it is the round's last relay work; a second `sync` that starts in time ends with the round's budget; a slow relay with eight starts due cannot stretch the round by its contacts; the wait for an onion connection does not use the budget up (tracker R-67) | `tests::net_limits::a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do`, `tests::net_limits::a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work`, `tests::net_limits::the_second_sync_of_a_round_ends_with_the_rounds_budget`, `tests::net_limits::a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts`, `tests::switch::past_the_round_budget_the_switch_wait_fetches_nothing`, `tests::relay_onion::the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget` | runtime, local relay; time scaled down in tests |
 | replay, reorder, malformed, forged and cross-session receipts, replayed handshake, lost receipt, a replayed receipt not answered | `tests::network` V6 tests | runtime |
 | what a device keeps after it accepts a first contact (identity, signed prekey, prekey record) does not decrypt its first message again, and the session no longer uses the signed prekey; every confirmation of an own session replaces the one-time prekey in the confirming transaction, and nothing else does, and nothing is written if a record the replacement read changed before the commit (tracker R-6) | `what_a_device_keeps_after_a_first_contact_does_not_read_it_again`, `a_one_time_prekey_read_beside_a_session_that_wins_is_replaced`, `a_confirmation_of_an_own_session_replaces_the_prekey_and_nothing_else_does`; `core_protocol` `messaging::tests::beside`; the conflict test of `tests::chat` | runtime, in process; local relay over TCP |
 | signed-prekey rotation (tracker R-6): rotation at the start of a round, before the mailbox is read; no handshake read in a round whose PUT or whose record of the relay's acceptance failed (a rotation committed before the failure stays); a handshake built before one rotation answered under the previous key, one two rotations later refused (reason 3) and made again, its text `NotDelivered`; a restart under the previous key replacing the session and one past its grace refused and made again; a rotation whose publication failed still answering the bundle the relay kept serving after any absence; a late copy of the accepted handshake not refused after rotation; a copied store replacing a session only while its signed prekey is held, and at most once (also under its previous key); a store from an older build rotated at its first round, with and without the mark of option B; process deaths after the rotation and after the PUT rotating once; the rule ((E), (T) in both clock directions for keys of different ages, an unpublished key never aging), the record (V3, V2 read, strict parsing), every one-time-prekey writer dropping the previous key, the previous key answering only with its one-time prekey (also beside a session), two instances on one database creating and rotating once while the other holds its transaction | `tests::spk_rotation`, `tests::prekey_record`, `tests::legacy_upgrade::a_v2_prekey_record_is_rotated_on_the_first_round`, `tests::network_crash::a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle` | runtime, local relay over TCP; real process deaths; unit; two instances on one database stand in for two processes; device clocks not tested |

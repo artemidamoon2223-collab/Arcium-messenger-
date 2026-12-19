@@ -322,7 +322,9 @@ pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// page of a mailbox pass after its first and before every send. Each pass
 /// still reads its first page and deletes what it processed, so a round
 /// that ran out ends within this budget plus a few request deadlines
-/// (the request in flight, each pass's first page and deletion).
+/// (the request in flight, each pass's first page and deletion). A
+/// `sync_conversations` round has one such budget as a whole: that of its
+/// first `sync` (tracker R-67, `chat.rs`).
 pub(crate) const ROUND_BUDGET: Duration = Duration::from_secs(120);
 
 /// Longest wait between two retransmissions of one message or handshake
@@ -371,8 +373,12 @@ struct Budget {
 
 impl Budget {
     fn new(budget: Duration) -> Self {
+        Self::until(Instant::now() + budget)
+    }
+
+    fn until(deadline: Instant) -> Self {
         Self {
-            deadline: Instant::now() + budget,
+            deadline,
             cut: std::cell::Cell::new(false),
         }
     }
@@ -664,9 +670,20 @@ impl NetworkMessenger {
     /// (`ArciumCore::require_switched`): the report then holds that error,
     /// and nothing was sent or fetched.
     pub fn sync(&self) -> SyncReport {
+        self.sync_until(None).0
+    }
+}
+
+impl NetworkMessenger {
+    /// [`Self::sync`], with the round's budget ending at `until` if that
+    /// comes before the budget's own end; also returns when the round's
+    /// budget ends, if the round opened its connection
+    /// (`sync_conversations`, tracker R-67).
+    pub(crate) fn sync_until(&self, until: Option<Instant>) -> (SyncReport, Option<Instant>) {
         let mut report = SyncReport::default();
         let mut relay_refusals = RelayRefusals::default();
-        if let Err(e) = self.sync_round(&mut report, &mut relay_refusals) {
+        let mut deadline = None;
+        if let Err(e) = self.sync_round(&mut report, &mut relay_refusals, until, &mut deadline) {
             report.errors.push(e.to_string());
         }
         // After every round, also one that failed part way: a relay that
@@ -679,11 +696,9 @@ impl NetworkMessenger {
         self.gone.lock().expect("gone").clear();
         *self.far_round.lock().expect("far_round") = FarRound::default();
         report.errors.extend(relay_refusals.line());
-        report
+        (report, deadline)
     }
-}
 
-impl NetworkMessenger {
     /// [`Self::new`], with onion relays reached through `onion` instead of
     /// the process's Tor client and other relays through `direct` instead of
     /// TCP: tests pass stand-ins.
@@ -912,7 +927,13 @@ impl NetworkMessenger {
         Ok(out)
     }
 
-    fn sync_round(&self, report: &mut SyncReport, relay_refusals: &mut RelayRefusals) -> Result<(), CoreError> {
+    fn sync_round(
+        &self,
+        report: &mut SyncReport,
+        relay_refusals: &mut RelayRefusals,
+        until: Option<Instant>,
+        deadline: &mut Option<Instant>,
+    ) -> Result<(), CoreError> {
         self.core.require_switched()?;
         // Taken, so that a round that fails anywhere starts the next one
         // from the beginning; set again below only by a round cut short.
@@ -935,8 +956,13 @@ impl NetworkMessenger {
         let mut conn = self.connect_owner()?;
         // The round's budget counts its requests, from when its connection is
         // open: not the wait for it, which for an onion relay can include
-        // Tor's first start (up to 120 s, section 3a).
-        let budget = Budget::new(self.limits().round_budget);
+        // Tor's first start (up to 120 s, section 3a). Within a
+        // `sync_conversations` round it ends no later than that round's.
+        let mut budget = Budget::new(self.limits().round_budget);
+        if let Some(until) = until {
+            budget.deadline = budget.deadline.min(until);
+        }
+        *deadline = Some(budget.deadline);
         // Before anything is read from the mailbox, and fatal: no handshake
         // or message is processed in a round whose bundle publication and
         // its record did not both succeed. A handshake is answered only

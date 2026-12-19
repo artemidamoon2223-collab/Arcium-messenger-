@@ -5,9 +5,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Tracker R-57: the chat screen reads the contact key from its route, which
- * another app can choose. Only exactly 64 hex digits are a key; anything
- * else is refused with null, never with an exception that ends the process.
+ * Tracker R-57: the chat screen reads the contact key from its route.
+ * `MainActivity` drops what another app could put there; should a wrong
+ * value reach the route all the same, only exactly 64 hex digits are a key,
+ * and anything else is refused with null, never with an exception that ends
+ * the process.
  */
 class PeerKeyTest {
 

@@ -78,6 +78,32 @@ fn two_devices_exchange_texts_and_receipts_over_a_v2_relay() {
     relay.stop();
 }
 
+/// Tracker R-59: the relay keeps at most an AUTH's length of a frame until
+/// a connection's AUTH is accepted. What the app sends meets that: its
+/// connections without AUTH ask only GET_BUNDLE (`start_session`, and the
+/// switch wait's check in `chat.rs`), and every other connection makes AUTH
+/// first, so its bundle (1773 bytes, `PREKEY_BUNDLE_LEN`) and its
+/// largest message (a text of `wire::MAX_CONTENT` bytes, the largest
+/// envelope this build sends) go out after it, and both ways arrive.
+#[test]
+fn the_app_works_with_the_frame_limit_before_auth() {
+    let (relay, addr) = start_relay_v2();
+    let addr = addr.to_string();
+    let (alice, bob) = connected(&addr);
+    let longest = "x".repeat(crate::network::wire::MAX_CONTENT - CANARY.len());
+    alice.send(&bob, "a1", &longest);
+    settle(&[&alice, &bob]);
+    assert_eq!(bob.texts(&alice), vec![longest.clone()]);
+    assert_eq!(alice.undelivered(&bob), 0, "Bob's receipt arrived");
+    bob.send(&alice, "b1", &longest);
+    settle(&[&alice, &bob]);
+    assert_eq!(alice.texts(&bob), vec![longest]);
+    assert_eq!(bob.undelivered(&alice), 0, "Alice's receipt arrived");
+    assert!(relay.stored(&key(&alice)).is_empty());
+    assert!(relay.stored(&key(&bob)).is_empty());
+    relay.stop();
+}
+
 /// R-9: neither a connection without AUTH nor a third device, authenticated
 /// as itself or claiming the owner's key, can read or delete Bob's mailbox
 /// or replace his bundle.

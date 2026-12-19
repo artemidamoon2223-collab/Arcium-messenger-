@@ -1858,83 +1858,6 @@ mod tests {
         assert_eq!(on_disk, vec![[3; 32], [4; 32]], "their rows are deleted too");
     }
 
-    /// The sweep runs at most once per [`SWEEP_INTERVAL`]: within it, the cap
-    /// refuses even though expired envelopes still count against it; after
-    /// it, the next refused SEND sweeps again.
-    #[test]
-    fn the_sweep_runs_at_most_once_per_interval() {
-        let state = Mutex::new(State {
-            next_seq: 1,
-            time: fake(0),
-            ..State::default()
-        });
-        let config = RelayConfig {
-            max_total_bytes: 10,
-            ttl: Duration::from_secs(5),
-            ..RelayConfig::default()
-        };
-        let send = |to: u8, len: usize| {
-            handle(
-                Request::Send {
-                    recipient: [to; 32],
-                    envelope: vec![to; len],
-                },
-                &state,
-                &config,
-            )
-            .unwrap()
-        };
-        assert_eq!(send(1, 10), Response::Ok);
-        age_all(&state, 10);
-        state.lock().unwrap().last_sweep = Some(Instant::now());
-        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "swept just now: not again");
-        assert_eq!(state.lock().unwrap().total_bytes, 10);
-        let earlier = Instant::now()
-            .checked_sub(SWEEP_INTERVAL + Duration::from_secs(1))
-            .expect("an older instant");
-        state.lock().unwrap().last_sweep = Some(earlier);
-        assert_eq!(send(2, 1), Response::Ok, "the interval has passed");
-        assert_eq!(state.lock().unwrap().total_bytes, 1);
-    }
-
-    /// A sweep that finds nothing expired still starts the interval: while a
-    /// flood is younger than the TTL, the SENDs the cap refuses go through
-    /// every mailbox at most once per [`SWEEP_INTERVAL`], not once each.
-    #[test]
-    fn a_sweep_that_finds_nothing_expired_still_uses_the_interval() {
-        let state = Mutex::new(State {
-            next_seq: 1,
-            time: fake(0),
-            ..State::default()
-        });
-        let config = RelayConfig {
-            max_total_bytes: 10,
-            ttl: Duration::from_secs(5),
-            ..RelayConfig::default()
-        };
-        let send = |to: u8, len: usize| {
-            handle(
-                Request::Send {
-                    recipient: [to; 32],
-                    envelope: vec![to; len],
-                },
-                &state,
-                &config,
-            )
-            .unwrap()
-        };
-        assert_eq!(send(1, 10), Response::Ok);
-        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "nothing expired yet");
-        assert!(state.lock().unwrap().last_sweep.is_some(), "the sweep ran, finding nothing");
-        age_all(&state, 10);
-        assert_eq!(
-            send(2, 1),
-            Response::Error(ErrorCode::Full),
-            "within the interval: no second sweep"
-        );
-        assert_eq!(state.lock().unwrap().total_bytes, 10);
-    }
-
     /// The recipients that have a mailbox in memory, in order.
     fn mailbox_keys(state: &Mutex<State>) -> Vec<Key> {
         let mut keys: Vec<Key> = state.lock().unwrap().mailboxes.keys().copied().collect();
@@ -2096,5 +2019,82 @@ mod tests {
         assert_eq!(send(1, 9, 3), Response::Ok, "a duplicate");
         assert_eq!(stored(1).len(), 1);
         assert_eq!(state.lock().unwrap().total_bytes, 2 + 3);
+    }
+
+    /// The sweep runs at most once per [`SWEEP_INTERVAL`]: within it, the cap
+    /// refuses even though expired envelopes still count against it; after
+    /// it, the next refused SEND sweeps again.
+    #[test]
+    fn the_sweep_runs_at_most_once_per_interval() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let send = |to: u8, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![to; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(1, 10), Response::Ok);
+        age_all(&state, 10);
+        state.lock().unwrap().last_sweep = Some(Instant::now());
+        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "swept just now: not again");
+        assert_eq!(state.lock().unwrap().total_bytes, 10);
+        let earlier = Instant::now()
+            .checked_sub(SWEEP_INTERVAL + Duration::from_secs(1))
+            .expect("an older instant");
+        state.lock().unwrap().last_sweep = Some(earlier);
+        assert_eq!(send(2, 1), Response::Ok, "the interval has passed");
+        assert_eq!(state.lock().unwrap().total_bytes, 1);
+    }
+
+    /// A sweep that finds nothing expired still starts the interval: while a
+    /// flood is younger than the TTL, the SENDs the cap refuses go through
+    /// every mailbox at most once per [`SWEEP_INTERVAL`], not once each.
+    #[test]
+    fn a_sweep_that_finds_nothing_expired_still_uses_the_interval() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let send = |to: u8, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![to; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(1, 10), Response::Ok);
+        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "nothing expired yet");
+        assert!(state.lock().unwrap().last_sweep.is_some(), "the sweep ran, finding nothing");
+        age_all(&state, 10);
+        assert_eq!(
+            send(2, 1),
+            Response::Error(ErrorCode::Full),
+            "within the interval: no second sweep"
+        );
+        assert_eq!(state.lock().unwrap().total_bytes, 10);
     }
 }

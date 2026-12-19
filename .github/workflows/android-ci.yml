@@ -15,13 +15,23 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The build runs third-party code (the crates' build scripts, the UniFFI
+  # helper, Gradle plugins and Maven dependencies), so its token only reads
+  # (R-69): the right to write to pull requests is in the pr-comment job
+  # below, which runs none of that code. The checkout does not leave the token
+  # in .git/config either; no later step fetches or pushes.
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
+    outputs:
+      failure-log: ${{ steps.failure.outputs.have-log }}
+      failure-errors: ${{ steps.failure.outputs.errors }}
+      failure-tail: ${{ steps.failure.outputs.tail }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
@@ -90,7 +100,13 @@ jobs:
           path: /tmp/build.log
           retention-days: 3
 
-      - name: Post build error to PR
+      # What the pr-comment job posts: the same lines of the build log as
+      # before, handed over as job outputs. Each is cut to 20,000 characters
+      # (a comment holds 65,536). As before, a build that failed before the
+      # APK step wrote /tmp/build.log fails this step too, and nothing is
+      # posted.
+      - name: Excerpt of the build log for the pull-request comment
+        id: failure
         if: failure() && github.event_name == 'pull_request'
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
@@ -103,13 +119,11 @@ jobs:
               .slice(0, 40)
               .join('\n');
             const tail = lines.slice(-30).join('\n');
-            const body = `## 🔴 Android CI — Build Failure\n\n**Errors:**\n\`\`\`\n${errors || '(none matched)'}\n\`\`\`\n\n**Last 30 lines:**\n\`\`\`\n${tail}\n\`\`\``;
-            await github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body
-            });
+            // The cut must not leave half of a two-unit character at the end.
+            const cut = text => text.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, '');
+            core.setOutput('have-log', 'true');
+            core.setOutput('errors', cut(errors));
+            core.setOutput('tail', cut(tail));
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -128,3 +142,37 @@ jobs:
           name: arcium-messenger-androidtest
           path: android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           retention-days: 7
+
+  # The only job whose token may write to pull requests (R-69). It checks
+  # nothing out and runs no code of the build: its one step posts the excerpt
+  # of the build log that the build job handed over. That text comes from the
+  # build, so it is data: it reaches the script through the environment, never
+  # as script text, and every backtick in a run of three or more becomes an
+  # apostrophe, so that the text cannot close the code block it is shown in.
+  # The job itself always runs (only the step is conditional), so that it
+  # reports success rather than "skipped" when there is nothing to post.
+  pr-comment:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post build error to PR
+        if: needs.build.result == 'failure' && github.event_name == 'pull_request' && needs.build.outputs.failure-log == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          LOG_ERRORS: ${{ needs.build.outputs.failure-errors }}
+          LOG_TAIL: ${{ needs.build.outputs.failure-tail }}
+        with:
+          script: |
+            const inert = (text = '') => text.replace(/`{3,}/g, run => "'".repeat(run.length));
+            const errors = inert(process.env.LOG_ERRORS);
+            const tail = inert(process.env.LOG_TAIL);
+            const body = `## 🔴 Android CI — Build Failure\n\n**Errors:**\n\`\`\`\n${errors || '(none matched)'}\n\`\`\`\n\n**Last 30 lines:**\n\`\`\`\n${tail}\n\`\`\``;
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });

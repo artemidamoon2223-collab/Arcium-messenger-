@@ -119,9 +119,11 @@ jobs:
               .slice(0, 40)
               .join('\n');
             const tail = lines.slice(-30).join('\n');
+            // The cut must not leave half of a two-unit character at the end.
+            const cut = text => text.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, '');
             core.setOutput('have-log', 'true');
-            core.setOutput('errors', errors.slice(0, 20000));
-            core.setOutput('tail', tail.slice(0, 20000));
+            core.setOutput('errors', cut(errors));
+            core.setOutput('tail', cut(tail));
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

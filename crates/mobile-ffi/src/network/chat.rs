@@ -1347,10 +1347,12 @@ impl NetworkMessenger {
     /// start for a contact (a session's start, the switch wait's bundle
     /// fetch) and before the second `sync`, whose own budget ends with the
     /// round's. Once it has passed, no such request starts: the contacts not
-    /// reached keep their queued texts and are tried in the next round,
-    /// texts committed in this round are sent by the next round's first
-    /// `sync`, and the report carries the budget line once. The work on
-    /// local state goes on for every contact.
+    /// reached keep their queued texts and are tried again in a later round
+    /// whose first `sync` leaves budget, texts committed in this round are
+    /// sent by a later round's `sync`, and the report carries the budget
+    /// line once. The work on local state goes on for every contact. A
+    /// start that a refusal causes inside a `sync` (`restart_after_refusal`)
+    /// is not checked against the budget.
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();
         if let Err(e) = self.sync_conversations_round(&mut report) {

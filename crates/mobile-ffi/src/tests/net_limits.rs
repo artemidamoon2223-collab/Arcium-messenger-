@@ -422,10 +422,10 @@ fn deliver_all(alice: &Device, others: &[Device]) {
 
 /// Tracker R-67: a `sync_conversations` round has the round budget as a
 /// whole. Past it (here at once: a budget of zero), the round starts no
-/// session and no second `sync`, reports the budget line once (its first
-/// `sync`, cut too, carries the same line), and loses nothing: the next
-/// rounds, within their budget, start the sessions and deliver every text
-/// once.
+/// session and no second `sync`, reports the budget line once (from the
+/// check before its first start: its first `sync` has nothing to cut here),
+/// and loses nothing: the next rounds, within their budget, start the
+/// sessions and deliver every text once.
 #[test]
 fn a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do() {
     use crate::network::chat::ChatSessionState;
@@ -488,28 +488,35 @@ fn a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work() {
     relay.stop();
 }
 
-/// Tracker R-67, the time: every relay answer takes 300 ms, and eight
-/// contacts each need a session started (a GET_BUNDLE each) and their texts
-/// sent. Without a bound on the round as a whole, one round would spend
-/// about 0.3 s per start and two SENDs per contact on top of its first
-/// `sync` (some 9 s here, and about a minute per contact on a relay that
-/// stalls each request to its deadline). With the round budget at 1 s it
-/// ends within its first `sync` plus one start, and reports the budget
-/// line; the later rounds deliver every text.
+/// Tracker R-67, the work: every relay answer takes 300 ms, and eight
+/// contacts each need a session started (a connection and a GET_BUNDLE
+/// each) and their texts sent. Without a bound on the round as a whole, the
+/// round would open a connection for its first `sync`, one for each start
+/// and one for its second `sync` (ten here, about 5 s; about a minute per
+/// contact on a relay that stalls each request to its deadline). With the
+/// round budget at 1 s, starts begin only within that second, after the
+/// first `sync`'s connection opened, and each waits at least 300 ms for its
+/// answer: at most four start, and the budget is gone before the second
+/// `sync`. So at most five connections, and the budget line; the later
+/// rounds deliver every text.
 #[test]
 fn a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, others) = queued_for_all(&addr, 8);
     let slow = slow_relay(&addr, Duration::from_millis(300));
-    let net = NetworkMessenger::new(alice.core.clone(), slow, 0, 2000);
+    let opened = Arc::new(AtomicUsize::new(0));
+    let net = over(&alice, &slow, Direct { opened: Arc::clone(&opened), ..Default::default() });
     net.set_limits(Duration::from_secs(2), Duration::from_secs(1), Duration::from_secs(300));
     let started = Instant::now();
     let r = net.sync_conversations();
     let took = started.elapsed();
     assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "{:?}", r.errors);
+    let opened = opened.load(Ordering::SeqCst);
+    assert!(opened <= 5, "{opened} connections: one per contact");
     assert!(took < Duration::from_secs(5), "took {took:?}");
-    println!("a conversation round over a slow relay with 8 starts due: {took:?}");
+    println!("a conversation round over a slow relay with 8 starts due: {took:?}, {opened} connections");
     drop(net);
     deliver_all(&alice, &others);
     relay.stop();
@@ -552,16 +559,19 @@ fn over(d: &Device, addr: &str, direct: Direct) -> Arc<NetworkMessenger> {
 /// connection waits longer than the whole budget): it reads its mailbox's
 /// first page, sends nothing (not the new session's first message, not the
 /// text), and the round reports the budget line once. With a budget of its
-/// own it would have sent both. The next rounds deliver the text.
+/// own it would have sent both. Its connection is counted, so the test
+/// fails if the second `sync` did not run at all. The next rounds deliver
+/// the text.
 #[test]
 fn the_second_sync_of_a_round_ends_with_the_rounds_budget() {
     use crate::network::chat::{test_hooks, ChatSessionState};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, others) = queued_for_all(&addr, 1);
     let wait = Arc::new(AtomicU64::new(0));
-    let net = over(&alice, &addr, Direct { wait: Arc::clone(&wait), ..Default::default() });
+    let opened = Arc::new(AtomicUsize::new(0));
+    let net = over(&alice, &addr, Direct { wait: Arc::clone(&wait), opened: Arc::clone(&opened) });
     let budget = Duration::from_secs(3);
     net.set_limits(Duration::from_secs(10), budget, Duration::from_secs(300));
     let later = Arc::clone(&wait);
@@ -570,6 +580,7 @@ fn the_second_sync_of_a_round_ends_with_the_rounds_budget() {
     assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
     assert_ne!(net.conversation(others[0].pk.clone()).unwrap().session, ChatSessionState::None, "started");
     assert!(stored_messages(&relay, &others[0]).is_empty(), "nothing sent past the round's budget");
+    assert_eq!(opened.load(Ordering::SeqCst), 3, "the first sync, the start and the second sync");
     drop(net);
     deliver_all(&alice, &others);
     relay.stop();
@@ -597,7 +608,11 @@ fn a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once() {
     alice.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
     let r = alice.net.sync_conversations();
     assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
-    assert!(stored_messages(&relay, &carol).is_empty(), "no start for carol");
+    assert_eq!(
+        alice.net.conversation(carol.pk.clone()).unwrap().session,
+        crate::network::chat::ChatSessionState::None,
+        "no start for carol"
+    );
 
     alice.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
     others.push(carol);

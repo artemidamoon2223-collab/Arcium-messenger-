@@ -271,9 +271,12 @@ impl NetworkMessenger {
             }
             // The recorded handshake can no longer be answered: the
             // prekeys it names rotated or were consumed since. Reported,
-            // and nothing stored for the user: no key was derived, so
-            // neither the handshake nor this message was authenticated
-            // (tracker R-61).
+            // and nothing stored for the user (tracker R-61): the check
+            // authenticates nothing, and a handshake anyone can make
+            // reaches it. (With two instances on one database a genuine
+            // first message can authenticate and still end here, its
+            // commit having lost its precondition on the prekey record:
+            // `docs/NET-MESSAGING.md` section 7.)
             Err(
                 e @ (CoreError::StaleSignedPrekey
                 | CoreError::OneTimePrekeyUnavailable { .. }

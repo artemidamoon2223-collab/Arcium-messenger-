@@ -67,11 +67,11 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// this device first saw that the contact has updated, in either direction
 /// (with no text queued it stays).
 const FLAG_ACCEPT_ONLY: u8 = 4;
-/// A handshake from the peer was refused. No longer set (tracker R-61): a
-/// refused handshake is one nothing authenticated, and whoever can write to
-/// the mailbox in the contact's name can make one, so it must not leave a
-/// stored warning. Still read, shown and cleared: an earlier build may
-/// have stored it.
+/// A handshake from the peer was refused. No longer set (tracker R-61): the
+/// checks that refuse a handshake authenticate nothing, and whoever can
+/// write to the mailbox in the contact's name can make one that is refused,
+/// so a refusal must not leave a stored warning. Still read, shown and
+/// cleared: an earlier build may have stored it.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 /// The contact restarted the session (option B): its first message under a
 /// new handshake replaced the session this device held, and the texts

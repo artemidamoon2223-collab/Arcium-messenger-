@@ -657,6 +657,31 @@ fn a_refused_handshake_leaves_no_stored_warning() {
     }
 }
 
+/// Tracker R-61: a refusal flag an earlier build stored is cleared by a
+/// reset, before any round, also with no session (where a round does not
+/// clear it).
+#[test]
+fn a_refusal_flag_an_earlier_build_stored_is_cleared_by_a_reset() {
+    const FLAG_HANDSHAKE_REFUSED: u8 = 8;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (v, c) = two(&addr, true);
+    meet(&v, &c);
+    round(&[&c, &v]);
+    assert_eq!(session(&v, &c), ChatSessionState::None);
+    v.net.set_flags_for_test(&c.pk, FLAG_HANDSHAKE_REFUSED);
+    assert!(v.net.conversation(c.pk.clone()).unwrap().handshake_refused);
+    round(&[&v]);
+    assert!(
+        v.net.conversation(c.pk.clone()).unwrap().handshake_refused,
+        "a round with no session keeps it"
+    );
+    v.net.reset_session(c.pk.clone()).unwrap();
+    let conv = v.net.conversation(c.pk.clone()).unwrap();
+    assert!(!conv.handshake_refused, "{conv:?}");
+    relay.stop();
+}
+
 /// While a session is held, a round clears the banners of a changed
 /// identity and of a refused handshake (the flags are set here directly).
 #[test]

@@ -989,13 +989,19 @@ deleted and the round reports the refusal.
 
 A refused handshake leaves nothing stored for the user (tracker R-61; Owner
 decision 2026-12-15), here and where a handshake itself is refused
-(**Refusals**, below): nothing authenticated it, and its bytes are public,
-so whoever can write to the mailbox in the contact's name (on a V2 relay
-its operator, on a V1 relay anyone) can make one that is refused. The round
-that refuses it lists `handshake refused: …` among its errors, which is not
-kept. A "could not be accepted" flag stored by an earlier build is still
-shown, until a session with the contact exists, a reset, or the switch to
-version 3.
+(**Refusals**, below): the checks that refuse it authenticate nothing,
+and its bytes are public, so whoever can write to the mailbox in the
+contact's name (on a V2 relay its operator, on a V1 relay anyone) can make
+one that is refused. (With two instances on one database a genuine first
+message can authenticate and still be refused here, section 7; nothing is
+stored then either.) The round lists `handshake refused: …` among its
+errors, which are not kept, except in two cases that need nothing from
+this user: a handshake dropped beside an earlier build's unconfirmed
+session, and one refused beside an established session (`record_restart`);
+those are only counted as dropped. A "could not be accepted" flag stored
+by an earlier build is still shown until a round runs while a session with
+the contact exists, a reset, deleting the contact, or the switch to
+version 3 (on a store that has not switched yet).
 
 **Signed prekey (tracker R-6).** At the start of every round, before the
 bundle is published and before anything is read from the mailbox, the
@@ -1289,7 +1295,7 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 | crash after a rotation committed, or after the relay accepted the rotated bundle and before that was recorded | the next round publishes the same key and records it; there is no second rotation |
 | prekey record unreadable | every round fails at its rotation check, as an export would |
 | device clock wrong | a key's age is the difference between two readings of this device's clock: the one when the relay accepted its bundle, and the one of the current round; it rotates when that is 7 days or more, in either direction (section 8, "Clocks"). A steady offset changes nothing; a step of the clock between the two readings moves the next rotation earlier (forward) or later (back), or makes it due at once when the difference reaches 7 days either way; every early rotation drops the older previous key early (a handshake naming it is refused once and made again); a frozen clock stops rotation by time |
-| two instances on one database (two processes) | maintenance and the publication record read the prekey record again inside their transaction, so it is created once and rotated once. A first message promoted in one instance while the other rotates or records a publication fails its byte-identical precondition on the prekey record: it is deleted, the handshake is flagged as refused, and its retransmission is answered (under the previous key after a rotation). A promotion in the other instance that commits between this instance's maintenance read and its export (maintenance first reads without a transaction, and the export is a separate read) makes the published bundle pair the current signed prekey with the new one-time prekey: until the next round rotates, a handshake under that pair is answered (so a copy of the store holding the current key could replace a second session, section 8), and one read after that rotation is refused once and made again. Production runs one sync loop; the tests use two instances in one process for creation and rotation only, and none runs this interleaving |
+| two instances on one database (two processes) | maintenance and the publication record read the prekey record again inside their transaction, so it is created once and rotated once. A first message promoted in one instance while the other rotates or records a publication fails its byte-identical precondition on the prekey record: it is deleted (nothing is stored for the user, tracker R-61), and its retransmission is answered (under the previous key after a rotation). A promotion in the other instance that commits between this instance's maintenance read and its export (maintenance first reads without a transaction, and the export is a separate read) makes the published bundle pair the current signed prekey with the new one-time prekey: until the next round rotates, a handshake under that pair is answered (so a copy of the store holding the current key could replace a second session, section 8), and one read after that rotation is refused once and made again. Production runs one sync loop; the tests use two instances in one process for creation and rotation only, and none runs this interleaving |
 | going back to a build before signed-prekey rotation | not supported: that build cannot read the prekey record (186 bytes), so every round fails at the bundle export; the record is not overwritten |
 
 ## 8. Not provided

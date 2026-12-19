@@ -113,6 +113,12 @@ fn offline_recipient(addr: &str, n: usize, writers_greater: bool) -> (Device, Ve
         assert!(w.net.sync_conversations().errors.is_empty());
     }
     bob.net.sync_conversations();
+    // A first message refused because another writer's took the one-time
+    // prekey leaves no stored warning (tracker R-61).
+    for w in &writers {
+        let conv = bob.net.conversation(w.pk.clone()).unwrap();
+        assert!(!conv.handshake_refused, "{conv:?}");
+    }
     (bob, writers)
 }
 

@@ -16,7 +16,8 @@ runs:
     # build below uses. Every run restores it; only a push to main saves it,
     # so no pull request writes what a later run reuses. The key is exact (no
     # prefix fallback) and covers rustc, Cargo.lock, the root Cargo.toml (its
-    # profiles) and this file (the NDK version is set here): any change starts
+    # profiles), this file (the NDK version is set here) and the bindgen
+    # helper package with its lockfile: any change starts
     # cold, so a cache entry lives no longer than one of each. Cargo rebuilds
     # what changed: the checkout's files are normally newer than the cached
     # build, so every workspace crate, and every dependency whose version,
@@ -26,7 +27,7 @@ runs:
       shell: bash
       env:
         CARGO_HASH: ${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-        ACTION_HASH: ${{ hashFiles('.github/actions/uniffi-android-bridge/action.yml') }}
+        ACTION_HASH: ${{ hashFiles('.github/actions/uniffi-android-bridge/action.yml', '.github/actions/uniffi-android-bridge/bindgen-helper/**') }}
       run: |
         set -euo pipefail
         test -n "${CARGO_HASH}"
@@ -96,37 +97,18 @@ runs:
         git ls-files --error-unmatch Cargo.lock >/dev/null
         test -s Cargo.lock
 
-        # uniffi version is single-sourced from the workspace lockfile — never
-        # hardcoded — so the bindgen CLI always matches the compiled crate.
-        UNIFFI_VERSION="$(
-          awk '
-            $0 == "name = \"uniffi\"" { found=1; next }
-            found && /^version = / { gsub(/"/, "", $3); print $3; exit }
-          ' Cargo.lock
-        )"
-        test -n "${UNIFFI_VERSION}"
-
-        # Ephemeral uniffi-bindgen matching the locked uniffi version. Its own
-        # lockfile belongs to this scratch helper crate, not to the workspace.
-        HELPER_DIR="${RUNNER_TEMP}/uniffi-bindgen-helper"
-        rm -rf "${HELPER_DIR}" "${RUNNER_TEMP}/uniffi-tools"
-        mkdir -p "${HELPER_DIR}/src"
-        cat > "${HELPER_DIR}/Cargo.toml" <<EOF
-        [package]
-        name = "arcium-uniffi-bindgen-helper"
-        version = "0.1.0"
-        edition = "2021"
-        publish = false
-
-        [[bin]]
-        name = "uniffi-bindgen"
-        path = "src/main.rs"
-
-        [dependencies]
-        uniffi = { version = "=${UNIFFI_VERSION}", features = ["cli"] }
-        EOF
-        printf 'fn main() { uniffi::uniffi_bindgen_main(); }\n' > "${HELPER_DIR}/src/main.rs"
-        cargo generate-lockfile --manifest-path "${HELPER_DIR}/Cargo.toml"
+        # uniffi-bindgen is built from the tracked helper package beside this
+        # file, with its own tracked lockfile (R-70): --locked builds exactly
+        # the recorded crates and fails if the lockfile does not fit the
+        # manifest; nothing is resolved here. The bindgen must match the
+        # compiled crate, so the helper's uniffi must be the root lockfile's:
+        # check_helper_lock.py fails the build if it is not.
+        HELPER_DIR="${GITHUB_ACTION_PATH}/bindgen-helper"
+        git ls-files --error-unmatch \
+          "${HELPER_DIR}/Cargo.toml" "${HELPER_DIR}/Cargo.lock" "${HELPER_DIR}/src/main.rs" >/dev/null
+        python3 "${GITHUB_ACTION_PATH}/check_helper_lock.py" --self-test
+        python3 "${GITHUB_ACTION_PATH}/check_helper_lock.py"
+        rm -rf "${RUNNER_TEMP}/uniffi-tools"
         CARGO_TARGET_DIR="${RUNNER_TEMP}/uniffi-bindgen-target" \
           cargo install --locked --path "${HELPER_DIR}" \
             --root "${RUNNER_TEMP}/uniffi-tools" --bin uniffi-bindgen
@@ -191,7 +173,7 @@ runs:
           SO_PATHS+=("${JNILIBS_BASE}/${abi}/libarcium_core.so")
         done
 
-        git diff --exit-code -- Cargo.lock
+        git diff --exit-code -- Cargo.lock "${HELPER_DIR}/Cargo.lock"
         echo "BRIDGE_INPUTS_READY kotlin=${KOTLIN_FILE} so=${SO_PATHS[*]}"
 
     # After the build succeeded; never on a pull request.

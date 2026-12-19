@@ -131,17 +131,34 @@ jobs:
         run: python3 .github/scripts/check_rustsec_2026_0387.py --self-test
       - name: RUSTSEC-2026-0387 guard (crypto-bigint not in the build graph)
         run: python3 .github/scripts/check_rustsec_2026_0387.py
+      # The uniffi-bindgen helper of the Android bridge action is a package of
+      # its own with its own tracked lockfile (R-70). Its uniffi must be this
+      # workspace's; the Android workflows run the same check before they
+      # build it, and this job runs it on every pull request.
+      - name: uniffi-bindgen helper lockfile checker self-test
+        run: python3 .github/actions/uniffi-android-bridge/check_helper_lock.py --self-test
+      - name: uniffi-bindgen helper lockfile matches the root Cargo.lock
+        run: python3 .github/actions/uniffi-android-bridge/check_helper_lock.py
       # --version pins cargo-audit itself; --locked alone pins only the
       # dependencies of whichever version is newest on crates.io (F-5).
+      # Both tracked lockfiles are audited: the workspace's and the
+      # uniffi-bindgen helper's, whose crates run in CI and write the Kotlin
+      # compiled into the app. cargo-audit reads .cargo/audit.toml from the
+      # directory it runs in; the helper's lockfile is audited from another
+      # one, so the ignores written for the workspace do not apply to it.
       - name: Cargo audit (known CVEs)
         run: |
           cargo install cargo-audit --version 0.22.2 --locked --quiet
           cargo audit --version
           cargo audit --file Cargo.lock
+          test ! -e "${RUNNER_TEMP}/.cargo/audit.toml"
+          (cd "${RUNNER_TEMP}" && cargo audit --file "${GITHUB_WORKSPACE}/.github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock")
       - name: Cargo.lock is tracked and was not rewritten
         run: |
           git ls-files --error-unmatch Cargo.lock
           git diff --exit-code -- Cargo.lock
+          git ls-files --error-unmatch .github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock
+          git diff --exit-code -- .github/actions/uniffi-android-bridge/bindgen-helper/Cargo.lock
       # Last, after every check passed; never on a pull request.
       - name: Save the cargo cache (push to main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-restore.outputs.cache-hit != 'true'

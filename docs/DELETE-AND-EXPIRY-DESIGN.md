@@ -386,7 +386,7 @@ For each outgoing entry the user deletes, **the text is wiped first**:
    `OpenSeqs`.
 2. If a committed message is still in the outbox, it is abandoned (as
    `cancel_text` abandons, `chat.rs:1105-1108`), and `publish_pending`'s
-   check (`cancelled_text`, `chat.rs:1787-1797`; called at
+   check (`cancelled_text`, since renamed `given_up_text`, `chat.rs:1787-1797`; called at
    `outbox.rs:179`) treats Deleted like Cancelled, so a crash between 1
    and 2 never sends it. A copy the relay already holds may still arrive;
    the DELETE covers it.
@@ -496,7 +496,7 @@ change reaches the contact only with the next text.
   until its receipt, GONE, a reset or the give-up period of 5.5 (8 days
   after its commit, by rule б of 7.3), whichever comes first, and is then
   abandoned by the check `publish_pending` already makes for each pending
-  text (`cancelled_text`, `crates/mobile-ffi/src/network/outbox.rs:179`),
+  text (`given_up_text`, formerly `cancelled_text`, `crates/mobile-ffi/src/network/outbox.rs:179`),
   as an Expired entry is in neither `chat-dl` nor `OpenSeqs`; a copy the
   relay already holds may still arrive.
   Without that bound, a text sent to an old build would be retransmitted
@@ -706,7 +706,7 @@ version 2 as corrupt (`chat.rs:439-442` refuses any version but 1).
 
 **Changes a code PR makes beyond new types and records**, to be named in
 its body: the `advance_in` and `OpenSeqs` rules for the final
-states (6.1); `cancelled_text` covering Deleted (6.1); GONE's filter
+states (6.1); `given_up_text` covering Deleted (6.1); GONE's filter
 (5.5); the time-based outbox give-ups, for a DELETE (5.5) and for an
 outgoing timed text whose sender copy expired (7.2), and the re-commit
 rate limit, all new kinds of rule; three new `ChatEntryState` codes in the

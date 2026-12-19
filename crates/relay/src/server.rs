@@ -65,7 +65,12 @@
 //! not encrypted again at rest. Each open connection holds a thread and two
 //! descriptors until it closes, stays idle for 60 s, blocks a write for 60 s
 //! (a client that sends and does not read), or, in V2, has not finished its
-//! TLS handshake within [`RelayConfig::handshake_timeout`]. At most
+//! TLS handshake within [`RelayConfig::handshake_timeout`]. Until a V2
+//! connection has made a valid AUTH, the relay holds at most the first 65
+//! bytes of a request frame (`PRE_AUTH_FRAME`, the length of AUTH; a longer
+//! frame is read and dropped, and refused as it was when it was held), so
+//! such a connection cannot make it hold a frame of [`MAX_FRAME`] (tracker
+//! R-59). At most
 //! [`RelayConfig::max_connections`] are open, and at most
 //! [`RelayConfig::max_connections_per_address`] from one IP address; one
 //! beyond either is closed at once. That bounds what one address can hold,
@@ -715,8 +720,88 @@ fn accept_v2(
     Some((tls, session))
 }
 
+/// The longest request frame a V2 connection without a valid AUTH is
+/// answered for other than by a refusal: AUTH itself, `7 owner(32) tag(32)`.
+/// GET_BUNDLE, the only request answered without AUTH, is shorter, and so is
+/// everything an honest client sends before its AUTH is accepted (the app:
+/// GET_BUNDLE on a connection that makes none, AUTH first on every other).
+const PRE_AUTH_FRAME: usize = 1 + std::mem::size_of::<Key>() + AUTH_LEN;
+
+/// How many bytes of a frame that is not held are read and dropped at a time.
+const DROPPED_AT_A_TIME: usize = 4096;
+
+/// One request frame as [`read_unauthenticated`] returns it.
+enum Frame {
+    /// The whole body.
+    Whole(Vec<u8>),
+    /// A body of `len` bytes, more than [`PRE_AUTH_FRAME`]: only its first
+    /// bytes. The rest was read and dropped.
+    Long { head: [u8; PRE_AUTH_FRAME], len: usize },
+}
+
+/// Reads one request frame of a V2 connection without a valid AUTH: as
+/// [`read_frame`] does, except that of a body longer than [`PRE_AUTH_FRAME`]
+/// it holds only the first [`PRE_AUTH_FRAME`] bytes, and reads the rest into
+/// a fixed buffer that it drops. So what such a connection makes the relay
+/// hold for a frame does not grow with the length the frame announces, up to
+/// [`MAX_FRAME`] before (tracker R-59). The whole frame is still read, so
+/// the next one starts where it would have.
+fn read_unauthenticated(r: &mut impl Read) -> Result<Option<Frame>, ProtocolError> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(ProtocolError::TooLarge(len));
+    }
+    if len <= PRE_AUTH_FRAME {
+        let mut body = vec![0u8; len];
+        r.read_exact(&mut body)?;
+        return Ok(Some(Frame::Whole(body)));
+    }
+    let mut head = [0u8; PRE_AUTH_FRAME];
+    r.read_exact(&mut head)?;
+    let mut dropped = [0u8; DROPPED_AT_A_TIME];
+    let mut left = len - PRE_AUTH_FRAME;
+    while left > 0 {
+        let n = left.min(dropped.len());
+        r.read_exact(&mut dropped[..n])?;
+        left -= n;
+    }
+    Ok(Some(Frame::Long { head, len }))
+}
+
+/// The answer to a frame of `len` bytes that [`read_unauthenticated`] did
+/// not hold, from its first bytes: the answer the relay gave when it read
+/// such a frame whole. Without a valid AUTH, [`Session::screen`] answers
+/// every PUT_BUNDLE, SEND and DELETE with UNAUTHORIZED, whatever it carries,
+/// and a frame that does not decode is BAD_REQUEST. Of the frames longer
+/// than [`PRE_AUTH_FRAME`], those that decode (`crate::protocol`) are: a
+/// PUT_BUNDLE or SEND, which is its operation byte, a key and any bytes; and
+/// a DELETE, `5 recipient(32) count(2) seq(8)*`, with exactly `count`
+/// numbers. GET_BUNDLE, FETCH, FETCH_AFTER and AUTH frames have one length
+/// each, none above [`PRE_AUTH_FRAME`].
+fn refuse_unread(head: &[u8; PRE_AUTH_FRAME], len: usize, config: &RelayConfig) -> Response {
+    let op = match head[0] {
+        1 => "PUT_BUNDLE",
+        3 => "SEND",
+        5 if len == 35 + 8 * usize::from(u16::from_be_bytes([head[33], head[34]])) => "DELETE",
+        _ => return Response::Error(ErrorCode::BadRequest),
+    };
+    log(config, || {
+        let key: Key = head[1..33].try_into().expect("32 bytes");
+        format!("{op} of {len} bytes for={} refused unread: no valid AUTH", short(&key))
+    });
+    Response::Error(ErrorCode::Unauthorized)
+}
+
 /// Answers requests until the connection closes or the relay stops. With a
-/// `session` (V2), every request passes [`Session::screen`] first.
+/// `session` (V2), every request passes [`Session::screen`] first, and until
+/// the session holds a valid AUTH a frame is read by [`read_unauthenticated`].
+/// V1, and V2 after a valid AUTH, read every frame whole.
 fn requests(
     mut stream: impl Read + Write,
     state: &Mutex<State>,
@@ -725,24 +810,28 @@ fn requests(
     mut session: Option<Session<'_>>,
 ) {
     while !stop.load(Ordering::SeqCst) {
-        let body = match read_frame(&mut stream) {
-            Ok(Some(b)) => b,
-            _ => return,
+        let frame = match &session {
+            Some(s) if !matches!(s.auth, Auth::Owner(_)) => read_unauthenticated(&mut stream),
+            _ => read_frame(&mut stream).map(|body| body.map(Frame::Whole)),
         };
-        let response = match Request::decode(&body) {
-            Ok(req) => match session.as_mut().and_then(|s| s.screen(&req, config)) {
-                Some(answer) => answer,
-                None => match handle(req, state, config) {
-                    Ok(r) => r,
-                    // Not committed, so not answered: the client sees the
-                    // connection close and retries, as after a lost answer.
-                    Err(e) => {
-                        eprintln!("relay: request not stored, closing the connection: {e}");
-                        return;
-                    }
+        let response = match frame {
+            Ok(Some(Frame::Whole(body))) => match Request::decode(&body) {
+                Ok(req) => match session.as_mut().and_then(|s| s.screen(&req, config)) {
+                    Some(answer) => answer,
+                    None => match handle(req, state, config) {
+                        Ok(r) => r,
+                        // Not committed, so not answered: the client sees the
+                        // connection close and retries, as after a lost answer.
+                        Err(e) => {
+                            eprintln!("relay: request not stored, closing the connection: {e}");
+                            return;
+                        }
+                    },
                 },
+                Err(_) => Response::Error(ErrorCode::BadRequest),
             },
-            Err(_) => Response::Error(ErrorCode::BadRequest),
+            Ok(Some(Frame::Long { head, len })) => refuse_unread(&head, len, config),
+            _ => return,
         };
         if write_frame(&mut stream, &response.encode()).is_err() {
             return;
@@ -1891,5 +1980,278 @@ mod tests {
             "within the interval: no second sweep"
         );
         assert_eq!(state.lock().unwrap().total_bytes, 10);
+    }
+
+    /// An in-memory connection for [`requests`]: it reads `input` and writes
+    /// its answers to `output`. `longest_read` is the longest read asked of
+    /// it at once: a reader that holds a whole frame asks for all of it.
+    struct Wire {
+        input: io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+        longest_read: usize,
+    }
+
+    impl Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.longest_read = self.longest_read.max(buf.len());
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Wire {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What [`requests`] answers to the request bodies `frames`, in order,
+    /// on a V2 connection whose session starts as `auth` (`None`: on a V1
+    /// connection), and the longest read it asked of the connection at once.
+    fn served(state: &Mutex<State>, auth: Option<Auth>, frames: &[Vec<u8>]) -> (Vec<Vec<u8>>, usize) {
+        let mut input = Vec::new();
+        for frame in frames {
+            write_frame(&mut input, frame).unwrap();
+        }
+        let mut wire = Wire {
+            input: io::Cursor::new(input),
+            output: Vec::new(),
+            longest_read: 0,
+        };
+        let auth_sk = StaticSecret::from([9; 32]);
+        let session = auth.map(|auth| Session {
+            auth_sk: &auth_sk,
+            challenge: [7; CHALLENGE_LEN],
+            exporter: Zeroizing::new([8; AUTH_LEN]),
+            auth,
+        });
+        requests(&mut wire, state, &RelayConfig::default(), &AtomicBool::new(false), session);
+        let mut output = wire.output.as_slice();
+        let mut answers = Vec::new();
+        while let Some(answer) = read_frame(&mut output).unwrap() {
+            answers.push(answer);
+        }
+        (answers, wire.longest_read)
+    }
+
+    fn unauthorized() -> Vec<u8> {
+        Response::Error(ErrorCode::Unauthorized).encode()
+    }
+
+    /// The limit is what an honest client sends before its AUTH is accepted:
+    /// AUTH itself, and the shorter GET_BUNDLE.
+    #[test]
+    fn the_frame_limit_before_auth_is_the_length_of_auth() {
+        let auth = Request::Auth {
+            owner: [1; 32],
+            tag: [2; AUTH_LEN],
+        };
+        assert_eq!(auth.encode().len(), PRE_AUTH_FRAME);
+        assert!(Request::GetBundle { owner: [1; 32] }.encode().len() < PRE_AUTH_FRAME);
+    }
+
+    /// Tracker R-59: a V2 connection without a valid AUTH (none yet, or a
+    /// refused one) cannot make the relay hold a long frame. The largest
+    /// SEND, PUT_BUNDLE and DELETE frames are answered UNAUTHORIZED as
+    /// before, but read a fixed buffer at a time, and the request after them
+    /// is read where it starts.
+    #[test]
+    fn without_a_valid_auth_a_long_frame_is_refused_unread() {
+        for auth in [Auth::None, Auth::Refused] {
+            let state = Mutex::new(State {
+                next_seq: 1,
+                ..State::default()
+            });
+            let frames = [
+                Request::Send {
+                    recipient: [2; 32],
+                    envelope: vec![3; MAX_ENVELOPE],
+                }
+                .encode(),
+                Request::PutBundle {
+                    owner: [2; 32],
+                    bundle: vec![4; MAX_FRAME - 33],
+                }
+                .encode(),
+                Request::Delete {
+                    recipient: [2; 32],
+                    seqs: vec![5; usize::from(u16::MAX)],
+                }
+                .encode(),
+                Request::GetBundle { owner: [2; 32] }.encode(),
+            ];
+            assert_eq!(frames[1].len(), MAX_FRAME, "the longest frame there is");
+            let (answers, longest_read) = served(&state, Some(auth), &frames);
+            assert_eq!(
+                answers,
+                [unauthorized(), unauthorized(), unauthorized(), Response::NotFound.encode()],
+                "{auth:?}"
+            );
+            assert!(
+                longest_read <= DROPPED_AT_A_TIME,
+                "{auth:?}: a read of {longest_read} bytes at once"
+            );
+            let s = state.lock().unwrap();
+            assert!(s.mailboxes.is_empty() && s.bundles.is_empty(), "{auth:?}: nothing stored");
+        }
+    }
+
+    /// What the relay answered to `body` when it read every frame whole, on
+    /// a connection whose session is `auth`: decoded, then screened.
+    fn answered_whole(body: &[u8], auth: Auth) -> Vec<u8> {
+        let auth_sk = StaticSecret::from([9; 32]);
+        let mut session = Session {
+            auth_sk: &auth_sk,
+            challenge: [7; CHALLENGE_LEN],
+            exporter: Zeroizing::new([8; AUTH_LEN]),
+            auth,
+        };
+        match Request::decode(body) {
+            Ok(req) => session
+                .screen(&req, &RelayConfig::default())
+                .expect("without a valid AUTH only GET_BUNDLE is handled, and it is short"),
+            Err(_) => Response::Error(ErrorCode::BadRequest),
+        }
+        .encode()
+    }
+
+    /// A frame that is refused unread gets the answer it got when the relay
+    /// read it whole, decoded it and screened it: for every operation byte,
+    /// known or not, at lengths around the limit and well above it, and for
+    /// DELETE with a count that fits the frame's length and with counts
+    /// that do not.
+    #[test]
+    fn a_frame_refused_unread_gets_the_answer_it_got_when_read_whole() {
+        let mut frames = Vec::new();
+        for op in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 255] {
+            for len in [PRE_AUTH_FRAME + 1, 67, 68, 75, 99, 100, 8227, 35 + 8 * 65535] {
+                // The count a DELETE of this length carries, if any, and
+                // counts that do not fit it.
+                let exact = (len - 35) / 8;
+                for count in [0, 4, exact - 1, exact, exact + 1, 65535] {
+                    let mut body = vec![0xab; len];
+                    body[0] = op;
+                    body[33..35].copy_from_slice(&u16::try_from(count.min(65535)).unwrap().to_be_bytes());
+                    frames.push(body);
+                }
+            }
+        }
+        let decoded = |op: u8| {
+            frames
+                .iter()
+                .filter(|body| body[0] == op && Request::decode(body).is_ok())
+                .count()
+        };
+        assert!(decoded(1) > 0 && decoded(3) > 0 && decoded(5) > 0, "frames that decode");
+        assert!(
+            frames.iter().any(|body| body[0] == 5 && Request::decode(body).is_err()),
+            "and DELETE frames that do not"
+        );
+        for auth in [Auth::None, Auth::Refused] {
+            let state = Mutex::new(State::default());
+            let (answers, longest_read) = served(&state, Some(auth), &frames);
+            assert!(longest_read <= DROPPED_AT_A_TIME, "{auth:?}: none of them was held");
+            assert_eq!(answers.len(), frames.len());
+            for (body, answer) in frames.iter().zip(&answers) {
+                assert_eq!(
+                    answer,
+                    &answered_whole(body, auth),
+                    "{auth:?}: operation {} in a frame of {} bytes",
+                    body[0],
+                    body.len()
+                );
+            }
+        }
+    }
+
+    /// After a valid AUTH the connection's frames are read whole and
+    /// handled as before, up to the largest envelope and bundle; a long
+    /// frame sent before it did not use up the one AUTH.
+    #[test]
+    fn after_a_valid_auth_long_frames_are_read_whole_and_handled() {
+        let owner_sk = StaticSecret::from([1; 32]);
+        let owner = x25519_dalek::PublicKey::from(&owner_sk).to_bytes();
+        let relay_auth_pk = x25519_dalek::PublicKey::from(&StaticSecret::from([9; 32]));
+        let shared = owner_sk.diffie_hellman(&relay_auth_pk).to_bytes();
+        let tag = crate::auth::auth_tag(&shared, &[7; CHALLENGE_LEN], &[8; AUTH_LEN], &owner).unwrap();
+        let mut envelope = vec![6; MAX_ENVELOPE];
+        envelope[ENVELOPE_SENDER].copy_from_slice(&owner);
+        let send = Request::Send {
+            recipient: [2; 32],
+            envelope: envelope.clone(),
+        }
+        .encode();
+        let frames = [
+            send.clone(),
+            Request::Auth { owner, tag }.encode(),
+            send.clone(),
+            Request::PutBundle {
+                owner,
+                bundle: vec![4; MAX_BUNDLE],
+            }
+            .encode(),
+        ];
+        let state = Mutex::new(State {
+            next_seq: 1,
+            ..State::default()
+        });
+        let (answers, longest_read) = served(&state, Some(Auth::None), &frames);
+        let ok = Response::Ok.encode();
+        assert_eq!(answers, [unauthorized(), ok.clone(), ok.clone(), ok]);
+        assert_eq!(longest_read, send.len(), "read whole, at once");
+        let s = state.lock().unwrap();
+        let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
+        assert_eq!(stored, [&envelope]);
+        assert_eq!(s.bundles[&owner], vec![4; MAX_BUNDLE]);
+    }
+
+    /// A V1 connection has no AUTH and no limit before it: its frames are
+    /// read whole and handled as before, whatever their length.
+    #[test]
+    fn a_v1_connection_reads_every_frame_whole() {
+        let envelope = vec![6; MAX_ENVELOPE];
+        let frames = [
+            Request::Send {
+                recipient: [2; 32],
+                envelope: envelope.clone(),
+            }
+            .encode(),
+            Request::PutBundle {
+                owner: [2; 32],
+                bundle: vec![4; MAX_BUNDLE],
+            }
+            .encode(),
+            // Refused for its size by `handle`, which is given all of it.
+            Request::PutBundle {
+                owner: [3; 32],
+                bundle: vec![4; MAX_FRAME - 33],
+            }
+            .encode(),
+            Request::Delete {
+                recipient: [5; 32],
+                seqs: vec![5; usize::from(u16::MAX)],
+            }
+            .encode(),
+        ];
+        let state = Mutex::new(State {
+            next_seq: 1,
+            ..State::default()
+        });
+        let (answers, longest_read) = served(&state, None, &frames);
+        let ok = Response::Ok.encode();
+        assert_eq!(
+            answers,
+            [ok.clone(), ok.clone(), Response::Error(ErrorCode::TooLarge).encode(), ok]
+        );
+        assert_eq!(longest_read, MAX_FRAME, "read whole, at once");
+        let s = state.lock().unwrap();
+        let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
+        assert_eq!(stored, [&envelope]);
+        assert_eq!(s.bundles[&[2u8; 32]], vec![4; MAX_BUNDLE]);
+        assert!(!s.bundles.contains_key(&[3u8; 32]));
     }
 }

@@ -48,6 +48,25 @@ mod tests {
         seq_of(relay, to, &envelope)
     }
 
+    /// Tracker R-59 limits only what a V2 relay holds before AUTH. A V1
+    /// relay has no AUTH: over TCP it stores the largest envelope and bundle
+    /// and answers the longest DELETE from a fresh connection, as before.
+    #[test]
+    fn a_v1_relay_takes_long_frames_from_a_fresh_connection() {
+        let relay = start(RelayConfig::default());
+        let bob = [2u8; 32];
+        let largest = vec![7u8; MAX_ENVELOPE];
+        conn(&relay).send(bob, largest.clone()).unwrap();
+        conn(&relay).put_bundle(bob, vec![1; MAX_BUNDLE]).unwrap();
+        let seq = seq_of(&relay, bob, &largest);
+        let mut many: Vec<u64> = (0..u64::from(u16::MAX) - 1).collect();
+        many.push(seq);
+        conn(&relay).delete(bob, many).unwrap();
+        assert!(relay.stored(&bob).is_empty(), "the longest DELETE was handled");
+        assert_eq!(conn(&relay).get_bundle(bob).unwrap(), Some(vec![1; MAX_BUNDLE]));
+        relay.stop();
+    }
+
     #[test]
     fn mailboxes_store_until_deleted_and_dedup_identical_envelopes() {
         let relay = start(RelayConfig::default());

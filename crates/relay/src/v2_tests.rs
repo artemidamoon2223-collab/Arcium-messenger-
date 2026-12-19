@@ -190,6 +190,44 @@ fn without_auth_only_get_bundle_is_answered() {
     relay.stop();
 }
 
+/// Tracker R-59, over real TLS: before AUTH the relay refuses long frames
+/// without holding them, and the connection goes on in step: the largest
+/// SEND and PUT_BUNDLE and a long DELETE are answered UNAUTHORIZED, the
+/// requests after them are answered as ever, the one AUTH is still accepted,
+/// and after it the same SEND is stored. Likewise after a refused AUTH.
+#[test]
+fn long_frames_before_auth_are_refused_and_the_connection_goes_on() {
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(RelayConfig::default(), &keys);
+    let (bob, carol, mallory) = (identity(2), identity(4), identity(3));
+    let largest = env(&carol, &vec![7; MAX_ENVELOPE - 37]);
+    assert_eq!(largest.len(), MAX_ENVELOPE);
+    let long_bundle = vec![1; MAX_FRAME - 33];
+    let many: Vec<u64> = (0..u64::from(u16::MAX)).collect();
+
+    let mut c = conn(&addr);
+    assert!(unauthorized(c.send(bob.pk, largest.clone())));
+    assert!(unauthorized(c.put_bundle(carol.pk, long_bundle.clone())));
+    assert!(unauthorized(c.delete(bob.pk, many.clone())));
+    assert_eq!(c.get_bundle(bob.pk).unwrap(), None);
+    assert!(relay.stored(&bob.pk).is_empty(), "nothing stored");
+    c.authenticate(carol.pk, dh(&carol.sk)).unwrap();
+    c.send(bob.pk, largest.clone()).unwrap();
+    c.put_bundle(carol.pk, vec![1; MAX_BUNDLE]).unwrap();
+    assert_eq!(relay.stored(&bob.pk).len(), 1);
+    assert_eq!(relay.stored(&bob.pk)[0].1, largest);
+    assert_eq!(c.get_bundle(carol.pk).unwrap(), Some(vec![1; MAX_BUNDLE]));
+
+    let mut refused = conn(&addr);
+    assert!(unauthorized(refused.authenticate(carol.pk, dh(&mallory.sk))));
+    assert!(unauthorized(refused.send(bob.pk, largest.clone())));
+    assert!(unauthorized(refused.put_bundle(carol.pk, long_bundle)));
+    assert!(unauthorized(refused.delete(bob.pk, many)));
+    assert_eq!(refused.get_bundle(carol.pk).unwrap(), Some(vec![1; MAX_BUNDLE]));
+    assert_eq!(relay.stored(&bob.pk).len(), 1, "nothing more stored");
+    relay.stop();
+}
+
 /// R-9: a SEND is stored only from a connection that made a valid AUTH, and
 /// only for an envelope that names that owner as its sender. Anyone else's
 /// SEND is answered UNAUTHORIZED before the mailbox is looked at: it stores

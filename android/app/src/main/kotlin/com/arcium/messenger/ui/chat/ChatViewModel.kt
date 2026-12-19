@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.arcium.messenger.ArciumApp
 import com.arcium.messenger.messaging.RelayLink
-import com.arcium.messenger.ui.peerKeyOrNull
+import com.arcium.messenger.ui.hexToBytes
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,12 +33,6 @@ data class ChatState(
         "ChatState(conversation=$conversation, entries=$entries, link=$link, " +
             "input=<redacted>, sending=$sending, error=$error)"
 }
-
-/**
- * Shown, with nothing read or sent, when the route names no contact key
- * (`peerKeyOrNull`; tracker R-57).
- */
-internal const val NO_CONTACT_ERROR = "This conversation cannot be opened: it names no contact."
 
 /** Prefix of the error a failed reload shows; a later successful one clears it. */
 internal const val READ_ERROR_PREFIX = "Could not read the conversation: "
@@ -129,12 +123,7 @@ internal fun loadWindow(count: Int, fetch: (before: ULong?, limit: UInt) -> List
 class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
 
     private val service = ArciumApp.messenger
-    /**
-     * The contact's key from the route; null when the route does not hold
-     * one (tracker R-57). Then the screen shows [NO_CONTACT_ERROR] and
-     * nothing is read or sent.
-     */
-    private val peer: ByteArray? = peerKeyOrNull(savedState.get<String>("peer"))
+    private val peer: ByteArray = checkNotNull(savedState.get<String>("peer")).hexToBytes()
 
     private val _state = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = _state
@@ -157,18 +146,13 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     private var deleting = false
 
     init {
-        if (peer == null) {
-            _state.value = ChatState(error = NO_CONTACT_ERROR)
-        } else {
-            viewModelScope.launch { service.revision.collect { reload() } }
-            viewModelScope.launch {
-                service.link.collect { _state.value = _state.value.copy(link = it) }
-            }
+        viewModelScope.launch { service.revision.collect { reload() } }
+        viewModelScope.launch {
+            service.link.collect { _state.value = _state.value.copy(link = it) }
         }
     }
 
     private suspend fun reload() {
-        val peer = peer ?: return
         if (deleted) return
         try {
             val (conversation, entries) = service.call { m ->
@@ -210,7 +194,6 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     }
 
     private fun record(text: String, id: ByteArray, clearInput: Boolean) {
-        val peer = peer ?: return
         _state.value = _state.value.copy(sending = true, error = null)
         viewModelScope.launch {
             try {
@@ -242,7 +225,6 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * `publish_pending` abandons a cancelled text instead).
      */
     fun cancel(entry: ChatEntry) {
-        val peer = peer ?: return
         viewModelScope.launch {
             try {
                 service.callBetweenRounds { it.cancelText(peer, entry.appId) }
@@ -263,7 +245,6 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * it is given up. The next round starts the new one.
      */
     fun resetSession() {
-        val peer = peer ?: return
         viewModelScope.launch {
             try {
                 service.callBetweenRounds { it.resetSession(peer) }
@@ -275,7 +256,6 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     }
 
     fun resolveConflict() {
-        val peer = peer ?: return
         viewModelScope.launch {
             try {
                 service.call { it.resolveSessionConflict(peer) }
@@ -296,7 +276,6 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     fun deleteContact(onDeleted: () -> Unit) {
         // Called on the main thread: a second tap while one delete is in
         // flight, or after it succeeded, does nothing, so onDeleted runs once.
-        val peer = peer ?: return
         if (deleting || deleted) return
         deleting = true
         viewModelScope.launch {

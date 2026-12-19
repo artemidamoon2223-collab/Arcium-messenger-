@@ -1,7 +1,5 @@
 package com.arcium.messenger
 
-import android.content.Context
-import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -21,15 +19,6 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        // This activity is exported (the launcher's), so any app on the phone
-        // can start it, with any data and extras. The app reads none of them,
-        // but the navigation library does: its own deep-link extras, and the
-        // data matched against the routes, either of which would open a chat
-        // with whatever key the other app chose (tracker R-57). So the intent
-        // is replaced by the launcher's own, before anything reads it. Runs
-        // on every creation, also when the system recreates the activity
-        // with the intent it was first started with.
-        intent = launcherIntent(this)
         super.onCreate(savedInstanceState)
         // Keeps conversations out of screenshots, screen recordings and the
         // recent-apps preview (tracker R-18 a). The user cannot screenshot
@@ -59,16 +48,5 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    companion object {
-        /**
-         * What the launcher sends: this activity, `MAIN`, `LAUNCHER`, and no
-         * data or extras.
-         */
-        fun launcherIntent(context: Context): Intent =
-            Intent(context, MainActivity::class.java)
-                .setAction(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
     }
 }

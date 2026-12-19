@@ -74,7 +74,21 @@ jobs:
       - name: Build debug APK
         id: build
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log; exit ${PIPESTATUS[0]}
+        run: |
+          { echo 'error: R-69 mutation, three backticks follow ``` and five `````'; ./gradlew assembleDebug noSuchTaskR69Mutation --no-daemon --stacktrace; } 2>&1 | tee /tmp/build.log; exit ${PIPESTATUS[0]}
+
+      # TEST ONLY: what the build job's own token and checkout can do.
+      - name: TEST ONLY - the build job's token cannot comment, the checkout kept no credentials
+        if: always() && github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+          URL: ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          code=$(curl -sS -o /tmp/comment-answer.json -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.github+json' "$URL" -d '{"body":"TEST ONLY: posted with the build job token (this must not appear)"}')
+          echo "BUILD_JOB_TOKEN_COMMENT_HTTP=$code"
+          cat /tmp/comment-answer.json
+          echo "PERSISTED_CREDENTIAL_LINES=$(git config --get-regexp 'extraheader|credential' | wc -l)"
+          test "$code" = 403
 
       # Compiles and packages src/androidTest. This is a compile/package gate
       # only — it does NOT execute the instrumentation tests, which needs a

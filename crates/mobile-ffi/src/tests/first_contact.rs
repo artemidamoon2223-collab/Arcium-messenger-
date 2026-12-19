@@ -874,6 +874,36 @@ fn deleting_a_contact_keeps_the_refusals_queued_for_others() {
     relay.stop();
 }
 
+/// The restart on a refusal clears the conflict flag and only it (D-441,
+/// mutant `restart_after_refusal`'s `&= !FLAG_CONFLICT` → `&= FLAG_CONFLICT`):
+/// with a conflict and a notice of the contact's restart set when the
+/// refusal arrives, the new session awaits the contact, not a resolution,
+/// and the notice stays until the user writes.
+#[test]
+fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_other_flags() {
+    const FLAG_CONFLICT: u8 = 16;
+    const FLAG_PEER_RESET: u8 = 32;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    carol.net.sync_conversations();
+    bob.net.sync_conversations();
+    assert_eq!(refusals_for(&relay, carol), 1, "Bob refused Carol's handshake");
+    let dead = handshake_of(carol, &bob).unwrap();
+    carol.net.set_flags_for_test(&bob.pk, FLAG_CONFLICT | FLAG_PEER_RESET);
+    let r = carol.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_ne!(handshake_of(carol, &bob), Some(dead), "Carol started again");
+    let c = carol.net.conversation(bob.pk.clone()).unwrap();
+    assert_eq!(c.session, ChatSessionState::AwaitingPeer, "the conflict is cleared");
+    assert!(c.peer_reset, "the other flags stay: {c:?}");
+    relay.stop();
+}
+
 /// A writer whose first message was refused starts again on the refusal,
 /// and its conversation raises no banner: it is not told of a changed
 /// identity, a refused handshake or a reset by the contact.

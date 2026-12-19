@@ -471,6 +471,34 @@ mod tests {
 
     /// Every read succeeds well within the idle timeout, so only the request
     /// deadline ends the request.
+    /// The TCP stream's write timeout is the one the connection sets through
+    /// [`RelayStream`] before every write: a write to a peer that reads
+    /// nothing fails once it runs out, instead of blocking (mutant
+    /// `client.rs:178`, D-441). 64 MiB is far more than both loopback
+    /// buffers hold, so the write blocks.
+    #[test]
+    fn a_write_the_peer_does_not_read_fails_at_the_write_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut stream: Box<dyn RelayStream> = Box::new(TcpStream::connect(addr).unwrap());
+        let (_unread, _) = listener.accept().unwrap();
+        RelayStream::set_write_timeout(&mut *stream, Some(Duration::from_millis(200))).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let written = stream.write_all(&vec![0u8; 64 << 20]);
+            let _ = done.send((written.map_err(|e| e.kind()), started.elapsed()));
+        });
+        let (written, took) = result
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the write blocked past its timeout");
+        assert!(
+            matches!(written, Err(io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            "{written:?}"
+        );
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
     #[test]
     fn a_trickled_response_fails_at_the_request_deadline() {
         let addr = trickling(Duration::from_millis(20));

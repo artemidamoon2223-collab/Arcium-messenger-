@@ -804,8 +804,9 @@ fn refuse_unread(head: &[u8; PRE_AUTH_FRAME], len: usize, config: &RelayConfig) 
 /// `session` (V2), until the session holds a valid AUTH a frame is read by
 /// [`read_unauthenticated`]; a frame it kept whole passes [`Session::screen`]
 /// before [`handle`], and a longer one is answered by [`refuse_unread`]
-/// (the answer `screen` gave it). After a valid AUTH every request passes
-/// `screen` first. V1 reads every frame whole and has no `screen`.
+/// (the answer decoding and `screen` gave it). After a valid AUTH every
+/// request passes `screen` first. V1 reads every frame whole and has no
+/// `screen`.
 fn requests(
     mut stream: impl Read + Write,
     state: &Mutex<State>,
@@ -2116,13 +2117,14 @@ mod tests {
     #[test]
     fn a_frame_announcing_more_than_max_frame_closes_the_connection() {
         let get_bundle = Request::GetBundle { owner: [2; 32] }.encode();
-        for (over, sent) in [(MAX_FRAME + 1, MAX_FRAME + 1), (MAX_FRAME + 1000, MAX_FRAME + 1000), (u32::MAX as usize, 100)] {
+        let cases = [(MAX_FRAME + 1, MAX_FRAME + 1), (MAX_FRAME + 1000, MAX_FRAME + 1000), (u32::MAX as usize, 100)];
+        for (over, sent) in cases {
             let mut input = Vec::new();
             write_frame(&mut input, &get_bundle).unwrap();
             input.extend_from_slice(&u32::try_from(over).unwrap().to_be_bytes());
             input.extend_from_slice(&vec![0; sent]);
             write_frame(&mut input, &get_bundle).unwrap();
-            for auth in [Some(Auth::None), Some(Auth::Refused), None] {
+            for auth in [Some(Auth::None), Some(Auth::Refused), Some(Auth::Owner([1; 32])), None] {
                 let state = Mutex::new(State::default());
                 let (answers, _) = served_raw(&state, auth, input.clone());
                 assert_eq!(answers, [Response::NotFound.encode()], "{auth:?}, {over} bytes announced");

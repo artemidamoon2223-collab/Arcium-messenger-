@@ -1020,6 +1020,41 @@ fn with_no_text_queued_the_switch_wait_fetches_nothing() {
     relay.stop();
 }
 
+/// Tracker R-67: past the round budget of a `sync_conversations` round (here
+/// a budget of zero), the switch wait fetches nothing, records nothing and
+/// reports the budget line once; the next round within its budget asks the
+/// relay for the contact's bundle. (A proxy in front of the relay notes a
+/// GET_BUNDLE.)
+#[test]
+fn past_the_round_budget_the_switch_wait_fetches_nothing() {
+    use crate::network::BUDGET_EXHAUSTED;
+    use std::time::Duration;
+    const GET_BUNDLE: u8 = 2;
+    let relay = start_relay();
+    let proxy = Proxy::start(&relay.addr().to_string());
+    let (greater, smaller) = queued(&proxy.addr);
+    greater.net.delete_contact(smaller.pk.clone()).unwrap();
+    greater
+        .net
+        .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+        .unwrap();
+    rounds(&[&greater], 1); // its version-3 bundle on the relay
+    proxy.arm(GET_BUNDLE, Cut::Refuse);
+    set_now(&[&smaller], two_days_on());
+    smaller.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
+    let r = smaller.net.sync_conversations();
+    assert_eq!(r.errors, [BUDGET_EXHAUSTED]);
+    assert!(!proxy.fired(), "no bundle fetched");
+    assert_eq!(seen_record(&smaller, &greater), None, "nothing recorded");
+    assert_eq!(session(&smaller, &greater), ChatSessionState::AwaitingPeerSession);
+
+    smaller.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    let r = smaller.net.sync_conversations();
+    assert!(proxy.fired(), "the bundle was asked for");
+    assert!(r.errors.iter().any(|e| e.contains("checking whether the contact updated")), "{:?}", r.errors);
+    relay.stop();
+}
+
 /// The write that lifts the switch's wait reads the flags again (review
 /// finding F4): when a conflict resolution's wait replaced the switch's
 /// between the check and the write, that wait stays.

@@ -19,13 +19,13 @@
 //!   nothing about the peer.
 
 use std::collections::HashSet;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use core_storage::{StorageError, StoreTransaction};
 use zeroize::Zeroizing;
 
 use super::wire::client_id;
-use super::{crash_point, handle_of, peer_key, NetworkMessenger, SyncReport, TextState};
+use super::{crash_point, handle_of, peer_key, Budget, NetworkMessenger, SyncReport, TextState, BUDGET_EXHAUSTED};
 use crate::messaging_api::SendResult;
 use core_protocol::durable::SideWrite;
 use crate::contacts::{contact_card_fingerprint, contact_key};
@@ -1342,6 +1342,21 @@ impl NetworkMessenger {
     /// during that pass (for a session the first `sync` accepted) waits for
     /// the next round. Failures are
     /// listed in the report; nothing local is lost.
+    ///
+    /// The round as a whole has one round budget (`ROUND_BUDGET`, tracker
+    /// R-67): that of its first `sync`, counted from when that `sync`'s
+    /// connection is open (so Tor's first start does not use it up), or
+    /// from the round's start if it opened none. After the first `sync`,
+    /// the budget is checked before every relay request the round would
+    /// start for a contact (a session's start, the switch wait's bundle
+    /// fetch) and before the second `sync`, whose own budget ends with the
+    /// round's. Once it has passed, no such request starts: the contacts not
+    /// reached keep their queued texts and are tried again in a later round
+    /// whose first `sync` leaves budget, texts committed in this round are
+    /// sent by a later round's `sync`, and the report carries the budget
+    /// line once. The work on local state goes on for every contact. A
+    /// start that a refusal causes inside a `sync` (`restart_after_refusal`)
+    /// is not checked against the budget.
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();
         if let Err(e) = self.sync_conversations_round(&mut report) {
@@ -1386,6 +1401,7 @@ fn merge(into: &mut SyncReport, r: SyncReport) {
 impl NetworkMessenger {
     fn sync_conversations_round(&self, report: &mut SyncReport) -> Result<(), CoreError> {
         self.core.require_switched()?;
+        let start = Instant::now();
         let peers: Vec<[u8; 32]> = self
             .core
             .contacts()?
@@ -1395,7 +1411,13 @@ impl NetworkMessenger {
         for peer in &peers {
             self.refresh(peer)?;
         }
-        merge(report, self.sync());
+        let (first, opened) = self.sync_until(None);
+        merge(report, first);
+        // The round's budget (tracker R-67): the first `sync`'s, or, if it
+        // opened no connection, the round budget from the round's start. It
+        // bounds the relay requests started for contacts below and the
+        // second `sync`.
+        let budget = Budget::until(opened.unwrap_or(start + self.limits().round_budget));
 
         let mut started = false;
         let owed = self.withdrawal_peers()?;
@@ -1441,7 +1463,7 @@ impl NetworkMessenger {
             // it expires a day after this device first saw the contact
             // updated (Р73 а); from then on the usual rule applies,
             // in this round. With no text nothing is fetched or recorded.
-            if flags & FLAG_SWITCH_WAIT != 0 && refresh.waiting > 0 && self.switch_wait_over(peer, report)? {
+            if flags & FLAG_SWITCH_WAIT != 0 && refresh.waiting > 0 && self.switch_wait_over(peer, &budget, report)? {
                 #[cfg(test)]
                 test_hooks::before_wait_lift();
                 // Read again inside the write: a reset or a conflict
@@ -1457,9 +1479,15 @@ impl NetworkMessenger {
             if (refresh.waiting == 0 && flags & FLAG_RESTART == 0) || flags & FLAG_ACCEPT_ONLY != 0 {
                 continue;
             }
+            // Past the round's budget, the start waits for the next round.
+            if !budget.left() {
+                continue;
+            }
             match self.start_session(peer.to_vec()) {
                 Ok(()) => {
                     started = true;
+                    #[cfg(test)]
+                    test_hooks::after_start();
                     // `FLAG_RESTART` stays until the contact holds the
                     // session (above).
                     self.update_meta(peer, |m| {
@@ -1491,11 +1519,16 @@ impl NetworkMessenger {
         for peer in &peers {
             committed += self.refresh(peer)?.committed;
         }
-        if started || committed > 0 {
-            merge(report, self.sync());
+        // Past the round's budget, the next round's first `sync` sends what
+        // was committed here.
+        if (started || committed > 0) && budget.left() {
+            merge(report, self.sync_until(Some(budget.deadline)).0);
             for peer in &peers {
                 self.refresh(peer)?;
             }
+        }
+        if budget.cut.get() && !report.errors.iter().any(|e| e == BUDGET_EXHAUSTED) {
+            report.errors.push(BUDGET_EXHAUSTED.into());
         }
         Ok(())
     }
@@ -2142,8 +2175,9 @@ impl NetworkMessenger {
     /// last case the wait does not lift, so the identity mismatch a start
     /// would report (`FLAG_IDENTITY_MISMATCH`) shows only after a reset;
     /// the contact's own start is refused by the card check on this device
-    /// as well.
-    fn switch_wait_over(&self, peer: &[u8; 32], report: &mut SyncReport) -> Result<bool, CoreError> {
+    /// as well. Past `budget` (the round's, tracker R-67) nothing is fetched,
+    /// and the wait goes on to the next round.
+    fn switch_wait_over(&self, peer: &[u8; 32], budget: &Budget, report: &mut SyncReport) -> Result<bool, CoreError> {
         let now = self.this_second();
         if let Some(seen) = self.switch_seen(peer)? {
             return Ok(now.abs_diff(seen) >= SWITCH_WAIT_SECS);
@@ -2154,6 +2188,9 @@ impl NetworkMessenger {
             Err(CoreError::UnknownContact) => return Ok(false),
             Err(e) => return Err(e),
         };
+        if !budget.left() {
+            return Ok(false);
+        }
         let fetched = self
             .connect()
             .and_then(|mut conn| conn.get_bundle(*peer).map_err(super::network));
@@ -2294,6 +2331,19 @@ pub(crate) mod test_hooks {
         static BEFORE_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static META_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_LIFT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static AFTER_START: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    /// Runs `f` once, on this thread, in the next `sync_conversations` round
+    /// on this thread, right after it starts a session with a contact.
+    pub(crate) fn set_after_start(f: impl FnOnce() + 'static) {
+        AFTER_START.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn after_start() {
+        if let Some(f) = AFTER_START.with(|h| h.borrow_mut().take()) {
+            f();
+        }
     }
 
     /// Runs `f` once, on this thread, in the next round that finds the

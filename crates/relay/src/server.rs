@@ -16,11 +16,14 @@
 //! SEND to a full mailbox is refused with `FULL`, never by dropping an older
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
-//! keys cannot exhaust its memory or disk. An expired envelope is dropped
-//! when its mailbox is next sent to or fetched from, and, so that envelopes
-//! for keys nobody reads hold that cap at most about a minute past the TTL,
-//! from every mailbox when a SEND to a mailbox that is not full would pass
-//! the cap (at most once a minute, `State::sweep_expired`).
+//! keys cannot exhaust its memory or disk. A mailbox exists in memory only
+//! while it holds an envelope: a SEND that is refused adds none, and one
+//! whose last envelope is deleted or expires is removed (tracker R-60). An
+//! expired envelope is dropped when its mailbox is next sent to or fetched
+//! from, and, so that envelopes for keys nobody reads hold that cap at most
+//! about a minute past the TTL, from every mailbox when a SEND to a mailbox
+//! that is not full would pass the cap (at most once a minute,
+//! `State::sweep_expired`).
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
@@ -65,7 +68,14 @@
 //! not encrypted again at rest. Each open connection holds a thread and two
 //! descriptors until it closes, stays idle for 60 s, blocks a write for 60 s
 //! (a client that sends and does not read), or, in V2, has not finished its
-//! TLS handshake within [`RelayConfig::handshake_timeout`]. At most
+//! TLS handshake within [`RelayConfig::handshake_timeout`]. Until a V2
+//! connection has made a valid AUTH, the relay keeps at most the first 65
+//! bytes of a request frame (`PRE_AUTH_FRAME`, the length of AUTH): the rest
+//! of a longer frame passes through a fixed buffer of 4 KiB and is dropped,
+//! and the frame is refused as it was when the relay held it whole; a frame
+//! announcing more than [`MAX_FRAME`] closes the connection, as before. So
+//! such a connection no longer makes the relay hold a frame of up to
+//! [`MAX_FRAME`] (tracker R-59). At most
 //! [`RelayConfig::max_connections`] are open, and at most
 //! [`RelayConfig::max_connections_per_address`] from one IP address; one
 //! beyond either is closed at once. That bounds what one address can hold,
@@ -289,6 +299,13 @@ struct State {
     /// A new envelope's number is the larger of `next_seq` and `origin`
     /// plus this source's monotonic time ([`State::number`]).
     time: TimeSource,
+    /// Only mailboxes that hold an envelope: one is added when an envelope
+    /// is stored in it and removed when its last envelope goes (deleted,
+    /// expired), so there are at most as many as envelopes stored (tracker
+    /// R-60). On V2 every stored envelope holds its sender
+    /// (`ENVELOPE_SENDER`, 37 bytes at least), so
+    /// [`RelayConfig::max_total_bytes`] bounds that number; V1 stores an
+    /// empty envelope, which adds nothing to the cap.
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
@@ -315,9 +332,11 @@ impl State {
     }
 
     /// Deletes from the disk the envelopes of `recipient` that expired from
-    /// memory. Best effort: an envelope left behind is older than the TTL and
-    /// is dropped when the file is next loaded.
+    /// memory, and removes its mailbox if that left it empty. Best effort:
+    /// an envelope left behind on disk is older than the TTL and is dropped
+    /// when the file is next loaded.
     fn forget_expired(&mut self, recipient: &Key, expired: &[(u64, usize)], log: &dyn Fn(String)) {
+        self.remove_if_empty(recipient);
         self.total_bytes -= expired.iter().map(|(_, len)| len).sum::<usize>();
         if let Some(disk) = self.disk.as_mut() {
             let seqs: Vec<u64> = expired.iter().map(|(seq, _)| *seq).collect();
@@ -327,17 +346,25 @@ impl State {
         }
     }
 
+    /// Removes `recipient`'s mailbox if it holds no envelope (tracker R-60).
+    fn remove_if_empty(&mut self, recipient: &Key) {
+        if self.mailboxes.get(recipient).is_some_and(|m| m.len() == 0) {
+            self.mailboxes.remove(recipient);
+        }
+    }
+
     /// Drops the envelopes older than `ttl` from every mailbox, from memory
     /// and (in one transaction) from the disk, unless a sweep ran less than
     /// [`SWEEP_INTERVAL`] ago. Called when a SEND to a mailbox that is not
     /// full would pass the relay-wide cap: otherwise an envelope expires only
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
-    /// grows with the envelopes stored and the mailboxes ever sent to (R-60),
+    /// grows with the envelopes stored and with the mailboxes (the map's
+    /// capacity, which keeps the most mailboxes held at once since start),
     /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
-    /// nothing expired. The disk delete is best effort, as in
-    /// [`State::forget_expired`].
+    /// nothing expired. A mailbox it empties is removed. The disk delete is
+    /// best effort, as in [`State::forget_expired`].
     fn sweep_expired(&mut self, now: Instant, ttl: Duration, log: &dyn Fn(String)) {
         if self
             .last_sweep
@@ -348,12 +375,13 @@ impl State {
         self.last_sweep = Some(now);
         let mut rows = Vec::new();
         let mut freed = 0;
-        for (recipient, mailbox) in &mut self.mailboxes {
+        self.mailboxes.retain(|recipient, mailbox| {
             for (seq, len) in expire(mailbox, now, ttl) {
                 freed += len;
                 rows.push((*recipient, seq));
             }
-        }
+            mailbox.len() > 0
+        });
         if rows.is_empty() {
             return;
         }
@@ -715,8 +743,91 @@ fn accept_v2(
     Some((tls, session))
 }
 
+/// The longest request frame a V2 connection without a valid AUTH is
+/// answered for other than by a refusal: AUTH itself, `7 owner(32) tag(32)`.
+/// GET_BUNDLE, the only request answered without AUTH, is shorter, and so is
+/// everything an honest client sends before its AUTH is accepted (the app:
+/// GET_BUNDLE on a connection that makes none, AUTH first on every other).
+const PRE_AUTH_FRAME: usize = 1 + std::mem::size_of::<Key>() + AUTH_LEN;
+
+/// How many bytes of a frame that is not held are read and dropped at a time.
+const DROPPED_AT_A_TIME: usize = 4096;
+
+/// One request frame as [`read_unauthenticated`] returns it.
+enum Frame {
+    /// The whole body.
+    Whole(Vec<u8>),
+    /// A body of `len` bytes, more than [`PRE_AUTH_FRAME`]: only its first
+    /// bytes. The rest was read and dropped.
+    Long { head: [u8; PRE_AUTH_FRAME], len: usize },
+}
+
+/// Reads one request frame of a V2 connection without a valid AUTH: as
+/// [`read_frame`] does, except that of a body longer than [`PRE_AUTH_FRAME`]
+/// it holds only the first [`PRE_AUTH_FRAME`] bytes, and reads the rest into
+/// a fixed buffer that it drops. So what such a connection makes the relay
+/// hold for a frame does not grow with the length the frame announces, up to
+/// [`MAX_FRAME`] before (tracker R-59). The whole frame is still read, so
+/// the next one starts where it would have.
+fn read_unauthenticated(r: &mut impl Read) -> Result<Option<Frame>, ProtocolError> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(ProtocolError::TooLarge(len));
+    }
+    if len <= PRE_AUTH_FRAME {
+        let mut body = vec![0u8; len];
+        r.read_exact(&mut body)?;
+        return Ok(Some(Frame::Whole(body)));
+    }
+    let mut head = [0u8; PRE_AUTH_FRAME];
+    r.read_exact(&mut head)?;
+    let mut dropped = [0u8; DROPPED_AT_A_TIME];
+    let mut left = len - PRE_AUTH_FRAME;
+    while left > 0 {
+        let n = left.min(dropped.len());
+        r.read_exact(&mut dropped[..n])?;
+        left -= n;
+    }
+    Ok(Some(Frame::Long { head, len }))
+}
+
+/// The answer to a frame of `len` bytes that [`read_unauthenticated`] did
+/// not hold, from its first bytes: the answer the relay gave when it read
+/// such a frame whole. Without a valid AUTH, [`Session::screen`] answers
+/// every PUT_BUNDLE, SEND and DELETE with UNAUTHORIZED, whatever it carries,
+/// and a frame that does not decode is BAD_REQUEST. Of the frames longer
+/// than [`PRE_AUTH_FRAME`], those that decode (`crate::protocol`) are: a
+/// PUT_BUNDLE or SEND, which is its operation byte, a key and any bytes; and
+/// a DELETE, `5 recipient(32) count(2) seq(8)*`, with exactly `count`
+/// numbers. GET_BUNDLE, FETCH, FETCH_AFTER and AUTH frames have one length
+/// each, none above [`PRE_AUTH_FRAME`].
+fn refuse_unread(head: &[u8; PRE_AUTH_FRAME], len: usize, config: &RelayConfig) -> Response {
+    let op = match head[0] {
+        1 => "PUT_BUNDLE",
+        3 => "SEND",
+        5 if len == 35 + 8 * usize::from(u16::from_be_bytes([head[33], head[34]])) => "DELETE",
+        _ => return Response::Error(ErrorCode::BadRequest),
+    };
+    log(config, || {
+        let key: Key = head[1..33].try_into().expect("32 bytes");
+        format!("{op} of {len} bytes for={} refused unread: no valid AUTH", short(&key))
+    });
+    Response::Error(ErrorCode::Unauthorized)
+}
+
 /// Answers requests until the connection closes or the relay stops. With a
-/// `session` (V2), every request passes [`Session::screen`] first.
+/// `session` (V2), until the session holds a valid AUTH a frame is read by
+/// [`read_unauthenticated`]; a frame it kept whole passes [`Session::screen`]
+/// before [`handle`], and a longer one is answered by [`refuse_unread`]
+/// (the answer decoding and `screen` gave it). After a valid AUTH every
+/// request passes `screen` first. V1 reads every frame whole and has no
+/// `screen`.
 fn requests(
     mut stream: impl Read + Write,
     state: &Mutex<State>,
@@ -725,24 +836,28 @@ fn requests(
     mut session: Option<Session<'_>>,
 ) {
     while !stop.load(Ordering::SeqCst) {
-        let body = match read_frame(&mut stream) {
-            Ok(Some(b)) => b,
-            _ => return,
+        let frame = match &session {
+            Some(s) if !matches!(s.auth, Auth::Owner(_)) => read_unauthenticated(&mut stream),
+            _ => read_frame(&mut stream).map(|body| body.map(Frame::Whole)),
         };
-        let response = match Request::decode(&body) {
-            Ok(req) => match session.as_mut().and_then(|s| s.screen(&req, config)) {
-                Some(answer) => answer,
-                None => match handle(req, state, config) {
-                    Ok(r) => r,
-                    // Not committed, so not answered: the client sees the
-                    // connection close and retries, as after a lost answer.
-                    Err(e) => {
-                        eprintln!("relay: request not stored, closing the connection: {e}");
-                        return;
-                    }
+        let response = match frame {
+            Ok(Some(Frame::Whole(body))) => match Request::decode(&body) {
+                Ok(req) => match session.as_mut().and_then(|s| s.screen(&req, config)) {
+                    Some(answer) => answer,
+                    None => match handle(req, state, config) {
+                        Ok(r) => r,
+                        // Not committed, so not answered: the client sees the
+                        // connection close and retries, as after a lost answer.
+                        Err(e) => {
+                            eprintln!("relay: request not stored, closing the connection: {e}");
+                            return;
+                        }
+                    },
                 },
+                Err(_) => Response::Error(ErrorCode::BadRequest),
             },
-            Err(_) => Response::Error(ErrorCode::BadRequest),
+            Ok(Some(Frame::Long { head, len })) => refuse_unread(&head, len, config),
+            _ => return,
         };
         if write_frame(&mut stream, &response.encode()).is_err() {
             return;
@@ -850,7 +965,10 @@ fn fetch_after(
     };
     let expired = expire(m, now, config.ttl);
     s.forget_expired(recipient, &expired, log);
-    let m = s.mailboxes.get(recipient).expect("present above");
+    // Gone if every envelope in it had expired.
+    let Some(m) = s.mailboxes.get(recipient) else {
+        return Vec::new();
+    };
     // status(1) count(2), then seq(8) len(4) envelope per entry.
     let mut size = 3;
     m.entries
@@ -922,11 +1040,14 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             }
             // Hashed once on both paths: new bytes and stored ones.
             let envelope_digest = digest(&envelope);
-            let mailbox = s.mailboxes.entry(recipient).or_default();
-            let expired = expire(mailbox, now, config.ttl);
-            s.forget_expired(&recipient, &expired, &log);
-            let mailbox = s.mailboxes.get_mut(&recipient).expect("inserted above");
-            if let Some(existing) = mailbox.find(&envelope_digest) {
+            // A mailbox is added only below, once the envelope is stored, so
+            // a refused SEND leaves none behind (tracker R-60).
+            if let Some(mailbox) = s.mailboxes.get_mut(&recipient) {
+                let expired = expire(mailbox, now, config.ttl);
+                s.forget_expired(&recipient, &expired, &log);
+            }
+            let found = s.mailboxes.get(&recipient).and_then(|m| m.find(&envelope_digest));
+            if let Some(existing) = found {
                 log(format!(
                     "SEND to={} len={} seq={existing} (duplicate)",
                     short(&recipient),
@@ -940,7 +1061,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 }
                 return Ok(Response::Ok);
             }
-            let mailbox_len = mailbox.len();
+            let mailbox_len = s.mailboxes.get(&recipient).map_or(0, Mailbox::len);
             // At the relay-wide cap, envelopes expired in other mailboxes may
             // still count against it: drop them first.
             if mailbox_len < config.max_mailbox
@@ -970,8 +1091,8 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             }
             s.total_bytes += envelope.len();
             s.mailboxes
-                .get_mut(&recipient)
-                .expect("inserted above")
+                .entry(recipient)
+                .or_default()
                 .insert(seq, now, envelope, envelope_digest);
             s.next_seq = next;
             Response::Ok
@@ -1011,6 +1132,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                     }
                 }
             }
+            s.remove_if_empty(&recipient);
             s.total_bytes -= freed;
             log(format!(
                 "DELETE for={} count={}",
@@ -1048,10 +1170,12 @@ mod tests {
             .unwrap()
         };
         let numbers = || -> Vec<u64> {
-            state.lock().unwrap().mailboxes[&[1u8; 32]].entries.keys().copied().collect()
+            let s = state.lock().unwrap();
+            s.mailboxes.get(&[1u8; 32]).map(|m| m.entries.keys().copied().collect()).unwrap_or_default()
         };
         assert_eq!(send(1), Response::Error(ErrorCode::Full));
         assert!(numbers().is_empty());
+        assert!(state.lock().unwrap().mailboxes.is_empty(), "the refused SEND added no mailbox");
         state.lock().unwrap().next_seq = u64::MAX - 1;
         assert_eq!(send(2), Response::Ok);
         assert_eq!(numbers(), [u64::MAX - 1]);
@@ -1075,7 +1199,7 @@ mod tests {
             &config,
         );
         assert_eq!(refused.unwrap(), Response::Error(ErrorCode::Full));
-        assert!(state.lock().unwrap().mailboxes[&[1u8; 32]].entries.is_empty());
+        assert!(state.lock().unwrap().mailboxes.is_empty(), "the refused SEND added no mailbox");
         assert_eq!(state.lock().unwrap().next_seq, 1);
     }
 
@@ -1593,6 +1717,17 @@ mod tests {
             &config,
         );
         assert!(send.is_err(), "{send:?}");
+        // To a key with no mailbox: none added (tracker R-60).
+        let to_new_key = handle(
+            Request::Send {
+                recipient: [2; 32],
+                envelope: vec![7],
+            },
+            &state,
+            &config,
+        );
+        assert!(to_new_key.is_err(), "{to_new_key:?}");
+        assert!(!state.lock().unwrap().mailboxes.contains_key(&[2u8; 32]), "no mailbox added");
         // The same bytes as the stored envelope: answered, like a new one,
         // only after a commit, so not answered either.
         let duplicate = handle(
@@ -1800,8 +1935,9 @@ mod tests {
         assert!(swept());
         let s = state.lock().unwrap();
         assert_eq!(s.total_bytes, 2 + 6);
-        assert!(s.mailboxes[&[1u8; 32]].entries.is_empty());
-        assert!(s.mailboxes[&[2u8; 32]].entries.is_empty());
+        assert!(!s.mailboxes.contains_key(&[1u8; 32]), "emptied by the sweep: removed");
+        assert!(!s.mailboxes.contains_key(&[2u8; 32]), "emptied by the sweep: removed");
+        assert_eq!(s.mailboxes.len(), 2, "the mailboxes of 3 and 4 hold an envelope each");
         let mut on_disk: Vec<Key> = s
             .disk
             .as_ref()
@@ -1814,6 +1950,169 @@ mod tests {
             .collect();
         on_disk.sort_unstable();
         assert_eq!(on_disk, vec![[3; 32], [4; 32]], "their rows are deleted too");
+    }
+
+    /// The recipients that have a mailbox in memory, in order.
+    fn mailbox_keys(state: &Mutex<State>) -> Vec<Key> {
+        let mut keys: Vec<Key> = state.lock().unwrap().mailboxes.keys().copied().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Tracker R-60: a SEND that is refused, whatever refuses it, adds no
+    /// mailbox (nor does one whose commit fails:
+    /// `a_change_that_cannot_be_stored_is_neither_answered_nor_made`). A flood of SENDs to new keys while the relay-wide cap is
+    /// reached leaves the map as it was, however many keys it names; a SEND
+    /// that is stored adds the mailbox it is stored in.
+    #[test]
+    fn a_refused_send_adds_no_mailbox() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: MAX_ENVELOPE,
+            ..RelayConfig::default()
+        };
+        let send = |to: Key, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: to,
+                    envelope: vec![7; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        let too_large = Response::Error(ErrorCode::TooLarge);
+        assert_eq!(send([1; 32], MAX_ENVELOPE + 1), too_large);
+        assert!(mailbox_keys(&state).is_empty(), "too large: no mailbox");
+        assert_eq!(send([1; 32], MAX_ENVELOPE), Response::Ok);
+        assert_eq!(mailbox_keys(&state), [[1; 32]], "stored: its mailbox");
+        for i in 0..10_000u32 {
+            let mut to = [0u8; 32];
+            to[..4].copy_from_slice(&i.to_le_bytes());
+            to[31] = 2;
+            assert_eq!(send(to, 1), Response::Error(ErrorCode::Full));
+        }
+        assert_eq!(mailbox_keys(&state), [[1; 32]], "10,000 refused SENDs to new keys: no mailbox");
+        assert!(state.lock().unwrap().last_sweep.is_some(), "the cap's sweep ran, finding nothing");
+
+        // Out of numbers: refused too, with room under the cap.
+        let state = Mutex::new(State {
+            next_seq: u64::MAX,
+            ..State::default()
+        });
+        let refused = handle(
+            Request::Send {
+                recipient: [3; 32],
+                envelope: vec![1],
+            },
+            &state,
+            &config,
+        );
+        assert_eq!(refused.unwrap(), Response::Error(ErrorCode::Full));
+        assert!(mailbox_keys(&state).is_empty(), "out of numbers: no mailbox");
+    }
+
+    /// Tracker R-60: a mailbox whose last envelope goes is removed, whether
+    /// the owner deletes it, it expires when the mailbox is read or sent to
+    /// (also by a SEND then refused), or the relay-wide sweep drops it. A
+    /// mailbox that still holds an envelope stays, and a removed one comes
+    /// back with the next envelope stored in it.
+    #[test]
+    fn a_mailbox_whose_last_envelope_goes_is_removed() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            max_mailbox: 2,
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let request = |req: Request| handle(req, &state, &config).unwrap();
+        let send = |to: u8, fill: u8, len: usize| {
+            request(Request::Send {
+                recipient: [to; 32],
+                envelope: vec![fill; len],
+            })
+        };
+        let stored = |to: u8| -> Vec<u64> {
+            let s = state.lock().unwrap();
+            s.mailboxes[&[to; 32]].entries.keys().copied().collect()
+        };
+
+        // DELETE: of one envelope of two, the mailbox stays; of the last
+        // (and a number it never held), it goes.
+        assert_eq!(send(1, 1, 1), Response::Ok);
+        assert_eq!(send(1, 2, 1), Response::Ok);
+        let numbers = stored(1);
+        let delete = |seqs: Vec<u64>| {
+            request(Request::Delete {
+                recipient: [1; 32],
+                seqs,
+            })
+        };
+        assert_eq!(delete(vec![numbers[0]]), Response::Ok);
+        assert_eq!(mailbox_keys(&state), [[1; 32]]);
+        assert_eq!(delete(vec![numbers[1], 77]), Response::Ok);
+        assert!(mailbox_keys(&state).is_empty(), "deleted to empty: removed");
+        // A DELETE for a key with no mailbox adds none.
+        assert_eq!(delete(vec![1]), Response::Ok);
+        assert!(mailbox_keys(&state).is_empty());
+        assert_eq!(state.lock().unwrap().total_bytes, 0);
+
+        // Expiry when the mailbox is read: FETCH and FETCH_AFTER.
+        assert_eq!(send(2, 2, 1), Response::Ok);
+        assert_eq!(send(3, 3, 1), Response::Ok);
+        age_all(&state, 10);
+        assert_eq!(
+            request(Request::Fetch {
+                recipient: [2; 32],
+                max: 10
+            }),
+            Response::Items(Vec::new())
+        );
+        assert_eq!(mailbox_keys(&state), [[3; 32]], "expired on FETCH: removed");
+        assert_eq!(
+            request(Request::FetchAfter {
+                recipient: [3; 32],
+                after: 0,
+                max: 10
+            }),
+            Response::Items(Vec::new())
+        );
+        assert!(mailbox_keys(&state).is_empty(), "expired on FETCH_AFTER: removed");
+        assert_eq!(state.lock().unwrap().total_bytes, 0);
+
+        // Expiry when the mailbox is sent to, by a SEND the cap then refuses
+        // (with no relay-wide sweep: one ran just now).
+        assert_eq!(send(4, 4, 1), Response::Ok);
+        age_all(&state, 10);
+        assert_eq!(send(5, 5, 9), Response::Ok, "1 + 9 bytes: at the cap, not past it");
+        state.lock().unwrap().last_sweep = Some(Instant::now());
+        assert_eq!(send(4, 4, 2), Response::Error(ErrorCode::Full), "9 + 2 bytes pass the cap");
+        assert_eq!(mailbox_keys(&state), [[5; 32]], "expired on a refused SEND: removed");
+        assert_eq!(state.lock().unwrap().total_bytes, 9);
+
+        // The relay-wide sweep empties a mailbox: removed.
+        age_all(&state, 10);
+        state.lock().unwrap().last_sweep = None;
+        assert_eq!(send(6, 6, 2), Response::Ok, "the sweep dropped the 9 expired bytes");
+        assert_eq!(mailbox_keys(&state), [[6; 32]], "emptied by the sweep: removed");
+
+        // Removed, then stored in again: the mailbox is back, its index too.
+        assert_eq!(send(1, 9, 3), Response::Ok);
+        assert_eq!(stored(1).len(), 1);
+        assert_index_matches(&state.lock().unwrap().mailboxes[&[1u8; 32]]);
+        assert_eq!(send(1, 9, 3), Response::Ok, "a duplicate");
+        assert_eq!(stored(1).len(), 1);
+        assert_eq!(state.lock().unwrap().total_bytes, 2 + 3);
     }
 
     /// The sweep runs at most once per [`SWEEP_INTERVAL`]: within it, the cap
@@ -1891,5 +2190,305 @@ mod tests {
             "within the interval: no second sweep"
         );
         assert_eq!(state.lock().unwrap().total_bytes, 10);
+    }
+
+    /// An in-memory connection for [`requests`]: it reads `input` and writes
+    /// its answers to `output`. `longest_read` is the longest read asked of
+    /// it at once: a reader that holds a whole frame asks for all of it.
+    struct Wire {
+        input: io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+        longest_read: usize,
+    }
+
+    impl Read for Wire {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.longest_read = self.longest_read.max(buf.len());
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Wire {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What [`requests`] answers to the request bodies `frames`, in order,
+    /// on a V2 connection whose session starts as `auth` (`None`: on a V1
+    /// connection), and the longest read it asked of the connection at once.
+    fn served(state: &Mutex<State>, auth: Option<Auth>, frames: &[Vec<u8>]) -> (Vec<Vec<u8>>, usize) {
+        let mut input = Vec::new();
+        for frame in frames {
+            write_frame(&mut input, frame).unwrap();
+        }
+        served_raw(state, auth, input)
+    }
+
+    /// As [`served`], for the bytes `input` as they are.
+    fn served_raw(state: &Mutex<State>, auth: Option<Auth>, input: Vec<u8>) -> (Vec<Vec<u8>>, usize) {
+        let mut wire = Wire {
+            input: io::Cursor::new(input),
+            output: Vec::new(),
+            longest_read: 0,
+        };
+        let auth_sk = StaticSecret::from([9; 32]);
+        let session = auth.map(|auth| Session {
+            auth_sk: &auth_sk,
+            challenge: [7; CHALLENGE_LEN],
+            exporter: Zeroizing::new([8; AUTH_LEN]),
+            auth,
+        });
+        requests(&mut wire, state, &RelayConfig::default(), &AtomicBool::new(false), session);
+        let mut output = wire.output.as_slice();
+        let mut answers = Vec::new();
+        while let Some(answer) = read_frame(&mut output).unwrap() {
+            answers.push(answer);
+        }
+        (answers, wire.longest_read)
+    }
+
+    fn unauthorized() -> Vec<u8> {
+        Response::Error(ErrorCode::Unauthorized).encode()
+    }
+
+    /// The limit is what an honest client sends before its AUTH is accepted:
+    /// AUTH itself, and the shorter GET_BUNDLE.
+    #[test]
+    fn the_frame_limit_before_auth_is_the_length_of_auth() {
+        let auth = Request::Auth {
+            owner: [1; 32],
+            tag: [2; AUTH_LEN],
+        };
+        assert_eq!(auth.encode().len(), PRE_AUTH_FRAME);
+        assert!(Request::GetBundle { owner: [1; 32] }.encode().len() < PRE_AUTH_FRAME);
+    }
+
+    /// Tracker R-59: on a V2 connection without a valid AUTH (none yet, or a
+    /// refused one) the relay reads a long frame at most 4 KiB at a time,
+    /// not whole. The largest SEND, PUT_BUNDLE and DELETE frames are
+    /// answered UNAUTHORIZED as before, and the request after them is read
+    /// where it starts.
+    #[test]
+    fn without_a_valid_auth_a_long_frame_is_refused_unread() {
+        for auth in [Auth::None, Auth::Refused] {
+            let state = Mutex::new(State {
+                next_seq: 1,
+                ..State::default()
+            });
+            let frames = [
+                Request::Send {
+                    recipient: [2; 32],
+                    envelope: vec![3; MAX_ENVELOPE],
+                }
+                .encode(),
+                Request::PutBundle {
+                    owner: [2; 32],
+                    bundle: vec![4; MAX_FRAME - 33],
+                }
+                .encode(),
+                Request::Delete {
+                    recipient: [2; 32],
+                    seqs: vec![5; usize::from(u16::MAX)],
+                }
+                .encode(),
+                Request::GetBundle { owner: [2; 32] }.encode(),
+            ];
+            assert_eq!(frames[1].len(), MAX_FRAME, "the longest frame there is");
+            let (answers, longest_read) = served(&state, Some(auth), &frames);
+            assert_eq!(
+                answers,
+                [unauthorized(), unauthorized(), unauthorized(), Response::NotFound.encode()],
+                "{auth:?}"
+            );
+            // A fixed 4 KiB, written out: not the constant under test. This
+            // bounds each read, not what a reader may keep of it.
+            assert!(longest_read <= 4096, "{auth:?}: a read of {longest_read} bytes at once");
+            let s = state.lock().unwrap();
+            assert!(s.mailboxes.is_empty() && s.bundles.is_empty(), "{auth:?}: nothing stored");
+        }
+    }
+
+    /// A frame announcing more than [`MAX_FRAME`] gets no answer and ends the
+    /// connection, before AUTH as after it and on V1, as before tracker
+    /// R-59: the request before it is answered, nothing after it, even when
+    /// all the bytes it announced follow (a relay that read them would
+    /// answer it, and the request after it).
+    #[test]
+    fn a_frame_announcing_more_than_max_frame_closes_the_connection() {
+        let get_bundle = Request::GetBundle { owner: [2; 32] }.encode();
+        let cases = [(MAX_FRAME + 1, MAX_FRAME + 1), (MAX_FRAME + 1000, MAX_FRAME + 1000), (u32::MAX as usize, 100)];
+        for (over, sent) in cases {
+            let mut input = Vec::new();
+            write_frame(&mut input, &get_bundle).unwrap();
+            input.extend_from_slice(&u32::try_from(over).unwrap().to_be_bytes());
+            input.extend_from_slice(&vec![0; sent]);
+            write_frame(&mut input, &get_bundle).unwrap();
+            for auth in [Some(Auth::None), Some(Auth::Refused), Some(Auth::Owner([1; 32])), None] {
+                let state = Mutex::new(State::default());
+                let (answers, _) = served_raw(&state, auth, input.clone());
+                assert_eq!(answers, [Response::NotFound.encode()], "{auth:?}, {over} bytes announced");
+            }
+        }
+    }
+
+    /// What the relay answered to `body` when it read every frame whole, on
+    /// a connection whose session is `auth`: decoded, then screened.
+    fn answered_whole(body: &[u8], auth: Auth) -> Vec<u8> {
+        let auth_sk = StaticSecret::from([9; 32]);
+        let mut session = Session {
+            auth_sk: &auth_sk,
+            challenge: [7; CHALLENGE_LEN],
+            exporter: Zeroizing::new([8; AUTH_LEN]),
+            auth,
+        };
+        match Request::decode(body) {
+            Ok(req) => session
+                .screen(&req, &RelayConfig::default())
+                .expect("without a valid AUTH only GET_BUNDLE is handled, and it is short"),
+            Err(_) => Response::Error(ErrorCode::BadRequest),
+        }
+        .encode()
+    }
+
+    /// A frame that is refused unread gets the answer it got when the relay
+    /// read it whole, decoded it and screened it: for every operation byte,
+    /// known or not, at lengths around the limit and well above it, and for
+    /// DELETE with a count that fits the frame's length and with counts
+    /// that do not.
+    #[test]
+    fn a_frame_refused_unread_gets_the_answer_it_got_when_read_whole() {
+        let mut frames = Vec::new();
+        for op in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 255] {
+            for len in [PRE_AUTH_FRAME + 1, 67, 68, 75, 99, 100, 8227, 35 + 8 * 65535] {
+                // The count a DELETE of this length carries, if any, and
+                // counts that do not fit it.
+                let exact = (len - 35) / 8;
+                for count in [0, 4, exact - 1, exact, exact + 1, 65535] {
+                    let mut body = vec![0xab; len];
+                    body[0] = op;
+                    body[33..35].copy_from_slice(&u16::try_from(count.min(65535)).unwrap().to_be_bytes());
+                    frames.push(body);
+                }
+            }
+        }
+        let decoded = |op: u8| {
+            frames
+                .iter()
+                .filter(|body| body[0] == op && Request::decode(body).is_ok())
+                .count()
+        };
+        assert!(decoded(1) > 0 && decoded(3) > 0 && decoded(5) > 0, "frames that decode");
+        assert!(
+            frames.iter().any(|body| body[0] == 5 && Request::decode(body).is_err()),
+            "and DELETE frames that do not"
+        );
+        for auth in [Auth::None, Auth::Refused] {
+            let state = Mutex::new(State::default());
+            let (answers, longest_read) = served(&state, Some(auth), &frames);
+            assert!(longest_read <= 4096, "{auth:?}: read at most 4 KiB at a time");
+            assert_eq!(answers.len(), frames.len());
+            for (body, answer) in frames.iter().zip(&answers) {
+                assert_eq!(
+                    answer,
+                    &answered_whole(body, auth),
+                    "{auth:?}: operation {} in a frame of {} bytes",
+                    body[0],
+                    body.len()
+                );
+            }
+        }
+    }
+
+    /// After a valid AUTH the connection's frames are read whole and
+    /// handled as before, up to the largest envelope and bundle; a long
+    /// frame sent before it did not use up the one AUTH.
+    #[test]
+    fn after_a_valid_auth_long_frames_are_read_whole_and_handled() {
+        let owner_sk = StaticSecret::from([1; 32]);
+        let owner = x25519_dalek::PublicKey::from(&owner_sk).to_bytes();
+        let relay_auth_pk = x25519_dalek::PublicKey::from(&StaticSecret::from([9; 32]));
+        let shared = owner_sk.diffie_hellman(&relay_auth_pk).to_bytes();
+        let tag = crate::auth::auth_tag(&shared, &[7; CHALLENGE_LEN], &[8; AUTH_LEN], &owner).unwrap();
+        let mut envelope = vec![6; MAX_ENVELOPE];
+        envelope[ENVELOPE_SENDER].copy_from_slice(&owner);
+        let send = Request::Send {
+            recipient: [2; 32],
+            envelope: envelope.clone(),
+        }
+        .encode();
+        let frames = [
+            send.clone(),
+            Request::Auth { owner, tag }.encode(),
+            send.clone(),
+            Request::PutBundle {
+                owner,
+                bundle: vec![4; MAX_BUNDLE],
+            }
+            .encode(),
+        ];
+        let state = Mutex::new(State {
+            next_seq: 1,
+            ..State::default()
+        });
+        let (answers, longest_read) = served(&state, Some(Auth::None), &frames);
+        let ok = Response::Ok.encode();
+        assert_eq!(answers, [unauthorized(), ok.clone(), ok.clone(), ok]);
+        assert_eq!(longest_read, send.len(), "read whole, at once");
+        let s = state.lock().unwrap();
+        let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
+        assert_eq!(stored, [&envelope]);
+        assert_eq!(s.bundles[&owner], vec![4; MAX_BUNDLE]);
+    }
+
+    /// A V1 connection has no AUTH and no limit before it: its frames are
+    /// read whole and handled as before, whatever their length.
+    #[test]
+    fn a_v1_connection_reads_every_frame_whole() {
+        let envelope = vec![6; MAX_ENVELOPE];
+        let frames = [
+            Request::Send {
+                recipient: [2; 32],
+                envelope: envelope.clone(),
+            }
+            .encode(),
+            Request::PutBundle {
+                owner: [2; 32],
+                bundle: vec![4; MAX_BUNDLE],
+            }
+            .encode(),
+            // Refused for its size by `handle`, which is given all of it.
+            Request::PutBundle {
+                owner: [3; 32],
+                bundle: vec![4; MAX_FRAME - 33],
+            }
+            .encode(),
+            Request::Delete {
+                recipient: [5; 32],
+                seqs: vec![5; usize::from(u16::MAX)],
+            }
+            .encode(),
+        ];
+        let state = Mutex::new(State {
+            next_seq: 1,
+            ..State::default()
+        });
+        let (answers, longest_read) = served(&state, None, &frames);
+        let ok = Response::Ok.encode();
+        assert_eq!(
+            answers,
+            [ok.clone(), ok.clone(), Response::Error(ErrorCode::TooLarge).encode(), ok]
+        );
+        assert_eq!(longest_read, MAX_FRAME, "read whole, at once");
+        let s = state.lock().unwrap();
+        let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
+        assert_eq!(stored, [&envelope]);
+        assert_eq!(s.bundles[&[2u8; 32]], vec![4; MAX_BUNDLE]);
+        assert!(!s.bundles.contains_key(&[3u8; 32]));
     }
 }

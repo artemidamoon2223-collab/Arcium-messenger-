@@ -141,6 +141,18 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   closed at once. A V2 connection must finish its TLS handshake within 10 s;
   a read or a write that waits 60 s closes the connection. The TLS key
   exchange is X25519 only.
+- Until a V2 connection's AUTH is accepted (none yet, or a refused one), the
+  relay keeps at most the first 65 bytes of a request frame, the length of
+  AUTH; GET_BUNDLE, the only other request it answers then, is shorter. The
+  rest of a longer frame passes through a fixed 4 KiB buffer and is dropped,
+  and the frame is answered as it was when the relay held it whole:
+  UNAUTHORIZED for a PUT_BUNDLE, a SEND and a well-formed DELETE,
+  BAD_REQUEST for anything else. A frame announcing more than 1 MiB still
+  gets no answer and closes the connection. So such a connection no longer
+  makes the relay hold a frame of up to 1 MiB (tracker R-59); a connection
+  that has made a valid AUTH, as any key may, still can. The app sends
+  nothing longer before its AUTH is accepted (below). V1 has no AUTH and
+  reads every frame whole.
 - FETCH, FETCH_AFTER and DELETE need AUTH for the recipient, PUT_BUNDLE for
   the owner; otherwise UNAUTHORIZED, and nothing is read or changed. SEND
   needs AUTH as the envelope's sender: the relay stores an envelope only if
@@ -229,7 +241,8 @@ there, and so when the owner's rounds ran. What still shows:
   deleted is inferred, not measured. Shortening it belongs to R-28. The
   relay-wide expiry (Retention, below; tracker R-54) holds the lock too, at
   most once a minute while the relay-wide cap is reached, for a time that
-  grows with the envelopes stored and the mailboxes ever sent to. Measured
+  grows with the envelopes stored and with the mailboxes (the most held at
+  once since the relay started: its map does not shrink). Measured
   once (in a review of that change, release build, not on a deployed
   relay): 117 ms through 1,000,000 envelopes none of which had expired,
   679 ms when all had, and 412 ms to delete 500,000 rows from the database.
@@ -431,7 +444,13 @@ covers (`MAX_SCAN_ENVELOPES`), and `serve` refuses 0 or more than 4096 with
 `InvalidInput` before starting anything, so no configuration of this relay
 holds entries a round cannot reach. Identical bytes still stored for the
 same recipient are not stored twice, and a SEND of them is answered as one of
-new bytes is (above).
+new bytes is (above). A mailbox exists in the relay's memory only while it
+holds an envelope: a refused SEND (TOO_LARGE, FULL, UNAUTHORIZED) adds none,
+and one whose last envelope is deleted or expires is removed, so there are
+at most as many mailboxes as envelopes stored, not as keys ever sent to
+(tracker R-60). On V2 every envelope holds its sender, so the relay-wide cap
+bounds that number; V1 stores an empty envelope, which adds nothing to the
+cap.
 
 **Delivery does not depend on retention.** The sender keeps every text until
 the recipient's receipt arrives, and sends it again after
@@ -642,7 +661,9 @@ unchanged: TLS 1.3 to the pinned key, HELLO, AUTH (section 3).
   first); each request as a whole 60 s instead of 30 s; every read and write
   keeps `timeout_ms`; the TLS handshake and HELLO keep their 30 s; a round
   keeps its 120 s budget, counted from when its connection is open (section
-  7), so neither Tor's start nor the wait for the stream uses it up. The
+  7), so neither Tor's start nor the wait for the stream uses it up; a
+  `sync_conversations` round has that budget as a whole, and the wait for
+  each further connection it opens counts against it. The
   relay closes a V2 connection whose TLS handshake takes more than 10 s
   (section 3); over a rendezvous circuit that limit is tighter than the
   client's, and may need raising on a relay that serves over Tor (plan step
@@ -1223,7 +1244,8 @@ conflict (section 10, "Conflict"; section 8).
   removed, with the request to start again and `peer_reset` ("the contact
   started the session again") written in the transaction that removes it.
   The conversation pass of the same `sync_conversations`, after the fetch,
-  then starts a new session, as after a reset; the sender, waiting for the
+  then starts a new session, as after a reset (within the round's budget,
+  section 7; otherwise a later round starts it); the sender, waiting for the
   contact's session, accepts it. Anything else is dropped and
   changes nothing: a notice that arrives before the receiver holds that
   session (the sender sends it again), a replayed or late one (the session
@@ -1266,6 +1288,31 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   end, rounds start from the beginning again. A round that ran out ends
   within the budget plus a few request deadlines (the request in flight, each
   pass's first page and deletion).
+- **One conversation round: the same 120 s as a whole** (tracker R-67). A
+  `sync_conversations` round has one budget: that of its first `sync`,
+  counted from when that `sync`'s connection is open, or from the round's
+  start if it opened none. After the first `sync`, the budget is checked
+  before every relay request the round would start for a contact (a
+  session's start, the switch wait's bundle fetch, section 10) and before the
+  second `sync`, whose own budget ends with the round's. Once it has run
+  out, no such request starts: a contact not reached keeps its queued texts
+  and its flags and is tried again in a later round whose first `sync`
+  leaves budget, a text committed in this round is sent by a later round's
+  `sync`, and the report carries the budget line above once. The round's
+  work on local state goes on for every contact. So the conversation pass's
+  starts and fetches no longer lengthen a round by the number of contacts:
+  one that ran out ends within the first `sync`'s bound, plus the one contact
+  request in flight with its connection, plus, if the second `sync` started
+  before the budget ran out, that `sync`'s connection and the few request
+  deadlines a cut round takes. Before, each contact that needed a session
+  could add a connection and its request deadlines of its own. Two limits
+  remain. A start that a refusal causes inside a `sync`
+  (`restart_after_refusal`, section 6) is not checked against the budget, so
+  each refusal handled in one page can still add a connection and its
+  request. And a first `sync` that uses the whole budget in every round (a
+  long backlog, a slow link, or a mailbox kept full, section 8) holds back
+  those starts and fetches for as long as it does: they are delayed, not
+  lost.
 - **Retransmission: 5 s, doubling, at most 5 minutes apart.** Each message or
   handshake waits `retransmit_after_ms` after its first send and twice as
   long after each further one, up to 5 minutes: at most 9 sends in 10
@@ -1277,6 +1324,7 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 |---|---|
 | relay too slow for a request, or trickling bytes | the request fails after 30 s; the round ends as for a lost connection |
 | round budget exhausted | processed envelopes are deleted, the report says so (not as a network error), the next round continues where the passes stopped |
+| conversation round budget exhausted | the contacts not reached and the texts committed in the round wait for the next round; the report says so once (not as a network error) |
 | relay unreachable, connection lost | `sync` reports it; nothing local changes; next sync repeats |
 | relay refuses to store an envelope for a recipient (its mailbox is full) | nothing more is sent to that recipient in this round; the round goes on for every other recipient and for this device's own mailbox. The report carries `relay refused N recipient(s): Full`, which is not a network error. Nothing is sent to that recipient until a wait has passed (as between retransmissions: `retransmit_after_ms`, doubling with each refusal in a row, at most 5 minutes; kept in memory), so its envelopes keep their order. The first envelope stored for it ends the wait. Texts stay pending; a refused receipt is not acknowledged and is sent later |
 | a pending message whose envelope is longer than the relay stores (`relay::protocol::MAX_ENVELOPE`, 64 KiB; possible only for a message an older build committed, through `send_text` or the raw `send_message`, before both were bounded, and since the switch to version 3 deleted every outgoing message of an earlier build, section 10, no such message remains after it; never a conversation text, since `chat_send` refuses one over 16 KiB; tracker R-26) | checked before it is sent: it is abandoned unsent, so a relay with this build's limit never refuses it (TOO_LARGE) and its frame never passes the 1 MiB limit (an error that would end the round before the mailbox is read). The messages after it to that contact go on in the same round. The report carries `gave up a pending message too large for the relay`, which is not a network error. Its send record reads abandoned: `send_text` with its id returns `Abandoned`, and so does the raw `send_message` with its id and a plaintext of at most 32,647 bytes (the original, longer plaintext is refused with `InvalidArgument` before the record is read). No history entry follows such a message, so the history's mapping of an abandoned text to `NotDelivered` is not reached by this path. Residual: a relay whose limit is smaller than this build's (but at least 32,768, the largest envelope this build sends) still answers TOO_LARGE for an older build's message whose envelope is 32,769 to 65,536 bytes long; that is handled as a FULL refusal, so the contact's queue waits behind it on every try, as before |
@@ -1775,7 +1823,8 @@ entry per logical message, never written by the ratchet.
   says acknowledged for its own message id; with or without a session.
 - **Sessions.** `sync_conversations` runs `sync` first, so a waiting handshake
   from the contact and its first message are accepted, and only then starts a
-  session for a contact with queued texts and none yet. A recorded handshake
+  session for a contact with queued texts and none yet (within the round's
+  budget, section 7). A recorded handshake
   whose first message has not arrived is not a session and does not stop that
   (both sides then hold their own unconfirmed session: the conflict below).
   `Established` means a message from the contact authenticated under the
@@ -2041,7 +2090,9 @@ entry per logical message, never written by the ratchet.
 | a SEND of new bytes and a SEND of bytes still stored get the same answer, byte for byte (the one byte OK, frame `00 00 00 01 00`), in memory and with a database, over TCP and over TLS; a stranger resending junk before and after the owner's round (which deletes it) gets the same bytes both times; a SEND of stored bytes waits for a database commit as a new one does (refused, unanswered, by a database that refuses writes) and leaves the stored row unchanged; stored bytes are found through the per-mailbox SHA-256 index, which follows every SEND, DELETE, expiry and restart | `relay` `server::tests::a_new_and_a_duplicate_send_get_byte_identical_answers`, `tests::a_new_and_a_duplicate_send_get_the_same_frame_over_tcp`, `v2_tests::resending_junk_does_not_show_whether_the_owner_has_synced`, `server::tests::a_change_that_cannot_be_stored_is_neither_answered_nor_made`, `disk::tests::rewriting_an_envelope_commits_and_changes_nothing`, `server::tests::a_duplicate_is_found_through_the_digest_index`, `server::tests::the_digest_index_follows_every_change`; answer times: `tests::send_answer_times_still_stored_versus_deleted`, `tests::send_answer_times_new_versus_duplicate` (ignored by default; print, assert nothing about time) | unit; runtime, local relay over TCP and over TLS; timing measured on loopback only |
 | relay sequence numbers (tracker R-33): a new envelope's number is the origin plus the monotonic microseconds since the start, or one above the last within one microsecond and when the time read is behind, with and without a database, so numbers never repeat or go back; the wall clock stepping back and forward during a run moves no number; each relay without a database draws its own origin in 2^52 to 2^53 µs, and its numbers lie there, more than a year from the wall clock's microseconds; four origins drawn back to back differ pairwise by more than 1000 times the time the draws took; with a database a restart goes on from the stored next number plus the time since (no new draw), also after every envelope was deleted, and from a stored number above the range in time, not one by one; a database numbered by a counter from 1 or by the wall clock goes on at a random point of the range, above its numbers; a time at the end of the range is answered FULL and stores nothing; the gap between two numbers of one mailbox is the time between its two SENDs whatever others stored in between (0 to 999 envelopes a microsecond apart, or 100 in one microsecond); the resolution is a microsecond (pairs of SENDs some 300 µs apart get numbers neither consecutive nor a whole number of milliseconds apart) | `relay` `server::tests::numbers_follow_the_clock_and_only_grow`, `server::tests::a_wall_clock_step_while_running_changes_no_number`, `server::tests::numbers_count_from_a_random_origin_not_the_wall_clock`, `server::tests::origins_drawn_back_to_back_are_unrelated`, `server::tests::a_restart_goes_on_from_the_stored_number_in_time`, `server::tests::a_database_from_an_earlier_build_goes_on_upwards`, `server::tests::another_users_traffic_does_not_show_in_the_gap_between_own_numbers`, `server::tests::numbers_have_microsecond_resolution`, `server::tests::sequence_numbers_never_wrap` | unit, with clocks the test sets; runtime, local relay over TCP with the real clocks; bursts measured once on loopback (section 3); the clock-rate fingerprint inferred, not measured |
 | a message longer than the relay stores (R-26): the raw `send_message` refuses a plaintext over 32,647 bytes and commits nothing; a stored text the relay would refuse (70 KiB) is given up unsent, reads `Abandoned`, and the text after it reaches the peer in the same round; a stored 2 MiB message no longer ends the round, and a text from another contact is received in it; a stored text whose envelope is exactly 64 KiB is still sent and stored, one byte more is given up | `tests::overlong_outbox` | runtime, local relay over TCP |
+| relay mailboxes in memory (tracker R-60): a SEND refused as too large, by the relay-wide cap (10,000 to new keys) or for want of a sequence number adds no mailbox, nor does one whose commit fails; a mailbox emptied by DELETE, by expiry on FETCH, FETCH_AFTER or a SEND then refused, or by the relay-wide sweep is removed, one still holding an envelope stays, and one removed comes back with its next envelope | `relay` `server::tests::a_refused_send_adds_no_mailbox`, `server::tests::a_mailbox_whose_last_envelope_goes_is_removed`, `server::tests::sequence_numbers_never_wrap`, `server::tests::a_change_that_cannot_be_stored_is_neither_answered_nor_made`, `server::tests::at_the_cap_expired_envelopes_of_every_mailbox_are_dropped` | unit |
 | relay-wide expiry (tracker R-54): when a SEND to a mailbox that is not full would pass the relay-wide cap, the envelopes past the TTL of every mailbox are dropped, with their bytes and their rows in the database, and the SEND is stored; no sweep below or at the cap or for a SEND to a full mailbox; at most one sweep per minute, also when it finds nothing expired; a restart does not load the dropped envelopes again | `relay` `server::tests::at_the_cap_expired_envelopes_of_every_mailbox_are_dropped`, `server::tests::the_sweep_runs_at_most_once_per_interval`, `server::tests::a_sweep_that_finds_nothing_expired_still_uses_the_interval`, `tests::expired_envelopes_nobody_reads_free_the_relay_wide_cap`, `disk::tests::delete_rows_deletes_exactly_the_named_rows` | unit; runtime, local relay over TCP |
+| before a V2 connection's AUTH is accepted (none, or a refused one), a frame longer than AUTH's 65 bytes is read at most 4 KiB at a time, not whole: the largest SEND, PUT_BUNDLE and DELETE are answered as when they were read whole (UNAUTHORIZED, or BAD_REQUEST for a frame that does not decode), the next request is read where it starts, the one AUTH is still accepted, and after it the same SEND is read whole and stored; a frame announcing more than 1 MiB closes the connection unanswered, before AUTH, after it and on V1; a V1 connection reads every frame whole; the app's first contact, bundle and largest text work both ways over V2 (tracker R-59) | `relay` `server::tests::without_a_valid_auth_a_long_frame_is_refused_unread`, `server::tests::a_frame_refused_unread_gets_the_answer_it_got_when_read_whole`, `server::tests::a_frame_announcing_more_than_max_frame_closes_the_connection`, `server::tests::after_a_valid_auth_long_frames_are_read_whole_and_handled`, `server::tests::a_v1_connection_reads_every_frame_whole`, `server::tests::the_frame_limit_before_auth_is_the_length_of_auth`, `v2_tests::long_frames_before_auth_are_refused_and_the_connection_goes_on`, `tests::a_v1_relay_takes_long_frames_from_a_fresh_connection`; `mobile-ffi` `tests::relay_v2::the_app_works_with_the_frame_limit_before_auth` | unit; runtime, local relay over TCP and TLS |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |
 | which relay a build accepts: V2 strings everywhere, `host:port` in debug builds only | `RelayRulesTest` (Android JVM unit test) | unit |
@@ -2054,6 +2105,7 @@ entry per logical message, never written by the ratchet.
 | one recipient's full mailbox: the round goes on for everyone else, the wait and its doubling, order of the waiting texts, a refused receipt | `tests::send_refusal` | runtime, local relay holding 8 envelopes per mailbox; waits scaled down |
 | process death at each boundary | `tests::network_crash` (child `abort()`) | process crash |
 | request deadline against a trickling relay; round budget on a slow relay with every text received once; a cut round continuing past a page of kept envelopes; backoff to the cap | `tests::net_limits`, `relay` client tests | runtime, local sockets; time scaled down in tests |
+| a `sync_conversations` round has one budget as a whole: past it, no session start, no switch-wait fetch and no second `sync`, the budget line once, nothing lost (the next rounds start the sessions and deliver every text once); a start that ends past it is the round's last relay work; a second `sync` that starts in time ends with the round's budget; over a slow relay with eight starts due, the round opens connections only for the starts its budget leaves room for (at most five, not ten); a round whose first `sync` runs out reports the budget line once; the wait for an onion connection does not use the budget up (tracker R-67); not tested: a refusal's restart inside a `sync`, which the budget does not check | `tests::net_limits::a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do`, `tests::net_limits::a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work`, `tests::net_limits::the_second_sync_of_a_round_ends_with_the_rounds_budget`, `tests::net_limits::a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts`, `tests::net_limits::a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once`, `tests::switch::past_the_round_budget_the_switch_wait_fetches_nothing`, `tests::relay_onion::the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget` | runtime, local relay; time scaled down in tests |
 | replay, reorder, malformed, forged and cross-session receipts, replayed handshake, lost receipt, a replayed receipt not answered | `tests::network` V6 tests | runtime |
 | what a device keeps after it accepts a first contact (identity, signed prekey, prekey record) does not decrypt its first message again, and the session no longer uses the signed prekey; every confirmation of an own session replaces the one-time prekey in the confirming transaction, and nothing else does, and nothing is written if a record the replacement read changed before the commit (tracker R-6) | `what_a_device_keeps_after_a_first_contact_does_not_read_it_again`, `a_one_time_prekey_read_beside_a_session_that_wins_is_replaced`, `a_confirmation_of_an_own_session_replaces_the_prekey_and_nothing_else_does`; `core_protocol` `messaging::tests::beside`; the conflict test of `tests::chat` | runtime, in process; local relay over TCP |
 | signed-prekey rotation (tracker R-6): rotation at the start of a round, before the mailbox is read; no handshake read in a round whose PUT or whose record of the relay's acceptance failed (a rotation committed before the failure stays); a handshake built before one rotation answered under the previous key, one two rotations later refused (reason 3) and made again, its text `NotDelivered`; a restart under the previous key replacing the session and one past its grace refused and made again; a rotation whose publication failed still answering the bundle the relay kept serving after any absence; a late copy of the accepted handshake not refused after rotation; a copied store replacing a session only while its signed prekey is held, and at most once (also under its previous key); a store from an older build rotated at its first round, with and without the mark of option B; process deaths after the rotation and after the PUT rotating once; the rule ((E), (T) in both clock directions for keys of different ages, an unpublished key never aging), the record (V3, V2 read, strict parsing), every one-time-prekey writer dropping the previous key, the previous key answering only with its one-time prekey (also beside a session), two instances on one database creating and rotating once while the other holds its transaction | `tests::spk_rotation`, `tests::prekey_record`, `tests::legacy_upgrade::a_v2_prekey_record_is_rotated_on_the_first_round`, `tests::network_crash::a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle` | runtime, local relay over TCP; real process deaths; unit; two instances on one database stand in for two processes; device clocks not tested |

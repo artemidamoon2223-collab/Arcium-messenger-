@@ -8,11 +8,11 @@ only. They are called **D1** and **D2** here; these are not continuity
 journal entries. By the Owner's decision of 2026-12-15 (journal D-410, item
 7) the PSI program is not to be deployed anywhere, devnet included, until a
 separate fix; this document designs that fix. The code is a separate task on
-the Owner's word. The Owner's questions are **Р86–Р91** (section 13); Р76–Р85
-are taken (`docs/DELETE-AND-EXPIRY-DESIGN.md`). **The Owner answered on
-2026-12-15: Р86 а, Р87 а, Р88 а, Р89 а, Р90 а, Р91 а**, the recommended
-option of each; D1 and D2 go into the tracker as R-82 and R-83 by a separate
-PR (Р91 а).
+the Owner's word. The Owner's questions are **Р86–Р91** and, since the
+revision of 2026-12-19, **Р100** (section 13); Р76–Р85 are taken
+(`docs/DELETE-AND-EXPIRY-DESIGN.md`). **The Owner answered on 2026-12-15:
+Р86 а, Р87 а, Р88 а, Р89 а, Р90 а, Р91 а**, the recommended option of each;
+D1 and D2 go into the tracker as R-82 and R-83 by a separate PR (Р91 а).
 
 When coded this is **rung 4**: the circuit's inputs and the nonce under which
 its answer is encrypted change (PSI; key use and nonce rules are crypto in
@@ -25,6 +25,18 @@ were read from their published packages (1.2). Labels: `SOURCE_VERIFIED`
 (read in the source), `INFERRED` (reasoned, not observed), `NOT_VERIFIED`
 (not checked, with the reason). **Nothing was built or run**: no build, no
 test, no computation.
+
+**Revised 2026-12-19** by the Builder chat "Arcium 1.25", on the Owner's
+order: corrections of the text after an outside model and an adviser
+compared this design with the code. Each of their points was checked here
+against the sources before it went in. The Owner's answers Р86–Р91 are
+unchanged; one new question, **Р100**, is open (section 13). Passages added
+or rewritten then carry "(rev. 2026-12-19)". Their repository `path:line`
+were read at `main` `f1336e70ba4881bc5b9973252b3b07a768022b99`, where every
+file under `arcium-psi/` is the same as at `78e6f0d`; their library
+citations were read in the packages downloaded again from crates.io that
+day, with two packages more than in 1.2: `anchor-attribute-account 1.0.2`
+and `solana-falcon512 0.2.1`. Again nothing was built or run.
 
 The weaknesses are described by their class (role confusion, replay, nonce
 reuse) and only as far as the fix needs; this is not a procedure for using
@@ -55,8 +67,9 @@ encrypts each answer under a fresh nonce drawn inside the computation
 (`Shared::new`), and the program accepts each client key once (decision C);
 the signer pays and is recorded with the key, and a stricter binding is
 offered as an option (decision B). All of this holds the same way on Arcium
-0.10.4, 0.16.0 and 0.20.0-rc.2; the newer versions only make reading the
-stored set simpler.
+0.10.4, 0.16.0 and 0.20.0-rc.2; the newer versions make reading the stored
+set simpler, and change other things the code would have to follow (section
+9; rev. 2026-12-19: this said they "only" make reading the set simpler).
 
 ---
 
@@ -145,7 +158,10 @@ confusion, replay, nonce reuse.
   list is decrypted correctly in the "server" position, and the reverse.
   Each step `SOURCE_VERIFIED`; the end-to-end behaviour `INFERRED` (not run).
 - A different shape would not be a defence either: counter mode without a
-  tag decrypts any bytes to some value (tracker F-3, limit 1). What closes
+  tag decrypts any field element to some value (tracker F-3, limit 1).
+  (rev. 2026-12-19: this said "any bytes". A ciphertext element travels as
+  32 bytes; what the nodes do with 32 bytes that are not the canonical form
+  of a field element was not read, `NOT_VERIFIED`.) What closes
   role confusion is who can produce a valid ciphertext for a position (2.5),
   not the type of the position.
 - 0.20.0-rc.2: the same (`arcium-anchor 0.20.0-rc.2
@@ -153,17 +169,35 @@ confusion, replay, nonce reuse.
 
 ### 2.3 Is there protection against replay
 
-- **Of inputs: none in the libraries.** Nothing records a key and nonce or
-  an input. `queue_computation` takes a computation offset chosen by the
-  caller and the arguments (`arcium-anchor 0.10.4 src/lib.rs:248-283`; the
-  IDL's `queue_computation`, `arcium-client 0.10.4 idls/arcium.json`).
-  `SOURCE_VERIFIED` for the libraries. Whether the on-chain Arcium program
-  checks more is `NOT_VERIFIED`: its source is not in the packages, and its
-  IDL has no field for it.
+- **Of inputs: recorded, but no check against a repeat is visible.**
+  (rev. 2026-12-19: this said "Nothing records a key and nonce or an
+  input", which the IDL contradicts.) `queue_computation` takes a
+  computation offset chosen by the caller and the arguments
+  (`arcium-anchor 0.10.4 src/lib.rs:248-283`; the IDL's `queue_computation`,
+  `arcium-client 0.10.4 idls/arcium.json:6386`). The Arcium program's
+  account for a computation stores that computation's arguments, while
+  that account exists (the IDL also has `claim_computation_rent`,
+  `:634`):
+  `ComputationAccount` (`idls/arcium.json:11083`) has a field `arguments`
+  (`:11136`) of type `ArgumentList` (`:11139`). So the key, nonce and
+  ciphertexts of a queued input are held in that account as well as in the
+  transaction. What the libraries and the IDL do not show is any comparison
+  of one computation's arguments with another's: the account's address is
+  derived from the cluster and the caller's offset alone
+  (`idls/arcium.json:6448`, seeds `:6477`, `:6482`;
+  `arcium-anchor 0.10.4 src/lib.rs:546-558`), no account or field is
+  indexed by a key and nonce, and the errors name a computation already
+  initialized or already called back (`:9774`, `:9779`), not a repeated
+  input. `SOURCE_VERIFIED` for the libraries and the IDL. Whether the
+  on-chain Arcium program compares a new computation's arguments with
+  earlier ones is `NOT_VERIFIED`: its source is not in the packages. This
+  design assumes it does not (3.2, fact 2).
 - **Of outputs: partly.** The message the cluster signs covers the output
   bytes and the slot and slot counter of the computation account passed to
   the callback: `arcium-anchor 0.10.4 src/lib.rs:191-233` (message
-  `:201-213`); `0.20.0-rc.2 src/lib.rs:325-345`. `SOURCE_VERIFIED`. But
+  `:201-213`); `0.20.0-rc.2 src/lib.rs:325-345`. `SOURCE_VERIFIED`. It
+  covers neither the circuit, nor the program that queued the computation,
+  nor the address of that account (rev. 2026-12-19; section 8). But
   the slot and counter are read from fixed offsets of whatever account is
   passed (`0.10.4 src/lib.rs:372-393`); our callback takes that account
   unchecked (`programs/arcium-psi/src/lib.rs:309-311`); and the callback
@@ -378,8 +412,13 @@ nobody takes either role by calling an initialisation first:
   all registered numbers, past ones included; both keys are program
   constants, so replacing a lost or stolen key needs a program upgrade, and
   whoever holds the program's upgrade authority is the stronger role (it can
-  replace keys, circuits and checks; tracker F-14); the set is replaced as a
-  whole, ten entries as today (Р87).
+  replace keys, circuits and checks); the set is replaced as a
+  whole, ten entries as today (Р87). (rev. 2026-12-19: this cited tracker
+  F-14 for the upgrade authority. F-14's text does not mention it: that row
+  is about the placeholder program ID, the undelivered result and "MXE
+  authority semantics". No tracker row and no document under `docs/` says
+  who holds the upgrade authority; that is an open item for before a
+  deploy.)
 
 Not offered: fresh operator encryption keys guarded only by the one-time key
 record of 7 а. An operator that sees a user's query before it lands could
@@ -488,6 +527,34 @@ two, the two answers under one keystream show which of them changed.
    client-encrypted input must create the same record. The record also
    covers the case where the nodes' nonce is not fresh. (The operator's set
    update needs no record: its key is fixed and its nonce counted, 5 а.)
+3. (rev. 2026-12-19) **One record per key assumes one byte string per key.**
+   The record's address comes from the 32 bytes of the key as sent. If two
+   different byte strings stood for the same key inside the computation, the
+   same input could be queued under two records and G3 would fail (G2 would
+   still stand on the fresh nonce). What the library checks is the key as a
+   field element, not the 32 bytes sent: a circuit gets the key from a
+   field-element container (`arcis 0.10.4 src/enc.rs:376-381`) through
+   `ArcisX25519Pubkey::new_from_x` (`:307-317`), which writes that element
+   back as its canonical bytes and checks those (`arcis-compiler 0.10.4
+   src/utils/crypto/key.rs:342-350`): not 0, 1, the two listed order-8
+   values or the generator, and a point of the prime-order subgroup
+   (`src/utils/elliptic_curve.rs:573-625`); a key that fails is not refused
+   but replaced by one fixed default key (`enc.rs:313-315`;
+   `key.rs:363-367`). The library's comment says the node checks the client
+   key and inputs it as a curve value (`key.rs:236-237`). `SOURCE_VERIFIED`
+   for the library. So whether the 32 bytes must be the canonical form is
+   decided where the nodes turn them into a field element, in the node
+   software: `NOT_VERIFIED`. A second byte string per key is plausible: the
+   library's own bytes-to-key helper adds the bytes up in the field, which
+   reduces them modulo the field's prime (`arcis 0.10.4
+   src/standard_library/crypto.rs:82-94`), and the key's value plus that
+   prime still fits in 32 bytes (`INFERRED`). Section 10 has a localnet test
+   for it. If that test shows a second byte string accepted, G3 does not
+   hold: the code task stops there and brings it to the Owner, with the
+   remedy it sees (for example the program refusing key bytes that are not
+   the canonical form), which would be a change of this design. (rev.
+   2026-12-19, corrected after the fresh check: the first wording read the
+   library's byte check as applying to the bytes sent.)
 - Weak points: rent for one small account per query, never returned — about
   0.0012 SOL for a 41-byte account at the standard rent rate (`INFERRED`);
   the client must take the answer's nonce from the output instead of
@@ -539,24 +606,125 @@ With Р86 а, Р88 а, Р89 а:
 - A PDA for the set, at fixed seeds: the stored `Enc<Mxe>` (its nonce and
   eleven ciphertexts, the shape of the library's `MXEEncryptedStruct`,
   `arcium-anchor 0.10.4 src/lib.rs:62-65`), the last operator input nonce,
-  and the computation offset of the update in flight.
+  the computation offset of the update in flight, and a flag `written`
+  (rev. 2026-12-19; the states are listed below).
+- (rev. 2026-12-19) The stored set is held as the program's own fields
+  (a `u128` and eleven 32-byte arrays), not as a nested
+  `MXEEncryptedStruct<11>`. That library type derives only
+  `AnchorSerialize` and `AnchorDeserialize`
+  (`arcium-anchor 0.10.4 src/lib.rs:61-65`), while `#[account]` adds
+  `#[derive(…, Clone)]` to the account struct
+  (`anchor-attribute-account 1.0.2 src/lib.rs:227`), and a derived `Clone`
+  needs every field to be `Clone`. So an account struct with the library
+  type nested in it would not compile (`INFERRED` from Rust's rule for a
+  derived `Clone`; `NOT_VERIFIED` by a build, nothing was built).
 - `set_server_set(entries, computation_offset)`: the signer must be the
   operator wallet; `entries.encryption_key` must be the operator encryption
   key and `entries.nonce` greater than the stored one, which it replaces;
   records `computation_offset` as the update in flight (a newer update
   replaces an older one in flight); queues the new circuit with the set PDA
   as a writable callback account.
-- The callback of `set_server_set` writes the set only if its computation
+- The callback of `set_server_set` must call `verify_output` on its output
+  before it uses anything from it, with the cluster account pinned to this
+  MXE's cluster, as the answer callback does today
+  (`programs/arcium-psi/src/lib.rs:190-193`, `:314-315`) (rev. 2026-12-19:
+  stated here as a requirement). It writes the set only if its computation
   account is the one derived from the offset in flight and is owned by the
-  Arcium program, and only on a success output; it then clears the offset.
-  So an older, foreign or replayed signed output cannot overwrite the set,
-  whatever the Arcium program checks (2.3, `NOT_VERIFIED` there). A failure
-  output leaves the set as it was.
+  Arcium program, and only on a success output; it then sets `written` and
+  clears the offset. A failure output leaves the account as it was (the
+  states below).
+- (rev. 2026-12-19; this replaces "So an older, foreign or replayed signed
+  output cannot overwrite the set, whatever the Arcium program checks".)
+  **What that check rests on.** The cluster's signature covers one domain
+  byte, the output bytes, and the slot and slot counter read from the
+  computation account passed to the callback
+  (`arcium-anchor 0.10.4 src/lib.rs:190-234`, `:372-393`). It does not
+  cover the circuit, the program that queued the computation, or the
+  address of the computation account; that address is derived from the
+  cluster and the offset, not from the program (`:546-558`).
+  `SOURCE_VERIFIED`. The key is the
+  cluster account's (`:196-199`), so the same key signs the outputs of
+  other computations of that cluster, of other programs too (`INFERRED`).
+  The callback macro's gate checks that the previous instruction is an
+  Arcium `callback_computation`, not which computation it is for
+  (`arcium-macros 0.10.4 src/arcium_program_macro.rs:87-112`). A queued
+  computation names its callback instructions with a program ID of their
+  own (`CallbackInstruction.program_id`,
+  `arcium-client 0.10.4 idls/arcium.json:10743`, `:10751`); whether the
+  Arcium program lets a computation queued by one program name an
+  instruction of another is `NOT_VERIFIED`. So the program's own check is
+  enough to tie an output to the update in flight under two conditions
+  that lie in the on-chain Arcium program and the node software: (1) the
+  cluster key never signs two messages of the form [success byte, output,
+  slot, slot counter] with the same slot and slot counter — no two
+  computations whose outputs it signs carry the same pair, and nothing
+  else it signs takes that form; (2) for as long as this program keeps an
+  update's offset as the one in flight, the account at the derived address
+  holds the slot and counter of that update and of no other computation.
+  Condition 2 reaches past the computation's own life: this design keeps
+  the offset after a failure output or a missing callback (the states
+  below), and the IDL has instructions named `claim_computation_rent` and
+  `reclaim_expired_computation_fee` that take the computation account
+  (`arcium-client 0.10.4 idls/arcium.json:634`, `:7002`); if one closes
+  it, the offset could be queued again by another caller on the cluster
+  (`INFERRED` from their names and the address's seeds). Both conditions
+  are `NOT_VERIFIED`: the program's and the nodes' source is not in the
+  packages. If one of them fails, the set rests on whether the Arcium
+  program binds a callback to its own computation and to the program that
+  queued it (2.3, `NOT_VERIFIED`); without that, nothing the program itself
+  checks tells a signed output of another computation of the same length
+  (368 bytes: a nonce and eleven ciphertexts,
+  `arcium-macros 0.10.4 src/gen_callback_types.rs:51`) from the update's
+  own. Whether the program gets a further check of its own is question
+  Р100 (section 13).
 - `submit_psi_query(client_data, computation_offset)`: refuses the operator
   encryption key; creates the one-time record for
   `client_data.encryption_key` (payer and recorded owner: the signer);
   refuses if the set was never written; passes the client input as now and
   the stored set as copied arguments (5, last paragraph).
+- (rev. 2026-12-19) **The arguments, named.** The client input stays as
+  today: one `x25519_pubkey`, one `plaintext_u128` and eleven
+  `encrypted_u64` (`lib.rs:130-142`). The stored set follows as one
+  `plaintext_u128` (the stored nonce) and eleven `encrypted_u64` (the
+  stored ciphertexts) (`arcium-anchor 0.10.4 src/arg_builder.rs:84`, `:92`),
+  with no key: an `Mxe` owner holds a nonce only
+  (`arcis 0.10.4 src/standard_library/crypto.rs:25-27`). That is 25
+  arguments, against 26 today. `set_server_set` passes the operator's
+  entries the way a client input is passed. That these are the circuit's
+  parameters is `INFERRED` until `#[check_args]` compiles it.
+- (rev. 2026-12-19) **States of the set account.**
+  - *Not created* (before the first `set_server_set`): the account does not
+    exist and `submit_psi_query` fails when Anchor loads it, as the
+    program's comment records for a missing signer PDA (`lib.rs:266-268`).
+  - *Created, never written*: the first `set_server_set` creates it, after
+    the operator-wallet check, the operator paying. `written` is false; the
+    stored nonce and ciphertexts are zero and are not a set.
+    `submit_psi_query` refuses with an error of its own on
+    `written == false`. "No set yet" is never read from zero bytes: an
+    all-zero `Enc<Mxe>` handed to the circuit would decrypt to some value.
+  - *Written*: `written` is set by the set callback on a verified success
+    output and by nothing else, and is never cleared.
+  - *The operator's counter* (the last operator input nonce) starts at 0,
+    so the first accepted nonce is 1 or more and 0 is never accepted. A
+    nonce equal to the largest `u128` ends the series; only the operator
+    can send it, and the way out would be a program upgrade.
+  - *After an update that did not complete* — a failure output, no callback
+    at all, or a newer update queued over it — the stored set and `written`
+    are unchanged, so queries go on against the last written set (or are
+    refused if there is none). The counter already holds that update's
+    nonce, or a newer one's if a newer update was queued over it, because
+    `set_server_set` replaces it when it queues; the same ciphertext
+    cannot be sent again, and the operator encrypts the entries again
+    under a higher nonce. The offset in flight stays
+    recorded until the next `set_server_set` replaces it; a late success
+    output of the replaced update is then refused. On a failure output
+    `verify_output` returns an error without checking any signature
+    (`arcium-anchor 0.10.4 src/lib.rs:228`), so the callback returns that
+    error and changes nothing. It must not clear the offset in flight on a
+    failure output, which `verify_output` does not authenticate. What the
+    Arcium program does with a callback that returns an error, and whether
+    the failed or expired computation's account is closed while its offset
+    is still recorded here (condition 2 above), is `NOT_VERIFIED`.
 - The non-zero key check stays; the callback of `psi_intersect` is unchanged
   (delivering the answer is F-14).
 
@@ -571,9 +739,14 @@ roughly 900 bytes, `INFERRED`; the copied set travels in the program's call
 to `queue_computation`, not in the transaction. To be measured as the
 localnet test does today.
 
-**Migration.** Nothing is to be deployed before the fix (D-410, item 7), so
-nothing migrates. The
-placeholder program ID stays F-14's question.
+**Migration.** No migration is designed: nothing is to be deployed before
+the fix (D-410, item 7), and no deployed program or account of ours is
+known. (rev. 2026-12-19: this said "so nothing migrates", firmer than what
+is known. Whether any circuit is deployed is `NOT_VERIFIED` (tracker F-3,
+limit 6), and whether an earlier program build was ever deployed was not
+checked either; if one turns up, what happens to it and its accounts is an
+open item, not decided here.) The placeholder program ID
+stays F-14's question.
 
 ---
 
@@ -588,6 +761,23 @@ placeholder program ID stays F-14's question.
   argument budget of one instruction. The nodes read it at execution
   (`INFERRED`), so a set update between queuing and running changes what a
   query sees; both states are valid sets, so this is acceptable.
+- (rev. 2026-12-19) **0.16.0 and later, the call that queues:**
+  `queue_computation` takes one argument more, a last
+  `callback_cu_limit: u32` (`arcium-anchor 0.16.0 src/lib.rs:332-340`, the
+  argument at `:339`; `0.20.0-rc.2 src/lib.rs:398-406`, `:405`); in 0.10.4
+  the list ends with `cu_price_micro` (`src/lib.rs:248-255`, `:254`). Every
+  call changes, and a compute-unit limit for each callback has to be
+  chosen. `SOURCE_VERIFIED`.
+- (rev. 2026-12-19) **0.16.0 and later, the computation account:** before
+  it reads the slot and counter, the library requires the account to be
+  owned by the Arcium program (`0.16.0 src/lib.rs:465-468`;
+  `0.20.0-rc.2 src/lib.rs:531-534`) and to start with the
+  `ComputationAccount` discriminator (`0.16.0 :472-475`;
+  `0.20.0-rc.2 :538-541`). 0.10.4 reads the two fields from whatever
+  account is passed (`src/lib.rs:372-393`). `SOURCE_VERIFIED`. The owner
+  check the design gives the set callback (section 8) is then also the
+  library's; the signed message is the same (output, slot, slot counter),
+  so the two conditions of section 8 stay.
 - **0.20.0-rc.2 only:**
   - `MlKemShared` lets the client's key be agreed by ML-KEM-768 (meant to
     resist a quantum computer). The same "+ 1" rule applies and
@@ -600,6 +790,17 @@ placeholder program ID stays F-14's question.
   - The cluster signs outputs with one Falcon-512 signature per node
     instead of one BLS signature (`src/lib.rs:118-126`, `:325-345`): the
     callback's size and its check change and must be measured again.
+    (rev. 2026-12-19) One signature is 666 bytes
+    (`solana-falcon512 0.2.1 src/lib.rs:91`, the lowest version
+    `arcium-anchor 0.20.0-rc.2` accepts), the library requires exactly
+    one per node (`arcium-anchor 0.20.0-rc.2 src/lib.rs:361-364`), and they
+    travel in the data of the callback instruction, after the output
+    (`:228-261`; for a raw output `:181-208`). `SOURCE_VERIFIED`. For a
+    cluster of two nodes that is 1332 bytes of signatures, more than the
+    1232 bytes of a whole transaction in the format our transactions use
+    today (`INFERRED`: arithmetic). How such a callback is delivered —
+    several transactions, a larger transaction format — was not read:
+    `NOT_VERIFIED`. The set callback's 368-byte output comes on top.
   - `anchor-lang` moves from `=1.0.2` to `=1.2.2` with Solana v4 crates: a
     toolchain change across the workspace and CI
     (`arcium-hq/setup-arcium@v0.10.4`; `CLAUDE.md`, «Версии»).
@@ -625,7 +826,15 @@ placeholder program ID stays F-14's question.
   again (the nonce test fails); dropping the one-time record (a second
   submit succeeds); dropping the operator-wallet check, the operator-key
   check or the nonce counter of `set_server_set`; dropping the callback's
-  check of the computation in flight.
+  check of the computation in flight. (rev. 2026-12-19) Also: clearing the
+  offset in flight on a failure output; accepting a query while `written`
+  is false; recording another key than the signer's as the one-time
+  record's owner. Dropping `verify_output` from the set callback is caught
+  only by a test that delivers a wrongly signed output, or one whose slot
+  does not match, right after an Arcium `callback_computation`
+  (`arcium-macros 0.10.4 src/arcium_program_macro.rs:105-112`); localnet's
+  outputs are signed honestly. If the code task cannot build such a test,
+  this mutation is checked by review only, and the PR says so.
 - Program, localnet: a second submit with the same key fails; a submit
   under the operator encryption key fails; a `set_server_set` not signed by
   the operator wallet, under another key, or with a nonce not above the last
@@ -633,8 +842,48 @@ placeholder program ID stays F-14's question.
   one in flight, and writes nothing on a failure output; of two updates
   queued in turn, only the newer one is written; a submit before any set
   fails; the answer decrypts with the nonce taken from the output.
+- (rev. 2026-12-19) Program, localnet, G4: after a `submit_psi_query` the
+  one-time record names the signer as its owner; the record's rent and the
+  computation's fee left the signer's balance and no other account's; and
+  the Arcium computation account names the signer as its `payer`
+  (`arcium-client 0.10.4 idls/arcium.json:11091`; that this field is the
+  signer is `INFERRED`).
+- (rev. 2026-12-19) Program, localnet, a set update that does not
+  complete (the states of section 8): after a failure output the stored
+  set, `written` and the offset in flight are unchanged, the same entries
+  under the same nonce are refused, and an update under a higher nonce is
+  written; a query between the queuing of an update and its callback is
+  answered from the last written set, or refused if there is none; a
+  query against an account created but never written is refused; a first
+  update with nonce 0 is refused; and what becomes of the Arcium
+  computation account of a failed or expired update while its offset is
+  still recorded (condition 2 of section 8). If a failure output cannot be
+  produced on localnet, the PR says so and names what stands in for it.
+- (rev. 2026-12-19) Program, localnet, the key's byte string (7 а,
+  point 3): the input of an answered query is submitted again with the
+  same key written differently — the key's value plus the field's modulus,
+  and the key with its top bit set. Each must be refused or must give no
+  answer that the first key's secret decrypts; if one does, 7 а point 3
+  says what follows.
 - TS: `decryptResult` takes the nonce from the result; the "+ 1" tests are
   replaced.
+- (rev. 2026-12-19) Existing tests and helpers that the fix breaks and
+  that change with it: the test of `submit_psi_query`'s data length, two
+  inputs and 816 bytes (`arcium-psi/tests/src/crypto.test.ts:216-226`, the
+  length at `:224`); the helper `buildSubmitPsiQueryIx`, which serializes
+  the server input (`arcium-psi/tests/src/program.ts:197-246`, at `:224`);
+  the mock-MPC helper `Psi::run`, which builds the server list as an
+  `Enc<Shared>` and reads the answer back
+  (`arcium-psi/encrypted-ixs/src/lib.rs:135-154`, at `:147-153`); the
+  helper `submitPsiQuery`, which takes the server arguments
+  (`program.ts:248-258`); the test that `buildSubmitPsiQueryIx` accepts
+  ten hashes and a count per side
+  (`arcium-psi/tests/src/scenarios.test.ts:102-113`);
+  the helper `circuitResult` (`crypto.test.ts:37-40`), which builds the
+  result of every `decryptResult` test with the "+ 1" nonce, and with it
+  those tests, the "+ 1" ones first (`crypto.test.ts:165`, `:175`); the
+  circuit hash constant (`scenarios.test.ts:21`) and the localnet test's
+  calls.
 - Not testable from this sandbox: devnet, and whether real nodes draw a
   fresh nonce (`CLAUDE.md`, «Окружение»).
 
@@ -654,11 +903,15 @@ placeholder program ID stays F-14's question.
 - **The operator sees registered numbers**, and a thief of the operator
   encryption key reads every set ever written (5 а).
 - **The upgrade authority** of the program can replace the operator keys,
-  the circuits and every check; who holds it is tracker F-14's question.
+  the circuits and every check; who holds it is recorded nowhere yet, an
+  open item for before a deploy (rev. 2026-12-19: this named tracker F-14,
+  whose text does not cover it; 5 а).
 - **Griefing** (6 а).
 - **The Arcium program's own binding of a callback to its computation** is
-  `NOT_VERIFIED` (2.3); the set callback's own check (section 8) does not
-  depend on it, the answer callback only logs.
+  `NOT_VERIFIED` (2.3). The set callback's own check is enough under the
+  two conditions of section 8; where they fail, the set rests on that
+  binding (rev. 2026-12-19: this said the set callback's check did not
+  depend on it; Р100); the answer callback only logs.
 - F-14, AS-11, C-12, F-15 (a) and M-3 are unchanged.
 
 ---
@@ -675,7 +928,20 @@ placeholder program ID stays F-14's question.
 - Rent, ACU cost and transaction size of the fix: `INFERRED`.
 - Whether the Arcium program binds a callback to its computation account,
   and whether a slot and counter are unique per computation:
-  `NOT_VERIFIED`; the design does not rely on it for the set (section 8).
+  `NOT_VERIFIED`. (rev. 2026-12-19: this said the design does not rely on
+  it for the set.) For the set the design relies either on the two
+  conditions of section 8 (slot and counter unique to what the cluster key
+  signs; the computation account keeping them while an update's offset is
+  recorded) or on that binding; Р100 asks whether the program gets a
+  further check.
+- (rev. 2026-12-19) That a client key has one byte string the nodes accept
+  (7 а, point 3), on which "one record per key" rests: `NOT_VERIFIED`. The
+  library checks the key only as a field element; the nodes' reading of
+  the 32 bytes is not in the packages, and a second byte string per key is
+  plausible (`INFERRED`).
+- (rev. 2026-12-19) That an account struct holding the stored set
+  compiles as section 8 lays it out, and that the circuit's parameters are
+  the 25 arguments named there: `NOT_VERIFIED` (nothing was built).
 - The behaviour of two set updates in flight is designed (the newer wins)
   but not tried.
 - 0.20.0-rc.2's new primitives (ML-KEM, Falcon-512) were read only at their
@@ -689,7 +955,10 @@ placeholder program ID stays F-14's question.
 
 **Answered by the Owner on 2026-12-15 in the Builder chat "Arcium 1.15":
 Р86 а, Р87 а, Р88 а, Р89 а, Р90 а, Р91 а.** The questions are kept as they
-were asked.
+were asked. (rev. 2026-12-19: in Р86 а the "(F-14)" after "the upgrade
+authority is the stronger role" is not borne out by F-14's text, see 5 а;
+the wording is left as it was asked and the answer is unchanged. Р100, at
+the end, is new and not answered.)
 
 **Р86 — Where does the second list come from, and who may write it?**
 - **а) A set the program keeps, encrypted to the Arcium cluster, written
@@ -757,3 +1026,48 @@ were asked.
   known problems, does not show them. (On 2026-12-15 the Owner decided that
   items reported in chat only are not written to the repository, D-410, item
   8; this document was then ordered, so the question is open again.)
+
+**Р100 — Does the program get a further check of its own that a set
+callback belongs to the computation it queued?** (rev. 2026-12-19; asked
+then, **not answered**.) Background, section 8: the cluster's signature
+covers the output, the slot and the slot counter, not the circuit, the
+program or the computation account's address. The design's check (the
+computation account of the offset in flight, owned by the Arcium program)
+is enough under two conditions inside the Arcium program and the node
+software, whose source could not be read; where they fail, the set rests on
+whether the Arcium program binds a callback to its own computation and
+program, which could not be read either. No option below is recommended
+here: the Builder was told to leave the choice to the Owner.
+- а) No further check. The code task tests the two conditions as far as
+  localnet and Arcium's published documentation allow, and what stays
+  unchecked is recorded as a residual. Weak point: the set's integrity
+  then rests on the behaviour of a program whose source is not available.
+- б) The program records more when it queues and compares it in the
+  callback: it reads the new computation account's slot and slot counter
+  after queuing and stores them with the offset in flight; the callback
+  requires the passed account to hold the same values and to name this
+  program and the set circuit (`ComputationAccount.mxe_program_id`,
+  `.computation_definition_offset`, `arcium-client 0.10.4
+  idls/arcium.json:11095`, `:11102`), and requires the preceding
+  `callback_computation` instruction to name the same computation account.
+  Weak points: it reads another program's account at fixed byte offsets,
+  which a library change can move (the library reads the slot the same
+  way, `arcium-anchor 0.10.4 src/lib.rs:375-376`); more code in a rung-4
+  change; it closes an account reused for, or swapped with, another
+  computation (condition 2) and ties the callback to the instruction
+  before it, but not two computations with one slot and counter
+  (condition 1). Whether the account can be read in the queuing
+  instruction is `NOT_VERIFIED`.
+- в) The set circuit also returns, in clear, a value the program chose when
+  it queued (for example this update's operator nonce), and the callback
+  compares it. Weak points: the circuit and the output format change; it
+  tells this program's own computations apart, but another program's
+  circuit can output chosen bytes, that value included, so neither
+  condition is closed for other programs' computations.
+
+Condition 1 — the cluster key never signs two messages of that form under
+one slot and counter — is closed by none of the three. Condition 2 is
+closed by б as far as an account reused, swapped, or closed and queued
+again then holds other values or names another program; в does not close
+it for other programs' computations. What stays open can be confirmed with
+Arcium or accepted as a residual.

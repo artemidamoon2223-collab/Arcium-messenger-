@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-19 UTC (after D-448), by the Builder chat "Arcium 1.23" (013Fd9w13f1yjR99yitmXmzK); open PRs #362–#365 (drafts)
+Updated: 2026-12-19 UTC (after D-449), by the Builder chat "Arcium 1.23" (013Fd9w13f1yjR99yitmXmzK); open PR #366 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-449.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-450.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `976114cada3f24857d598bff02caf22f2fc03601` (merge of PR #361, D-447; before it #360 `e7cfabb` D-445, #359 `fbf8de0`, #358 `488e0a9` D-444, #357 `2703529` D-442; earlier merges: `decisions.md`)
+- `main` = `96327497f525b04ffcfb62c81c9b7851995a077e` (merge of PR #365, D-449; before it #363 `fd3bea1`, #364 `df69115`, #362 `8e523a9` (all D-449), #361 `976114c` D-447, #360 `e7cfabb` D-445; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Arcium 1.23 (D-448): drafts, all checks green, waiting for «Мерж N»: #362 R-55 (`ce00ca0`), #363 R-57 (`42229cd`; emulator only, not a phone), #364 R-61 (`3359785`), #365 Settings hint (`d1bd614`). #362/#364 touch the same files: the second to merge needs a base update. Soak of R-55+R-61: 1831 scenarios, 0 failed. After the merges, on the Owner's word: a tracker PR (R-55 sending half, R-61, R-57, R-58 Settings text). Test-only branches `…-r57-mutA/B/C`: never merge.
+- Arcium 1.23 (D-448, D-449): #362–#365 merged. Tracker PR #366 (draft, `9dc0bf1`; R-55 PARTIAL, R-61 and R-57 FIXED, R-46 note) waits for «Мерж 366». Not in it: R-58's Settings text (#365). Test-only branches `…-r57-mutA/B/C`: never merge; the Owner may delete them.
 - Arcium 1.22 (D-443..D-447): #358–#361 merged; done.
 - Merged (Arcium 1.15, D-417): #340 PSI fix design (`docs/PSI-QUERY-INTEGRITY-DESIGN.md`, Owner's answers Р86 а–Р91 а); #341 tracker R-82, R-83. The fix code is rung 4, Arcium 2, only on the Owner's word; not started.
 - F-4: no PSI deploy anywhere, devnet included (D-410, #342).

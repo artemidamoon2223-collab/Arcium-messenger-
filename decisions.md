@@ -2662,3 +2662,27 @@ D-448 (2026-12-19, OWNER instruction in session `013Fd9w13f1yjR99yitmXmzK` ("Arc
 - Test-only branches `claude/zealous-shannon-g1tyvo-r57-mutA`, `-mutB`, `-mutC` (R-57 mutants, never to merge); the Owner may delete them with the others.
 - #362 and #364 both edit `chat.rs` and `docs/NET-MESSAGING.md`; `git merge-tree` shows no conflict; whichever merges second needs a base update first (§7 step 3).
 - Open, only on the Owner's word: «Мерж 362», «Мерж 363», «Мерж 364», «Мерж 365»; then a tracker PR for R-55 (sending half fixed), R-61, R-57 and the R-58 Settings text. The session's model was switched to Fable and back to Opus by the Owner's `/model` command during the task.
+
+D-449 (2026-12-19, OWNER instruction in session `013Fd9w13f1yjR99yitmXmzK` ("Arcium 1.23"), verbatim: «Мерж 362 / Мерж 364 / Мерж 363 / Мерж 365 / После слияний сделай PR в трекер по R-55, R-57, R-61») — done by the Builder:
+- Merged in the Owner's order, each a merge commit pinned to the head whose check runs were all success (9/9), per `repo-change-protocol` §7; each later PR first brought up to date by `update-branch` (a merge of `main` and nothing else) and its checks waited for:
+  - #362 R-55: head `ce00ca0`, merge `8e523a94983ca0a1bca10567d48278ae5362c590`.
+  - #364 R-61: updated `3359785` → `830300e`, merge `df69115e8210861008820c4fa10bdae53d114875`.
+  - #363 R-57: updated `42229cd` → `c3f1436`, merge `fd3bea1faf4981db3f5410699964d44641fe26d8`.
+  - #365 Settings hint: updated `d1bd614` → `bdee451`, merge `96327497f525b04ffcfb62c81c9b7851995a077e` (= `main`).
+  - After each merge, a fresh fetch showed the `main` tree equal to the merged head's tree. Branches kept.
+- Tracker PR #366 (draft), branch `claude/zealous-shannon-g1tyvo-tracker`, head `9dc0bf1`, `docs/SECURITY-FINDINGS.md` only, rung 1 (DOCS). It adds "Update 2026-12-19: R-55 partial, R-61 and R-57 fixed" at `main` `9632749`:
+  - R-55: PARTIAL (the sending fixed; a cut reset or resolution completes only when called again).
+  - R-61: FIXED.
+  - R-57: FIXED (CI emulator only, not a phone).
+  - R-46: a note, status OPEN.
+  - Also one header line and dated notes on the four rows.
+- Fresh read-only check of the new text (subagent on Opus):
+  - First pass found 3 BLOCKING items, all fixed before the PR:
+    1. The restart after a refusal, the contact's restart and its withdrawal do complete in the next round (sends first, then handles the message again).
+    2. A fourth fatal chat write of R-46's pattern exists: `refuse_handshake` → `set_note` for a refusal of reason 4, `crates/mobile-ffi/src/network/refusals.rs:93-95`, added in `e310b82`. It is recorded in the R-46 note, LOW, no new row.
+    3. #363's fresh agent ran no tests or mutations.
+  - Second pass: no blocking item.
+- Not in the tracker PR: #365's Settings text (an R-58 remaining item); the Owner named R-55, R-57, R-61. `docs/NET-MESSAGING.md:1978-1983` reads "That round does not complete the step that was cut", which is ambiguous for the three stages above. It is recorded in the tracker section, with the doc unchanged.
+- Open, only on the Owner's word:
+  - «Мерж 366».
+  - Deleting the merged branches and the test-only branches `claude/zealous-shannon-g1tyvo-r57-mutA`, `-mutB`, `-mutC`.

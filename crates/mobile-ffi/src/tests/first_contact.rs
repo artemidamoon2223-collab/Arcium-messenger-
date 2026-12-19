@@ -880,7 +880,7 @@ fn deleting_a_contact_keeps_the_refusals_queued_for_others() {
 /// arrives, the new session awaits the contact, not a resolution, and the
 /// notice is still shown.
 #[test]
-fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_other_flags() {
+fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_restart_notice() {
     const FLAG_CONFLICT: u8 = 16;
     const FLAG_PEER_RESET: u8 = 32;
     let relay = start_relay();
@@ -900,7 +900,7 @@ fn a_restart_on_a_refusal_clears_the_conflict_and_keeps_the_other_flags() {
     assert_ne!(handshake_of(carol, &bob), Some(dead), "Carol started again");
     let c = carol.net.conversation(bob.pk.clone()).unwrap();
     assert_eq!(c.session, ChatSessionState::AwaitingPeer, "the conflict is cleared");
-    assert!(c.peer_reset, "the other flags stay: {c:?}");
+    assert!(c.peer_reset, "the restart notice stays: {c:?}");
     relay.stop();
 }
 

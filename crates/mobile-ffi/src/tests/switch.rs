@@ -1337,7 +1337,8 @@ fn a_failed_read_of_a_card_stops_the_switch_before_it_changes_anything() {
 /// during the pass, as another thread's `start_session` would make it (the
 /// hook before the switch wait's lift starts it), so the pass's own start
 /// finds it there and counts nothing; the refresh after the pass commits
-/// the queued text.
+/// the queued text. The test asserts that the hook ran: without it the
+/// pass's own start would succeed and send the text by itself.
 #[test]
 fn a_text_committed_after_the_pass_is_sent_in_the_same_round() {
     let relay = start_relay();
@@ -1355,10 +1356,14 @@ fn a_text_committed_after_the_pass_is_sent_in_the_same_round() {
     smaller.net.set_now(Some(t1 + DAY));
     let net = smaller.net.clone();
     let peer = greater.pk.clone();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let hook_ran = ran.clone();
     crate::network::chat::test_hooks::set_before_wait_lift(move || {
         net.start_session(peer).unwrap();
+        hook_ran.set(true);
     });
     let r = smaller.net.sync_conversations();
+    assert!(ran.get(), "the session appeared during the pass");
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     let mine: Vec<S> = chat(&smaller, &greater).into_iter().filter(|e| e.0).map(|e| e.1).collect();
     assert!(!mine.is_empty());

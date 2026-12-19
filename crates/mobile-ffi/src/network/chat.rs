@@ -1336,10 +1336,11 @@ impl NetworkMessenger {
     /// One round for every conversation: records what the local stores hold,
     /// runs `sync`, starts a session for each contact with queued texts and
     /// none yet (after the fetch, so a waiting handshake from the contact is
-    /// accepted instead), and commits queued texts. A second `sync` sends
-    /// them if the round started a session or committed a text after its
-    /// pass over the contacts; a text committed during that pass (for a
-    /// session the first `sync` accepted) is sent by the next round. Failures are
+    /// accepted instead), and commits queued texts. If its pass over the
+    /// contacts started a session, or a text was committed after that pass,
+    /// a second `sync` sends what is committed; otherwise a text committed
+    /// during that pass (for a session the first `sync` accepted) waits for
+    /// the next round. Failures are
     /// listed in the report; nothing local is lost.
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();

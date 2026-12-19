@@ -1364,3 +1364,44 @@ fn a_failed_read_of_a_card_stops_the_switch_before_it_changes_anything() {
     switched(&twice, 1);
     assert_eq!(all_records(&twice, 1), all_records(&once, 1));
 }
+
+/// A text the round commits after its pass over the contacts is sent by the
+/// round's second `sync` even when the pass started no session (D-441,
+/// mutants: the round's `committed +=` → `*=`, `committed > 0` → `< 0`,
+/// `refresh`'s `result.committed += 1` → `*=`). Here a session appears
+/// during the pass, as another thread's `start_session` would make it (the
+/// hook before the switch wait's lift starts it), so the pass's own start
+/// finds it there and counts nothing; the refresh after the pass commits
+/// the queued text. The test asserts that the hook ran: without it the
+/// pass's own start would succeed and send the text by itself.
+#[test]
+fn a_text_committed_after_the_pass_is_sent_in_the_same_round() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = queued(&addr);
+    greater.net.delete_contact(smaller.pk.clone()).unwrap();
+    greater
+        .net
+        .add_named_contact(smaller.core.contact_card().unwrap(), "again".into())
+        .unwrap();
+    let t1 = two_days_on();
+    set_now(&[&greater, &smaller], t1);
+    rounds(&[&greater], 1);
+    rounds(&[&smaller], 1); // first sighting
+    smaller.net.set_now(Some(t1 + DAY));
+    let net = smaller.net.clone();
+    let peer = greater.pk.clone();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let hook_ran = ran.clone();
+    crate::network::chat::test_hooks::set_before_wait_lift(move || {
+        net.start_session(peer).unwrap();
+        hook_ran.set(true);
+    });
+    let r = smaller.net.sync_conversations();
+    assert!(ran.get(), "the session appeared during the pass");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let mine: Vec<S> = chat(&smaller, &greater).into_iter().filter(|e| e.0).map(|e| e.1).collect();
+    assert!(!mine.is_empty());
+    assert!(mine.iter().all(|s| *s == S::Transmitted), "sent in this round: {mine:?}");
+    relay.stop();
+}

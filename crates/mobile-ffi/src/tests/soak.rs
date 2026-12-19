@@ -73,7 +73,10 @@
 //! completes it); once a resolve completes, the resolver's next `Round`
 //! event dies where the notice is sent, if reached, and the contact's next
 //! one after that where it acts on it, if reached ([`World::observe`],
-//! [`World::step`]).
+//! [`World::step`]). The last of the three, `withdrawn_after_retire`, lies
+//! on the way out of the dead end of a resolved conflict, which random
+//! events almost never build; so one seed in 16 of those that start with a
+//! session starts in that dead end ([`dead_end`]).
 //!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
 //! scenarios, in about 20 s of a debug build on an idle machine (more under
@@ -283,7 +286,40 @@ pub(super) fn shape(seed: u64, steps: usize) -> Shape {
     }
 }
 
-/// The scenario of `seed`.
+/// Whether the scenario of `seed` starts in the dead end ([`dead_end`]):
+/// one seed in 16 of those that start with a session. Such a seed recorded
+/// before the dead end was added (its scenario, or a `SOAK_KEEP` list for
+/// it) no longer replays the same events; with `SOAK_STEPS` under 18 its
+/// list is longer than the steps asked.
+fn starts_in_dead_end(seed: u64, shape: Shape) -> bool {
+    !shape.cold && seed % 16 == 5
+}
+
+/// The dead end of `docs/PRE-CONFIRMATION-DESIGN.md` section 3, as
+/// `tests::dead_end::into_dead_end` builds it (seed 2729's events: reset A,
+/// reset B, round B with what B sent A held back, reset B, round A, B's
+/// envelopes handed back), and its way out (option D1): A shows the
+/// conflict and its user resolves it, B accepts A's given-up session still
+/// on the relay, A sends the withdrawal notice, B acts on it. The aiming of
+/// [`World::observe`] and [`World::step`] puts deaths on that way: A's
+/// resolve (a child dies at `resolve_after_withdrawal`), A's next round at
+/// `withdrawal_after_send`, and B's next one at `withdrawn_after_retire`,
+/// reached only through `accept_withdrawal`, which random conflicts almost
+/// never build (D-441). Holding and handing back up to four envelopes takes
+/// all of A's mailbox, as the scripted test takes it.
+fn dead_end() -> Vec<Ev> {
+    use Ev::*;
+    use Who::*;
+    let mut out = vec![Reset(A), Reset(B), Round(B)];
+    out.extend([Hold(A, 0); 4]);
+    out.extend([Reset(B), Round(A)]);
+    out.extend([Release(A, 0); 4]);
+    out.extend([Round(A), Open(A), Round(B), Round(A), Round(B)]);
+    out
+}
+
+/// The scenario of `seed`: random events, after the [`dead_end`] for the
+/// seeds that start there.
 pub(super) fn generate(seed: u64, shape: Shape) -> Vec<Ev> {
     let mut rng = Rng(seed);
     let l = shape.level;
@@ -311,6 +347,9 @@ pub(super) fn generate(seed: u64, shape: Shape) -> Vec<Ev> {
     let total: u64 = table.iter().map(|(w, _)| w).sum();
     let mut offline = [false, false];
     let mut out = Vec::with_capacity(shape.steps);
+    if starts_in_dead_end(seed, shape) {
+        out.extend(dead_end());
+    }
     while out.len() < shape.steps {
         let mut x = rng.below(total);
         let mut kind = 0;
@@ -1628,6 +1667,29 @@ fn soak_quick() {
                 assert!(hit > 0, "aimed scenario \"{name}\": the death at {point} was not reached");
             }
         }
+    }
+}
+
+/// The [`dead_end`] alone: the deaths aimed at the withdrawal notice's
+/// three points are all reached, `withdrawn_after_retire` included (D-441),
+/// and the scenario passes the checks of its calm end
+/// ([`World::calm_and_check`]).
+#[test]
+fn soak_dead_end_reaches_the_notices_crash_points() {
+    let events = dead_end();
+    let shape = Shape {
+        steps: events.len(),
+        cold: false,
+        level: 1,
+        strict: false,
+    };
+    let (r, tally) = run_tally(0, shape, &events);
+    if let Err(f) = r {
+        panic!("the dead end failed: {}: {}", f.kind, f.detail);
+    }
+    for point in ["resolve_after_withdrawal", "withdrawal_after_send", "withdrawn_after_retire"] {
+        let hit = tally.stats.get(&format!("kill hit {point}")).copied().unwrap_or(0);
+        assert!(hit > 0, "the death at {point} was not reached: {:?}", tally.stats);
     }
 }
 

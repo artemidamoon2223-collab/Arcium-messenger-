@@ -615,3 +615,41 @@ fn a_text_the_relay_refused_is_not_shown_transmitted() {
     assert_eq!(chat(&alice, &bob).last().unwrap(), &(true, S::Pending, "refused".into()));
     relay.stop();
 }
+
+/// A conversation round reports the counts of the `sync` it runs (D-441,
+/// mutants of `merge` in `network/chat.rs`, `+=` → `*=`): the receipt it
+/// took, and the envelopes it kept because their session is not known yet
+/// (Carol's first message, its handshake taken off the relay).
+#[test]
+fn a_conversation_round_reports_the_receipts_and_kept_envelopes_of_its_sync() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    say(&alice, &bob, "a1", "one more");
+    round(&[&alice, &bob]);
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.delivered, 1, "{r:?}");
+
+    let carol = Device::new(&addr, 3);
+    meet(&carol, &bob);
+    say(&carol, &bob, "c1", "before its handshake");
+    round(&[&carol]);
+    let bob_key: [u8; 32] = bob.pk.clone().try_into().unwrap();
+    let all = relay.stored(&bob_key);
+    let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
+    conn.delete(bob_key, all.iter().map(|(seq, _)| *seq).collect()).unwrap();
+    let kept: Vec<Vec<u8>> = all
+        .into_iter()
+        .map(|(_, env)| env)
+        .filter(|env| matches!(Envelope::decode(env), Some(Envelope::Message { sender, .. }) if sender.to_vec() == carol.pk))
+        .collect();
+    assert!(!kept.is_empty());
+    for env in &kept {
+        inject(&addr, &bob, env.clone());
+    }
+    let r = bob.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.deferred as usize, kept.len(), "{r:?}");
+    relay.stop();
+}

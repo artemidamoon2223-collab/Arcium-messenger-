@@ -46,6 +46,14 @@ jobs:
       # gradle-wrapper.properties are compared with the checksums on Gradle's
       # site. This step needs the network: no answer after the retries fails
       # the job.
+      - name: TEST ONLY - the redirect chain of Gradle's checksum addresses
+        run: |
+          for f in gradle-8.9-bin.zip gradle-8.14.3-wrapper.jar gradle-8.14-wrapper.jar gradle-8.9-wrapper.jar; do
+            echo "== $f"
+            curl -sS -m 30 -L -o /tmp/sum.txt -w '%{http_code} hops=%{num_redirects} final=%{url_effective}\n' "https://services.gradle.org/distributions/$f.sha256"
+            cat /tmp/sum.txt; echo
+            curl -sS -m 30 -I "https://services.gradle.org/distributions/$f.sha256" | grep -i '^location'
+          done
       - name: Gradle wrapper checker self-test
         run: python3 .github/scripts/check_gradle_wrapper.py --self-test
       - name: Gradle wrapper jar and distribution are the ones Gradle publishes

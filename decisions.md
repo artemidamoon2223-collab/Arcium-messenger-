@@ -2686,3 +2686,12 @@ D-449 (2026-12-19, OWNER instruction in session `013Fd9w13f1yjR99yitmXmzK` ("Arc
 - Open, only on the Owner's word:
   - «Мерж 366».
   - Deleting the merged branches and the test-only branches `claude/zealous-shannon-g1tyvo-r57-mutA`, `-mutB`, `-mutC`.
+
+D-450 (2026-12-19, OWNER instruction in session `013Fd9w13f1yjR99yitmXmzK` ("Arcium 1.23"), verbatim: «Мерж 366») — done by the Builder:
+- Tracker PR #366 marked ready and merged as a merge commit pinned to head `9dc0bf1`. All 6 check runs were success first (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test); `mergeable_state` was clean, and no base update was needed.
+- Merge `67b7ed2258f41b11a753c345d3cee345b924daca` (parents `9632749`, `9dc0bf1`) = `main`. A fresh fetch shows its tree equal to `9dc0bf1`'s. Branch kept.
+- `docs/SECURITY-FINDINGS.md` on `main` now records: R-55 PARTIAL, R-61 FIXED, R-57 FIXED (CI emulator only, not a phone), and a note on R-46, at `9632749`.
+- Nothing of "Arcium 1.23" is open. Optional, only on the Owner's word:
+  - a tracker note for R-58's Settings text (#365);
+  - a doc fix of the ambiguous sentence at `docs/NET-MESSAGING.md:1978-1983`;
+  - deleting the merged branches and the three test-only branches `…-r57-mutA/B/C`.

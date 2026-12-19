@@ -67,7 +67,11 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// this device first saw that the contact has updated, in either direction
 /// (with no text queued it stays).
 const FLAG_ACCEPT_ONLY: u8 = 4;
-/// A handshake from the peer was refused.
+/// A handshake from the peer was refused. No longer set (tracker R-61): the
+/// checks that refuse a handshake authenticate nothing, and whoever can
+/// write to the mailbox in the contact's name can make one that is refused,
+/// so a refusal must not leave a stored warning. Still read, shown and
+/// cleared: an earlier build may have stored it.
 const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 /// The contact restarted the session (option B): its first message under a
 /// new handshake replaced the session this device held, and the texts
@@ -279,7 +283,8 @@ pub struct Conversation {
     /// The relay served a bundle for this contact that does not match the
     /// pinned card. Queued texts are not sent.
     pub identity_mismatch: bool,
-    /// A handshake from this contact could not be accepted.
+    /// A handshake from this contact could not be accepted. Only as an
+    /// earlier build stored it: this build never sets it (tracker R-61).
     pub handshake_refused: bool,
     /// The contact restarted the secure session (option B): texts this
     /// device had committed to the old one read `NotDelivered`. Cleared when
@@ -646,8 +651,7 @@ struct Refresh {
 }
 
 /// Sets `flag` for `peer`. Used by the network layer when the contact's
-/// first message shows a conflict, and when it could not accept a
-/// handshake.
+/// first message shows a conflict.
 pub(super) fn set_flag(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -848,7 +852,6 @@ pub(super) fn has_flag(messenger: &NetworkMessenger, peer: &[u8; 32], flag: u8) 
 }
 
 pub(super) const CONFLICT: u8 = FLAG_CONFLICT;
-pub(super) const HANDSHAKE_REFUSED: u8 = FLAG_HANDSHAKE_REFUSED;
 
 #[uniffi::export]
 impl NetworkMessenger {
@@ -1078,7 +1081,7 @@ impl NetworkMessenger {
     /// The entry is marked first, in its own transaction, and the committed
     /// message (if any) is abandoned after that, so a `refresh` never reads
     /// the abandonment as `NotDelivered`. From the mark on, `publish_pending`
-    /// never sends the text: it abandons it instead (`cancelled_text`), which
+    /// never sends the text: it abandons it instead (`given_up_text`), which
     /// also covers a crash before this call abandons it, and a text another
     /// thread commits after the mark. A round already past that check may
     /// still send it once; the Android app runs this on its sync thread,
@@ -1220,7 +1223,9 @@ impl NetworkMessenger {
     /// refused once and made again, so texts written meanwhile read
     /// `NotDelivered` (`docs/NET-MESSAGING.md` section 10, "Reset"). Every step repeats safely after a crash, but a
     /// process death part way is not completed by itself: calling it again
-    /// completes it. Works without a connection.
+    /// completes it. A round that runs before that sends none of the texts
+    /// already marked: it abandons them (`given_up_text`; R-55). Works
+    /// without a connection.
     pub fn reset_session(&self, peer: Vec<u8>) -> Result<(), CoreError> {
         self.core.require_switched()?;
         let key = peer_key(&peer)?;
@@ -1551,7 +1556,10 @@ impl NetworkMessenger {
     /// with [`Retire::Any`], which keeps a handshake recorded beside it.
     /// With `Retire::Any`, `note` changes the contact's meta in the
     /// transaction that removes the session, so the change and the removal
-    /// happen together or not at all.
+    /// happen together or not at all. A process death between the marks
+    /// and the abandoning leaves the marked texts in the outbox of a
+    /// session still held; `publish_pending` abandons them instead of
+    /// sending them (`given_up_text`; R-55).
     fn retire_session_texts(
         &self,
         peer: &[u8; 32],
@@ -1933,21 +1941,28 @@ impl NetworkMessenger {
     }
 
     /// Whether the history entry of the text committed under `app_id` reads
-    /// `Cancelled`. `publish_pending` asks before sending each text, and
-    /// abandons a cancelled one instead: so a cancelled text is never sent
-    /// again, whoever committed it and whenever (a crash between
-    /// `cancel_text`'s mark and its abandoning, or a `refresh` on another
-    /// thread that read the entry as `Queued` before the mark and committed
-    /// it after). A text `send_text` committed has no entry; a missing entry
-    /// (damaged store) reads as not cancelled.
-    pub(super) fn cancelled_text(&self, peer: &[u8; 32], app_id: &[u8]) -> Result<bool, CoreError> {
+    /// `Cancelled` or `NotDelivered`: the user was told it will not arrive.
+    /// `publish_pending` asks before sending each text, and abandons such a
+    /// one instead: so a text is never sent after its entry says so,
+    /// whoever committed it and whenever. `Cancelled` (R-15): a crash
+    /// between `cancel_text`'s mark and its abandoning, or a `refresh` on
+    /// another thread that read the entry as `Queued` before the mark and
+    /// committed it after. `NotDelivered` (R-55): a crash between the marks
+    /// and the abandoning of `retire_session_texts`, which leaves the
+    /// session and its outbox in place until the call is repeated. A text
+    /// `send_text` committed has no entry; a missing entry (damaged store)
+    /// reads as not given up.
+    pub(super) fn given_up_text(&self, peer: &[u8; 32], app_id: &[u8]) -> Result<bool, CoreError> {
         let store = self.core.store.lock().map_err(|_| poisoned())?;
         let Some(seq) = get_opt(store.get(&out_key(peer, app_id)))? else {
             return Ok(false);
         };
         let seq = decode_seq(&seq)?;
         Ok(match get_opt(store.get(&entry_key(peer, seq)))? {
-            Some(bytes) => Entry::decode(seq, &Zeroizing::new(bytes))?.state == ChatEntryState::Cancelled,
+            Some(bytes) => matches!(
+                Entry::decode(seq, &Zeroizing::new(bytes))?.state,
+                ChatEntryState::Cancelled | ChatEntryState::NotDelivered
+            ),
             None => false,
         })
     }

@@ -228,6 +228,10 @@ fn a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again() {
     assert_eq!(refusals[0][96], RefusalReason::StaleSignedPrekey as u8);
     assert_eq!(refusals[0][96], 3, "reason 3 on the wire");
     assert_ne!(session(&bob, &alice), ChatSessionState::Established);
+    assert!(
+        !bob.net.conversation(alice.pk.clone()).unwrap().handshake_refused,
+        "refused and answered, with no stored warning (R-61)"
+    );
 
     // Alice may send the refused handshake once more before she reads the
     // refusal; Bob refuses that copy too, and reports nothing else.
@@ -254,9 +258,9 @@ fn a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again() {
 /// As above, but the handshake reaches Bob in time and is recorded, while
 /// its first message is held back until two rotations later: the session
 /// can no longer be made from that handshake (its signed prekey is gone).
-/// The message is dropped and counted, the round reports the refusal, and
-/// the conversation shows that a handshake could not be accepted; no
-/// session is made.
+/// The message is dropped and counted and the round reports the refusal;
+/// no session is made, and no warning is stored for the contact (tracker
+/// R-61: no key was derived, so nothing authenticated that handshake).
 #[test]
 fn a_first_message_past_its_handshakes_grace_is_refused() {
     let relay = start_relay();
@@ -290,7 +294,7 @@ fn a_first_message_past_its_handshakes_grace_is_refused() {
     assert_eq!(r.errors, ["handshake refused: signed prekey is stale"], "{r:?}");
     assert_eq!(r.dropped, 1, "the refused message is counted as dropped: {r:?}");
     assert_ne!(session(&bob, &alice), ChatSessionState::Established);
-    assert!(bob.net.conversation(alice.pk.clone()).unwrap().handshake_refused);
+    assert!(!bob.net.conversation(alice.pk.clone()).unwrap().handshake_refused);
     relay.stop();
 }
 

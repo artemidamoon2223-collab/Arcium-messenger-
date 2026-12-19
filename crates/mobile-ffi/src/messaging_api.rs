@@ -489,7 +489,8 @@ impl ArciumCore {
     /// network layer calls it — `resolve_session_conflict`, after marking
     /// the texts not delivered in the history (a text committed after that
     /// marking is shown `NotDelivered` from its send record); a deleted
-    /// contact; a cancelled text; a GONE message from the peer naming a
+    /// contact; a cancelled text; a text marked `NotDelivered` that a crash
+    /// left in the outbox (R-55); a GONE message from the peer naming a
     /// pending text, shown `NotDelivered` from its send record (R-21); and a
     /// message too long for the relay to store (R-26): only one an older
     /// build committed through `send_text` or `send_message`, never a

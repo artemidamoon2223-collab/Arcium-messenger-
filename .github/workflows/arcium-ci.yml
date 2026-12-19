@@ -26,9 +26,11 @@ jobs:
   # That is asked of the GitHub API, so this step needs the network: no
   # answer after the retries fails the job. The token only reads public
   # repositories here and raises the request limit; the workflow's
-  # permissions stay contents: read.
+  # permissions stay contents: read. The time limit bounds a run in which the
+  # API answers slowly on every attempt; a run that reaches it fails.
   action-pins:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Checker self-test

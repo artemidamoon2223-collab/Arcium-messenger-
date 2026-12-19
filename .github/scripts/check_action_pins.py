@@ -45,8 +45,10 @@ Usage: check_action_pins.py              check the repository this file is in
        check_action_pins.py --self-test  check the checker itself (no network)
 """
 
+import contextlib
 import http.client
 import http.server
+import io
 import json
 import os
 import re
@@ -262,6 +264,24 @@ def scan(root, fetch):
     return errors, counts
 
 
+def online_fetch(token, base=API, sleep=time.sleep):
+    """fetch(path) for scan: the GitHub API over the network, with the retries."""
+    return lambda path: get_retrying(path, lambda p: github_get(p, base=base, token=token), sleep)
+
+
+def run(root, fetch):
+    """Check the tree under `root` and print the result; returns the exit status."""
+    errors, counts = scan(root, fetch)
+    for e in errors:
+        print(f"ERROR: {e}")
+    print(
+        f"{counts.get('files', 0)} files: {counts.get('external', 0)} pinned external "
+        f"({counts.get('pins', 0)} distinct pins, each the commit of its tag in its own repository), "
+        f"{counts.get('local', 0)} local, {counts.get('docker', 0)} docker; {len(errors)} errors"
+    )
+    return 1 if errors else 0
+
+
 class _FakeApi:
     """Answers fetch(path) from a table; an Exception in the table is raised."""
 
@@ -297,7 +317,9 @@ class _LocalApi(http.server.BaseHTTPRequestHandler):
             "/broken": (500, None, b"{}"),
             "/html": (200, None, b"<html>"),
             "/long": (200, None, b'"' + b"x" * MAX_BODY + b'"'),
-        }[self.path]
+            "/repos/o/r/git/ref/tags/v1.0.0": (200, None, json.dumps(_ref("v1.0.0", "a" * 40)).encode()),
+            "/repos/o/down/git/ref/tags/v1.0.0": (500, None, b"{}"),
+        }.get(self.path, (404, None, b"{}"))
         self.send_response(status)
         if location:
             self.send_header("Location", location)
@@ -413,6 +435,36 @@ def self_test_network():
             before = len(_LocalApi.seen)
             expect(f"github_get {path}", outcome(path) is kind)
             expect(f"github_get {path}: one request, no redirect followed", len(_LocalApi.seen) == before + 1)
+
+        # The whole check as main runs it, over real HTTP: the exit status
+        # follows the repository's answer, with the token and the retries.
+        def whole(uses):
+            sleeps, printed = [], io.StringIO()
+            _LocalApi.seen = []
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / ".github/workflows").mkdir(parents=True)
+                (Path(tmp) / ".github/workflows/ci.yml").write_text(f"steps:\n  - uses: {uses}\n")
+                with contextlib.redirect_stdout(printed):
+                    status = run(Path(tmp), online_fetch("s3cret", base, sleeps.append))
+            return status, printed.getvalue(), sleeps
+
+        status, printed, sleeps = whole(f"o/r@{a} # v1.0.0")
+        expect("run: confirmed pin exits 0", status == 0 and "1 pinned external" in printed and "; 0 errors" in printed)
+        expect("run: the token is sent", _LocalApi.seen == [("/repos/o/r/git/ref/tags/v1.0.0", "Bearer s3cret")])
+        status, printed, sleeps = whole(f"o/r@{b} # v1.0.0")
+        expect(
+            "run: commit of a fork or of another release exits 1",
+            status == 1 and "ERROR: .github/workflows/ci.yml:2: tag v1.0.0 of o/r is commit" in printed
+            and "0 pinned external" in printed and "; 1 errors" in printed,
+        )
+        status, printed, sleeps = whole(f"o/none@{a} # v1.0.0")
+        expect("run: a tag that does not exist exits 1", status == 1 and "HTTP 404" in printed and sleeps == [])
+        status, printed, sleeps = whole(f"o/down@{a} # v1.0.0")
+        expect(
+            "run: no usable answer exits 1 after ATTEMPTS requests",
+            status == 1 and f"no usable answer after {ATTEMPTS} attempts" in printed
+            and len(_LocalApi.seen) == ATTEMPTS and sleeps == list(RETRY_DELAYS),
+        )
     finally:
         server.shutdown()
         server.server_close()
@@ -549,17 +601,7 @@ def main(argv):
     if argv[1:]:
         print(__doc__)
         return 2
-    root = Path(__file__).resolve().parents[2]
-    token = os.environ.get("GITHUB_TOKEN") or None
-    errors, counts = scan(root, lambda path: get_retrying(path, lambda p: github_get(p, token=token)))
-    for e in errors:
-        print(f"ERROR: {e}")
-    print(
-        f"{counts.get('files', 0)} files: {counts.get('external', 0)} pinned external "
-        f"({counts.get('pins', 0)} distinct pins, each the commit of its tag in its own repository), "
-        f"{counts.get('local', 0)} local, {counts.get('docker', 0)} docker; {len(errors)} errors"
-    )
-    return 1 if errors else 0
+    return run(Path(__file__).resolve().parents[2], online_fetch(os.environ.get("GITHUB_TOKEN") or None))
 
 
 if __name__ == "__main__":

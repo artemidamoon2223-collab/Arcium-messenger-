@@ -191,7 +191,8 @@ fn without_auth_only_get_bundle_is_answered() {
 }
 
 /// Tracker R-59, over real TLS: before AUTH the relay refuses long frames
-/// without holding them, and the connection goes on in step: the largest
+/// as before, and the connection goes on in step (what it reads at a time
+/// is tested in `server::tests`, not here): the largest
 /// SEND and PUT_BUNDLE and a long DELETE are answered UNAUTHORIZED, the
 /// requests after them are answered as ever, the one AUTH is still accepted,
 /// and after it the same SEND is stored. Likewise after a refused AUTH.

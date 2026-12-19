@@ -66,11 +66,13 @@
 //! descriptors until it closes, stays idle for 60 s, blocks a write for 60 s
 //! (a client that sends and does not read), or, in V2, has not finished its
 //! TLS handshake within [`RelayConfig::handshake_timeout`]. Until a V2
-//! connection has made a valid AUTH, the relay holds at most the first 65
-//! bytes of a request frame (`PRE_AUTH_FRAME`, the length of AUTH; a longer
-//! frame is read and dropped, and refused as it was when it was held), so
-//! such a connection cannot make it hold a frame of [`MAX_FRAME`] (tracker
-//! R-59). At most
+//! connection has made a valid AUTH, the relay keeps at most the first 65
+//! bytes of a request frame (`PRE_AUTH_FRAME`, the length of AUTH): the rest
+//! of a longer frame passes through a fixed buffer of 4 KiB and is dropped,
+//! and the frame is refused as it was when the relay held it whole; a frame
+//! announcing more than [`MAX_FRAME`] closes the connection, as before. So
+//! such a connection no longer makes the relay hold a frame of up to
+//! [`MAX_FRAME`] (tracker R-59). At most
 //! [`RelayConfig::max_connections`] are open, and at most
 //! [`RelayConfig::max_connections_per_address`] from one IP address; one
 //! beyond either is closed at once. That bounds what one address can hold,
@@ -799,9 +801,11 @@ fn refuse_unread(head: &[u8; PRE_AUTH_FRAME], len: usize, config: &RelayConfig) 
 }
 
 /// Answers requests until the connection closes or the relay stops. With a
-/// `session` (V2), every request passes [`Session::screen`] first, and until
-/// the session holds a valid AUTH a frame is read by [`read_unauthenticated`].
-/// V1, and V2 after a valid AUTH, read every frame whole.
+/// `session` (V2), until the session holds a valid AUTH a frame is read by
+/// [`read_unauthenticated`]; a frame it kept whole passes [`Session::screen`]
+/// before [`handle`], and a longer one is answered by [`refuse_unread`]
+/// (the answer `screen` gave it). After a valid AUTH every request passes
+/// `screen` first. V1 reads every frame whole and has no `screen`.
 fn requests(
     mut stream: impl Read + Write,
     state: &Mutex<State>,
@@ -2017,6 +2021,11 @@ mod tests {
         for frame in frames {
             write_frame(&mut input, frame).unwrap();
         }
+        served_raw(state, auth, input)
+    }
+
+    /// As [`served`], for the bytes `input` as they are.
+    fn served_raw(state: &Mutex<State>, auth: Option<Auth>, input: Vec<u8>) -> (Vec<Vec<u8>>, usize) {
         let mut wire = Wire {
             input: io::Cursor::new(input),
             output: Vec::new(),
@@ -2054,11 +2063,11 @@ mod tests {
         assert!(Request::GetBundle { owner: [1; 32] }.encode().len() < PRE_AUTH_FRAME);
     }
 
-    /// Tracker R-59: a V2 connection without a valid AUTH (none yet, or a
-    /// refused one) cannot make the relay hold a long frame. The largest
-    /// SEND, PUT_BUNDLE and DELETE frames are answered UNAUTHORIZED as
-    /// before, but read a fixed buffer at a time, and the request after them
-    /// is read where it starts.
+    /// Tracker R-59: on a V2 connection without a valid AUTH (none yet, or a
+    /// refused one) the relay reads a long frame at most 4 KiB at a time,
+    /// not whole. The largest SEND, PUT_BUNDLE and DELETE frames are
+    /// answered UNAUTHORIZED as before, and the request after them is read
+    /// where it starts.
     #[test]
     fn without_a_valid_auth_a_long_frame_is_refused_unread() {
         for auth in [Auth::None, Auth::Refused] {
@@ -2091,10 +2100,33 @@ mod tests {
                 [unauthorized(), unauthorized(), unauthorized(), Response::NotFound.encode()],
                 "{auth:?}"
             );
-            // A fixed 4 KiB, written out: not the constant under test.
+            // A fixed 4 KiB, written out: not the constant under test. This
+            // bounds each read, not what a reader may keep of it.
             assert!(longest_read <= 4096, "{auth:?}: a read of {longest_read} bytes at once");
             let s = state.lock().unwrap();
             assert!(s.mailboxes.is_empty() && s.bundles.is_empty(), "{auth:?}: nothing stored");
+        }
+    }
+
+    /// A frame announcing more than [`MAX_FRAME`] gets no answer and ends the
+    /// connection, before AUTH as after it and on V1, as before tracker
+    /// R-59: the request before it is answered, nothing after it, even when
+    /// all the bytes it announced follow (a relay that read them would
+    /// answer it, and the request after it).
+    #[test]
+    fn a_frame_announcing_more_than_max_frame_closes_the_connection() {
+        let get_bundle = Request::GetBundle { owner: [2; 32] }.encode();
+        for (over, sent) in [(MAX_FRAME + 1, MAX_FRAME + 1), (MAX_FRAME + 1000, MAX_FRAME + 1000), (u32::MAX as usize, 100)] {
+            let mut input = Vec::new();
+            write_frame(&mut input, &get_bundle).unwrap();
+            input.extend_from_slice(&u32::try_from(over).unwrap().to_be_bytes());
+            input.extend_from_slice(&vec![0; sent]);
+            write_frame(&mut input, &get_bundle).unwrap();
+            for auth in [Some(Auth::None), Some(Auth::Refused), None] {
+                let state = Mutex::new(State::default());
+                let (answers, _) = served_raw(&state, auth, input.clone());
+                assert_eq!(answers, [Response::NotFound.encode()], "{auth:?}, {over} bytes announced");
+            }
         }
     }
 
@@ -2152,7 +2184,7 @@ mod tests {
         for auth in [Auth::None, Auth::Refused] {
             let state = Mutex::new(State::default());
             let (answers, longest_read) = served(&state, Some(auth), &frames);
-            assert!(longest_read <= 4096, "{auth:?}: none of them was held");
+            assert!(longest_read <= 4096, "{auth:?}: read at most 4 KiB at a time");
             assert_eq!(answers.len(), frames.len());
             for (body, answer) in frames.iter().zip(&answers) {
                 assert_eq!(

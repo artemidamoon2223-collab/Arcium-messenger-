@@ -78,10 +78,11 @@ fn two_devices_exchange_texts_and_receipts_over_a_v2_relay() {
     relay.stop();
 }
 
-/// Tracker R-59: the relay holds at most an AUTH's length of a frame until
+/// Tracker R-59: the relay keeps at most an AUTH's length of a frame until
 /// a connection's AUTH is accepted. What the app sends meets that: its
-/// connection without AUTH asks only GET_BUNDLE (`start_session`), and every
-/// other connection makes AUTH first, so its bundle (about 1.8 KiB) and its
+/// connections without AUTH ask only GET_BUNDLE (`start_session`, and the
+/// switch wait's check in `chat.rs`), and every other connection makes AUTH
+/// first, so its bundle (1773 bytes, `PREKEY_BUNDLE_LEN`) and its
 /// largest message (a text of `wire::MAX_CONTENT` bytes, the largest
 /// envelope this build sends) go out after it, and both ways arrive.
 #[test]

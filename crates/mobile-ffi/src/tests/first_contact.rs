@@ -772,6 +772,61 @@ fn a_restart_killed_at_each_step_completes_without_losing_or_repeating_a_text() 
     }
 }
 
+/// Tracker R-55, the same window in the restart after a refusal: Carol dies
+/// after marking the dead session's text `NotDelivered` and before
+/// abandoning it. Her next round publishes its outbox before it reads the
+/// refusal again, and does not send the marked text; the refusal then
+/// completes the restart as before.
+#[cfg(unix)]
+#[test]
+fn a_restart_killed_after_its_marks_never_sends_the_marked_text() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let idx = writers
+        .iter()
+        .position(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    let carol = &writers[idx];
+    let (app_id, dead_text) = (format!("first-{idx}"), format!("first {idx}"));
+    carol.sync();
+    bob.sync();
+    assert_eq!(refusals_for(&relay, carol), 1);
+    let wire = pending_text_wire(carol, &bob, &app_id).expect("committed to the refused session");
+    super::network_crash::run_child(carol, &addr, "sync", Some("refusal_after_mark"), &bob.pk);
+
+    let log = SendLog::start(&addr);
+    let carol = carol.restart(&log.addr);
+    assert_eq!(state_of(&carol, &bob, &dead_text), Some(S::NotDelivered));
+    assert_eq!(
+        pending_text_wire(&carol, &bob, &app_id),
+        Some(wire.clone()),
+        "marked, still in the outbox"
+    );
+    carol.sync();
+    assert!(!log.messages().contains(&wire), "a text marked NotDelivered was sent");
+    assert_eq!(pending_text_wire(&carol, &bob, &app_id), None, "abandoned instead");
+
+    say(&carol, &bob, "later", "later");
+    for _ in 0..12 {
+        rounds(&[&bob, &carol], 1);
+        if session(&carol, &bob) == ChatSessionState::Established
+            && state_of(&carol, &bob, "later") == Some(S::Delivered)
+        {
+            break;
+        }
+    }
+    assert_eq!(session(&carol, &bob), ChatSessionState::Established);
+    assert_eq!(state_of(&carol, &bob, "later"), Some(S::Delivered));
+    assert_eq!(state_of(&carol, &bob, &dead_text), Some(S::NotDelivered));
+    assert_eq!(received(&bob, &carol), vec!["later".to_string()], "never the dead text");
+    assert!(!log.messages().contains(&wire), "nor in any later round");
+    // The log sees what this device sends ("later" reached Bob through it):
+    // its silence above is not blindness.
+    assert!(!log.messages().is_empty(), "the log saw the later text");
+    relay.stop();
+}
+
 /// Deleting one contact leaves the refusals queued for the others: Carol's
 /// refusal, kept while the relay refused her, still goes out after Bob
 /// deletes another contact.

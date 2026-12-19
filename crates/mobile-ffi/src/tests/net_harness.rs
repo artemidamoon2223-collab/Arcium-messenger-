@@ -210,6 +210,19 @@ pub fn stored_messages(relay: &RelayHandle, to: &Device) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The committed wire bytes of the text `from` sent to `to` from the chat
+/// under `app_id`, while it is still in `from`'s outbox.
+pub fn pending_text_wire(from: &Device, to: &Device, app_id: &str) -> Option<Vec<u8>> {
+    let handle = core_crypto::session_handle::local_session_handle(&to.pk.as_slice().try_into().unwrap());
+    let id = crate::network::wire::client_id::text(app_id.as_bytes());
+    from.core
+        .pending_outgoing_all(handle)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.client_message_id == id)
+        .map(|m| m.wire)
+}
+
 /// What the proxy breaks for the next request with the armed operation byte.
 #[derive(Clone, Copy)]
 pub enum Cut {
@@ -290,6 +303,68 @@ fn relay_through(mut client: TcpStream, target: &str, armed: &AtomicU8, mode: &A
         if hit {
             break; // drop the response
         }
+        if write_frame(&mut client, &resp).is_err() {
+            break;
+        }
+    }
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = server.shutdown(Shutdown::Both);
+}
+
+/// A TCP proxy in front of a `RELAY_PROTOCOL_V1` relay that changes nothing
+/// and records the envelope of every SEND request that passes: what a
+/// device put on the wire, whatever the relay then did with it (the relay
+/// stores a repeated envelope once and answers it like a new one, so its
+/// mailbox does not show a second send).
+pub struct SendLog {
+    pub addr: String,
+    sends: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl SendLog {
+    pub fn start(relay: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let sends = Arc::new(Mutex::new(Vec::new()));
+        let (target, log) = (relay.to_string(), sends.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let (target, log) = (target.clone(), log.clone());
+                std::thread::spawn(move || log_through(client, &target, &log));
+            }
+        });
+        Self { addr, sends }
+    }
+
+    /// The wire bytes of every message envelope sent through here so far.
+    pub fn messages(&self) -> Vec<Vec<u8>> {
+        self.sends
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match Envelope::decode(e) {
+                Some(Envelope::Message { wire, .. }) => Some(wire),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn log_through(mut client: TcpStream, target: &str, log: &Mutex<Vec<Vec<u8>>>) {
+    let Ok(mut server) = TcpStream::connect(target) else {
+        return;
+    };
+    while let Ok(Some(req)) = read_frame(&mut client) {
+        // SEND: the operation byte 3, the recipient's key, the envelope.
+        if req.first() == Some(&3) && req.len() > 33 {
+            log.lock().unwrap().push(req[33..].to_vec());
+        }
+        if write_frame(&mut server, &req).is_err() {
+            break;
+        }
+        let Ok(Some(resp)) = read_frame(&mut server) else {
+            break;
+        };
         if write_frame(&mut client, &resp).is_err() {
             break;
         }

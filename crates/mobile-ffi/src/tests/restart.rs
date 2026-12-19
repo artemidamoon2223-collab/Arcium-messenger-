@@ -921,9 +921,12 @@ fn a_reset_killed_after_its_marks_never_sends_a_marked_text() {
     assert_eq!(session(&alice, &bob), ChatSessionState::Established, "the old session");
     assert!(!peer_reset(&bob, &alice), "nothing was restarted");
     say(&alice, &bob, "a4", "after");
+    let after = pending_text_wire(&alice, &bob, "a4").expect("committed");
     rounds(&[&alice, &bob, &alice], 2);
     assert!(chat(&bob, &alice).contains(&(false, S::Received, "after".into())));
     assert!(chat(&alice, &bob).contains(&(true, S::Delivered, "after".into())));
+    // The log sees what this device sends: its silence above is not blindness.
+    assert!(log.messages().contains(&after), "the log saw the later text");
     relay.stop();
 }
 

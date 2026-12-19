@@ -805,6 +805,7 @@ fn a_restart_killed_after_its_marks_never_sends_the_marked_text() {
     );
     carol.sync();
     assert!(!log.messages().contains(&wire), "a text marked NotDelivered was sent");
+    assert_eq!(pending_text_wire(&carol, &bob, &app_id), None, "abandoned instead");
 
     say(&carol, &bob, "later", "later");
     for _ in 0..12 {
@@ -820,6 +821,9 @@ fn a_restart_killed_after_its_marks_never_sends_the_marked_text() {
     assert_eq!(state_of(&carol, &bob, &dead_text), Some(S::NotDelivered));
     assert_eq!(received(&bob, &carol), vec!["later".to_string()], "never the dead text");
     assert!(!log.messages().contains(&wire), "nor in any later round");
+    // The log sees what this device sends ("later" reached Bob through it):
+    // its silence above is not blindness.
+    assert!(!log.messages().is_empty(), "the log saw the later text");
     relay.stop();
 }
 

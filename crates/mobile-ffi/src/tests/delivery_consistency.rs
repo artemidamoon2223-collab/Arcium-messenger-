@@ -219,6 +219,12 @@ fn a_resolution_killed_after_its_marks_never_sends_the_marked_text() {
     assert_eq!(g.net.conversation(s.pk.clone()).unwrap().session, ChatSessionState::Established);
     assert_eq!(state_of(&g, &s, text), Some(S::NotDelivered));
     assert!(!received(&s, &g).contains(&text.to_string()));
+    // The log sees what this device sends: its silence above is not blindness.
+    say(&g, &s, "after", "after the resolution");
+    let after = pending_text_wire(&g, &s, "after").expect("committed to the new session");
+    rounds(&[&g, &s], 2);
+    assert!(log.messages().contains(&after), "the log saw the later text");
+    assert!(received(&s, &g).contains(&"after the resolution".to_string()));
     relay.stop();
 }
 

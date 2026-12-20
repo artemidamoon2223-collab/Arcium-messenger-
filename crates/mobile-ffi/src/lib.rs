@@ -39,7 +39,7 @@ mod prekeys;
 mod responder;
 mod switch;
 pub(crate) mod version_floor;
-pub use error::CoreError;
+pub use error::{CoreError, RelayFailure};
 pub use identity::{local_session_handle, Identity};
 pub(crate) use handshake::*;
 pub(crate) use identity::*;

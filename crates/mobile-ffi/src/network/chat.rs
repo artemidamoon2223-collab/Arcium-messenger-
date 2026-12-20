@@ -1360,7 +1360,7 @@ impl NetworkMessenger {
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();
         if let Err(e) = self.sync_conversations_round(&mut report) {
-            report.errors.push(e.to_string());
+            report.failed(&e);
         }
         report
     }
@@ -1396,6 +1396,8 @@ fn merge(into: &mut SyncReport, r: SyncReport) {
     into.dropped += r.dropped;
     into.deferred += r.deferred;
     into.errors.extend(r.errors);
+    // The first failure's kind, as the lines above keep their order.
+    into.relay_failure = into.relay_failure.or(r.relay_failure);
 }
 
 impl NetworkMessenger {
@@ -1511,7 +1513,7 @@ impl NetworkMessenger {
                 }
                 // Raced with an accepted handshake: the session exists.
                 Err(CoreError::SessionAlreadyExists { .. }) => {}
-                Err(e) => report.errors.push(e.to_string()),
+                Err(e) => report.failed(&e),
             }
         }
 
@@ -2422,5 +2424,30 @@ pub(crate) mod test_hooks {
         if let Some(f) = BETWEEN.with(|h| h.borrow_mut().take()) {
             f();
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use crate::RelayFailure;
+
+    /// The merged report's kind is that of its first network failure: the
+    /// report merged into, if it has one, else the one merged.
+    #[test]
+    fn a_merged_report_keeps_the_first_kind() {
+        let with = |kind| SyncReport {
+            errors: vec!["network: x".into()],
+            relay_failure: Some(kind),
+            ..SyncReport::default()
+        };
+        let mut into = SyncReport::default();
+        merge(&mut into, SyncReport::default());
+        assert_eq!(into.relay_failure, None);
+        merge(&mut into, with(RelayFailure::BadAnswer));
+        assert_eq!(into.relay_failure, Some(RelayFailure::BadAnswer));
+        merge(&mut into, with(RelayFailure::Unreachable));
+        assert_eq!(into.relay_failure, Some(RelayFailure::BadAnswer));
+        assert_eq!(into.errors.len(), 2);
     }
 }

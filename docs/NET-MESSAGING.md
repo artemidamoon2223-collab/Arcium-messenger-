@@ -1465,6 +1465,53 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 | two instances on one database (two processes) | maintenance and the publication record read the prekey record again inside their transaction, so it is created once and rotated once. A first message promoted in one instance while the other rotates or records a publication fails its byte-identical precondition on the prekey record: it is deleted (nothing is stored for the user, tracker R-61), and its retransmission is answered (under the previous key after a rotation). A promotion in the other instance that commits between this instance's maintenance read and its export (maintenance first reads without a transaction, and the export is a separate read) makes the published bundle pair the current signed prekey with the new one-time prekey: until the next round rotates, a handshake under that pair is answered (so a copy of the store holding the current key could replace a second session, section 8), and one read after that rotation is refused once and made again. Production runs one sync loop; the tests use two instances in one process for creation and rotation only, and none runs this interleaving |
 | going back to a build before signed-prekey rotation | not supported: that build cannot read the prekey record (186 bytes), so every round fails at the bundle export; the record is not overwritten |
 
+
+## 7a. What the person sees when a round fails
+
+A round that ends on a network failure (a report line `network: …`) also
+names its kind, as a type: `SyncReport::relay_failure`, the kind of the
+report's first such line, and `CoreError::Network::kind` for a call that
+fails the same way (`crates/mobile-ffi/src/error.rs`, `RelayFailure`). The
+app reads that field, never the English text, and shows one banner per kind
+(`linkBannerText`, `android/app/src/main/kotlin/com/arcium/messenger/ui/contacts/LinkBannerText.kt`).
+Nothing else changes: the round ends where it did, the app waits as long
+after it as before, `errors` lists the same lines, nothing more is sent or
+stored. A report that names no kind reads as unreachable.
+
+None of these kinds is evidence against anyone: whoever is on the path to
+the relay can cause some of them (as tracker R-61 says of a refused
+handshake), so no banner accuses or alarms. Each says what the app saw,
+and that messages wait on this device.
+
+| kind | what the app saw | who can cause it | banner |
+|---|---|---|---|
+| `Unreachable` | no connection; it broke or timed out at any point (the connect, the TLS handshake, a request); Tor not available for an onion relay; a TLS handshake that got an answer that is no TLS 1.3 server (an alert, another version, plain HTTP) | anyone on the path; no network at all | "Relay unreachable: messages wait on this device and are sent when it is back." ("No network: …" when Android sees no network), as before |
+| `KeyNotProven` | V2: a TLS 1.3 server answered and did not prove the pinned key: another raw public key, the pinned one without a valid signature, or a certificate instead of a raw key (`ClientError::key_not_proven`). No message was sent on that connection | anyone on the path (a Wi-Fi sign-in page that answers for every address, a network that intercepts TLS), as well as a relay whose key changed or a connection string of another relay | "Could not confirm the relay: what answered did not show the relay's key, so no messages were sent to it. A Wi-Fi sign-in page or a changed relay can cause this. Messages wait on this device." |
+| `BadAnswer` | an answer that the protocol does not allow: a malformed or oversized frame, a response of the wrong type, a refusal of a request this relay never refuses (anything but a SEND, whose refusal is not a failure, and an AUTH), more envelopes than asked for, sequence numbers out of order. The round stopped there | V2: only the holder of the relay's TLS key (a relay of another build included). V1: anyone on the path | "The reply on the relay connection was not in the expected form, so this sync stopped. Nothing is lost: messages wait on this device, and the app tries again." |
+| `AuthFailed` | V2: the relay refused this device's AUTH, or no AUTH could be made (the connection string's auth key is of low order). Nothing else was sent on that connection | the relay's operator; a connection string whose auth key is not that relay's (local configuration) | "This device could not sign in to the relay, so this sync stopped. Check the relay connection string in Settings. Nothing is lost: messages wait on this device." |
+| `BadAddress` | the relay address is not one the core tries (section 3, `check_v1`, `RelayAddress::parse`). Nothing was tried | local configuration only | "The relay address in Settings cannot be used, so nothing was tried. Messages wait on this device." |
+
+What each kind means for a development relay (V1, no TLS, no AUTH): it is
+never `KeyNotProven` or `AuthFailed`; and since nothing on the path is
+authenticated, `BadAnswer` there can come from anyone on the path, not only
+from the relay.
+
+For a relay at an onion address (section 3a): Tor not starting, needing an
+update, or failing to reach the service is `Unreachable`. Tor itself checks
+that the service holds the onion address's key, so a network on the way
+cannot answer in its place: there `KeyNotProven` (V2) means the service
+reached presents another TLS key than the connection string pins (a relay
+whose key changed, or another relay's string), and `BadAnswer` on V1 comes
+only from the service's operator. INFERRED from Tor's design; not run.
+
+Limits. The kind is the first network failure's only, as the banner shows
+the first line. Which kind a given real network produces is INFERRED from
+rustls's behaviour, not observed: a network that intercepts TLS with a
+certificate is `KeyNotProven` only if it answers the client's request for a
+raw key by ignoring it (rustls then reports the certificate type); one that
+answers with a TLS alert instead is `Unreachable`. The kinds tell nothing
+about who caused them, by design.
+
 ## 8. Not provided
 
 - Anonymity towards the relay, and metadata protection beyond what Tor hides

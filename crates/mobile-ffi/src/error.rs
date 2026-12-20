@@ -2,6 +2,49 @@
 
 use super::*;
 
+/// What kind of failure a [`CoreError::Network`] is: what this device saw,
+/// for the application to say in plain words (docs/NET-MESSAGING.md,
+/// section 7a). A sync report carries its first one
+/// (`SyncReport::relay_failure`). It changes nothing in what the core does:
+/// a round ends where it did, and is repeated as before.
+///
+/// None of these is evidence against anyone. Whoever is on the path to the
+/// relay can cause `Unreachable` and `KeyNotProven`, and with a development
+/// (V1) relay, which has no TLS, `BadAnswer` too; so the application words
+/// none of them as an accusation or an alarm (as tracker R-61 for a refused
+/// handshake).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayFailure {
+    /// No connection, or it broke or ran out of time, at any point: the
+    /// connect, the TLS handshake, a request. Also Tor not available for an
+    /// onion relay, and a TLS handshake that failed for another reason than
+    /// `KeyNotProven` (what answered was no TLS 1.3 relay at all).
+    Unreachable,
+    /// V2 only: the TLS handshake got an answer that did not prove the
+    /// pinned key: another raw public key, or the pinned one without a
+    /// valid signature under it (`relay::client::ClientError::key_not_proven`).
+    /// Nothing was sent on that connection. A network that answers in the
+    /// relay's place causes it as well as a relay whose key changed or a
+    /// connection string of another relay.
+    KeyNotProven,
+    /// An answer arrived and was not what the protocol allows: a malformed
+    /// or oversized frame, a response of the wrong type, a refusal of a
+    /// request this build's relay does not refuse (anything but a SEND or
+    /// an AUTH), more envelopes than asked for, or sequence numbers out of
+    /// order. The round stopped there. On V2 only the holder of the relay's
+    /// TLS key can cause it (a relay of another build included); on V1,
+    /// anyone on the path.
+    BadAnswer,
+    /// V2 only: the relay refused this device's AUTH, or no AUTH could be
+    /// made (the connection string's auth key is of low order). Nothing
+    /// else was sent on that connection. The relay's operator, or a
+    /// connection string whose auth key is not that relay's.
+    AuthFailed,
+    /// The relay address this device was given is not one the core may
+    /// try (`Relay::Invalid`). Nothing was tried. Local configuration only.
+    BadAddress,
+}
+
 #[derive(Debug, Error, uniffi::Error)]
 pub enum CoreError {
     #[error("storage error: {msg}")]
@@ -116,9 +159,11 @@ pub enum CoreError {
     #[error("outcome unknown for an operation on session {session_id}; repeat it")]
     RepeatableOutcomeUnknown { session_id: u64 },
     /// The relay could not be reached, or the connection failed; whether the
-    /// last request took effect is unknown. Nothing local was lost.
+    /// last request took effect is unknown. Nothing local was lost. `kind`
+    /// says which sort of failure it was, for the application's wording;
+    /// the text is `msg` alone, as before.
     #[error("network: {msg}")]
-    Network { msg: String },
+    Network { msg: String, kind: RelayFailure },
     /// Not a `CONTACT_CARD_V1`.
     #[error("invalid contact card: {msg}")]
     InvalidContactCard { msg: String },

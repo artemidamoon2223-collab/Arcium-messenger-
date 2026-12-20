@@ -79,6 +79,7 @@ impl NetworkMessenger {
             if items.len() > MAX_FETCH as usize {
                 return Err(CoreError::Network {
                     msg: "relay returned more envelopes than asked for".into(),
+                    kind: RelayFailure::BadAnswer,
                 });
             }
             if items.is_empty() {
@@ -91,6 +92,7 @@ impl NetworkMessenger {
                 if seq <= after {
                     return Err(CoreError::Network {
                         msg: "relay returned envelopes out of order".into(),
+                        kind: RelayFailure::BadAnswer,
                     });
                 }
                 if seq > until {

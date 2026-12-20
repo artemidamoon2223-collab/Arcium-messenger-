@@ -41,6 +41,7 @@ impl OnionPath for StandInTor {
             })),
             None => Err(CoreError::Network {
                 msg: "Tor did not start: no network (stand-in)".into(),
+                kind: crate::RelayFailure::Unreachable,
             }),
         }
     }

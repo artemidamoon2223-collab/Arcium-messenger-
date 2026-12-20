@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-20 UTC (after D-460), by the Builder chat "Handshake model code alignment" (013Fd9vzUuGus7rUf63dTpPB); open PRs #380–#385
+Updated: 2026-12-20 UTC (after D-461), by the Builder chat "Handshake model code alignment" (013Fd9vzUuGus7rUf63dTpPB); open PR #382 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. The Owner's answer rules
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-461.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-462.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `39f3357fef01a714b9826fe23160855676cd95fb` (merge of PR #379, D-458; earlier merges: `decisions.md`)
+- `main` = `2450cc8ff1331b99efc608a4bbfa1ada7c49dced` (merge of PR #385, D-461; before it #384 `69ba879`, #383 `41b633f`, #381 `d3313b1`, #380 `8aef3e6`; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Handshake model code alignment (D-459, D-460): PRs #380 (docs), #381 (tests), #383 (docs), #384 (tests), #385 (model copies) ready, not merged; #382 (draft, handshake model copies) waits for its last ProVerif runs, then the final body. Each merge only on «Мерж N». Not built, by the Owner's order: joint handshake+rekey model, rekey model going on after RPlain (estimates in #385).
+- Handshake model code alignment (D-459..D-461): #380, #381, #383, #384, #385 merged. #382 (draft, handshake model copies) waits for its last ProVerif runs, then the final body; merge only on «Мерж 382». Not built, by the Owner's order: joint handshake+rekey model, rekey model going on after RPlain (estimates in #385).
 - Arcium 1.25 (D-454..D-458): #373, #374, #376–#379 merged. Owner question Р100 open (needed before the PSI fix code). On the Owner's word: skill reference `bridge-topology.md` step 3; `cache: gradle`; the 8.14.x wrapper jar. Test-only branches `…-azj4bm-r7*-mut*`, `-r72-probe` (D-456): never merge.
 - Arcium 1.24, 1.23 (D-448..D-453): #362–#372 merged. Owner options: relay memory row per envelope; R-67 first start; R-58 tracker note; delete merged and test-only `…-r57-mutA/B/C` branches.
 - Merged (Arcium 1.15, D-417): #340 PSI fix design (`docs/PSI-QUERY-INTEGRITY-DESIGN.md`, Owner's answers Р86 а–Р91 а; text revised in #379); #341 tracker R-82, R-83. The fix code is rung 4, Arcium 2, only on the Owner's word; not started.

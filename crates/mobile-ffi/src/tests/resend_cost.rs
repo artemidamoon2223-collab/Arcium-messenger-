@@ -1,22 +1,18 @@
-//! What one text costs on the relay: how often a round sends again a text
+//! What one text costs on the relay: whether a round sends again a text
 //! whose receipt already waits in the mailbox, and what the contact answers
-//! to that copy. A measurement, pinned as the code behaves; it says nothing
-//! about what the order of a round should be.
+//! to such a copy.
 //!
-//! A round (`NetworkMessenger::sync_round`) publishes what is pending
-//! twice: once before it reads the mailbox and once after. A pending text
-//! is sent again when its wait has passed (`outbox::due`:
-//! `retransmit_after` after the first send, then twice as long each time).
-//! So a text sent in one round is sent again by the first publishing of the
-//! next round the wait allows, before that round has read the receipt that
-//! may already be waiting; the contact deletes the first copy when it
-//! accepts it, so the second one is stored anew, reaches the contact as a
-//! duplicate, and is answered with a second receipt.
-//!
-//! Whether the first publishing should send repeats at all, or come after
-//! the read, is the owner's decision (`network.rs` and `outbox.rs` are not
-//! changed here). These tests fail when that order changes: their numbers
-//! are then to be measured again, not the change undone.
+//! A round (`NetworkMessenger::sync_round`) publishes twice: before it reads
+//! the mailbox, only what the relay never accepted in this process
+//! (`Publish::New`); after the read, everything due, repeats included
+//! (`Publish::Due`). A pending text is due again when its wait has passed
+//! (`outbox::due`: `retransmit_after` after the first send, then twice as
+//! long each time). So a text whose receipt waits in the mailbox is read as
+//! delivered before anything could send it again: one text and one receipt
+//! are stored, and the contact sees no duplicate. Only after a round that
+//! read and then did not reach its last publishing (its budget ran out, or
+//! an error ended it) does the next round send repeats before it reads
+//! (`tests::round_order`), as every round did before this order.
 //!
 //! The test devices of `net_harness` use a wait of 0, so they also send a
 //! pending message again in the second publishing of the round that first
@@ -32,13 +28,9 @@
 //! background and 4 s on screen after a round that took nothing in, but
 //! 1.5 s (`ACTIVE_DELAY_MS`) after a round that accepted or delivered
 //! something or accepted a session, in the background too; the wait before
-//! a repeat is 5 s (`ArciumCore.kt`). A round that comes before the wait
-//! has passed sends nothing again (`a_round_sooner_than_the_wait_sends_
-//! nothing_again`). So the repeats counted here are those of rounds that
-//! come after the wait: in the background, a round that follows a round
-//! that took nothing in. Two phones in a quick exchange, whose every round
-//! takes something in, repeat less (INFERRED from the pacing; not measured
-//! here).
+//! a repeat is 5 s (`ArciumCore.kt`). The cases here cover a next round
+//! after the wait (wait 0, and 3 s with a pause of 3.1 s) and one before it
+//! (`a_round_sooner_than_the_wait_sends_nothing_again`).
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -272,14 +264,13 @@ fn one_text(retransmit_after_ms: u64, pause: Duration) -> OneText {
     }
 }
 
-/// Task: one text, test devices (wait 0). The sender's round after the
-/// contact's answer puts the text on the relay again and reads the receipt
-/// in the same round; the contact then takes a duplicate and sends a second
-/// receipt. Two texts and two receipts are stored where one of each would
-/// do; a third request for the text is the same-round repeat of the test
-/// devices.
+/// One text, test devices (wait 0). The sender's round after the
+/// contact's answer reads the receipt before it could send the text again:
+/// one text and one receipt stored, no duplicate, no second receipt. The
+/// second request for the text is the same-round repeat of the test
+/// devices, which finds the first copy on the relay.
 #[test]
-fn a_delivered_text_is_sent_again_before_its_receipt_is_read() {
+fn a_delivered_text_is_not_sent_again_once_its_receipt_waits() {
     let seen = one_text(0, Duration::ZERO);
     eprintln!("one text, wait 0: {seen:?}");
     assert_eq!(
@@ -289,54 +280,52 @@ fn a_delivered_text_is_sent_again_before_its_receipt_is_read() {
                 texts: Sends {
                     first: 1,
                     same_round: 1,
-                    again: 1,
+                    again: 0,
                 },
                 carriers: Sends::default(),
                 receipts: Sends {
-                    first: 2,
+                    first: 1,
                     same_round: 0,
                     again: 0,
                 },
-                stored: 4,
-                duplicates: 1,
+                stored: 2,
+                duplicates: 0,
             },
-            stored_again: true,
+            stored_again: false,
             delivered_in_that_round: true,
-            contact_then: (1, 1),
+            contact_then: (0, 0),
         }
     );
-    assert_eq!(seen.cost.requests(), 5);
+    assert_eq!(seen.cost.requests(), 3);
 }
 
 /// The same with a real wait, as the app has one, and a next round that
 /// comes after it (in the app: a wait of 5 s, and 30 s to the next round in
 /// the background after a round that took nothing in; here a wait of 3 s and
-/// a pause of 3.1 s): the round after the pause sends the text again all the
-/// same, so the stored envelopes and the contact's answer are those of the
-/// test devices. Only the same-round repeat is gone (which needs the
-/// sender's round to take less than the wait).
+/// a pause of 3.1 s): two envelopes stored, as with the test devices, and
+/// without their same-round repeat.
 #[test]
 fn a_text_costs_the_same_with_a_wait_shorter_than_the_pause() {
     let seen = one_text(3000, Duration::from_millis(3100));
     eprintln!("one text, wait 3 s, pause 3.1 s: {seen:?}");
-    let with_wait_0 = Cost {
+    let least = Cost {
         texts: Sends {
             first: 1,
             same_round: 0,
-            again: 1,
+            again: 0,
         },
         carriers: Sends::default(),
         receipts: Sends {
-            first: 2,
+            first: 1,
             same_round: 0,
             again: 0,
         },
-        stored: 4,
-        duplicates: 1,
+        stored: 2,
+        duplicates: 0,
     };
-    assert_eq!(seen.cost, with_wait_0);
-    assert!(seen.stored_again && seen.delivered_in_that_round);
-    assert_eq!(seen.contact_then, (1, 1));
+    assert_eq!(seen.cost, least);
+    assert!(!seen.stored_again && seen.delivered_in_that_round);
+    assert_eq!(seen.contact_then, (0, 0));
 }
 
 /// And with the next round sooner than the wait (in the app: 4 s on screen
@@ -372,17 +361,42 @@ fn a_round_sooner_than_the_wait_sends_nothing_again() {
     );
 }
 
-/// Task: a dialogue of 20 texts each way, the two devices taking rounds in
-/// turn, each committing one text before its round, as two phones whose
-/// every round finds the last text's wait over (test devices: wait 0). In
-/// the app that is the case for rounds 30 s apart, not for a quick exchange
-/// whose rounds come 1.5 s apart (module comment): the numbers are an upper
-/// bound for this pattern, not what two phones would cost in general.
-/// Every envelope the relay took is counted and compared with the least
-/// that delivers the dialogue: one text and one receipt per message (and
-/// per rekey carrier).
+/// The rekey state of the session of `d` with `peer` (`RekeyStatus`).
+fn rekey(d: &Phone, peer: &Phone) -> core_protocol::messaging::RekeyStatus {
+    let handle = core_crypto::session_handle::local_session_handle(&key(&peer.device));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    d.device.core.rekey_status(handle, now).unwrap()
+}
+
+/// How many rekeys the session of `d` with `peer` has completed.
+fn epoch(d: &Phone, peer: &Phone) -> u32 {
+    rekey(d, peer).pq_epoch
+}
+
+/// A dialogue of 20 texts each way, the two devices taking rounds in turn,
+/// each committing one text before its round, as two phones whose every
+/// round finds the last text's wait over (test devices: wait 0). Every
+/// envelope the relay took is counted and compared with the least that
+/// delivers the dialogue: one text and one receipt per message (and per
+/// rekey carrier). The relay stores exactly that least, and neither device
+/// sees a duplicate.
+///
+/// The session renews its keys once in this dialogue (an offer and its
+/// answer: two carriers), and nothing of a renewal is left open at the end.
+/// The initiator counts every ratchet message it sends or receives, and
+/// offers after 50 (`REKEY_AFTER_MESSAGES`, `DoubleRatchet::offer_due`). In
+/// the order before, each repeated text drew a second receipt, a ratchet
+/// message of its own that both sides count, so the same dialogue reached
+/// 50 sooner (the first offer in the 9th exchange, not the 13th) and a
+/// second time in the last exchange: that second renewal was offered and
+/// answered, its secret still held unmixed when the dialogue ended (four
+/// carriers, one rekey completed; seen by tracing the state per exchange,
+/// not kept as a test).
 #[test]
-fn a_dialogue_with_every_round_past_the_wait_stores_each_message_twice() {
+fn a_dialogue_with_every_round_past_the_wait_stores_each_message_once() {
     const EACH_WAY: u32 = 20;
     let relay = start_relay();
     let addr = relay.addr().to_string();
@@ -410,15 +424,14 @@ fn a_dialogue_with_every_round_past_the_wait_stores_each_message_twice() {
         assert_eq!(to.device.texts(&from.device).len(), EACH_WAY as usize, "each text read once");
     }
     let messages = 2 * EACH_WAY;
-    // The dialogue is long enough for the session's rekey: an offer and an
-    // answer, twice. Each carrier is a message like a text: sent, answered
-    // with a receipt.
-    const CARRIERS: u32 = 4;
+    const CARRIERS: u32 = 2;
     let least = 2 * (messages + CARRIERS);
     eprintln!(
-        "dialogue of {messages} texts, wait 0: {cost:?}; requests {}, stored {}, least {least}; closing rounds {closing}",
+        "dialogue of {messages} texts, wait 0: {cost:?}; requests {}, stored {}, least {least}; closing rounds {closing}; epochs {} {}",
         cost.requests(),
-        cost.stored
+        cost.stored,
+        epoch(&a, &b),
+        epoch(&b, &a)
     );
     assert_eq!(
         cost,
@@ -426,28 +439,37 @@ fn a_dialogue_with_every_round_past_the_wait_stores_each_message_twice() {
             texts: Sends {
                 first: messages,
                 same_round: messages,
-                again: messages,
+                again: 0,
             },
             // A carrier is committed after the mailbox is read and first
             // sent by the round's second publishing, so it has no same-round
-            // repeat; it is sent again by the next round's first publishing,
-            // as a text is.
+            // repeat; its receipt is read before it could be sent again.
             carriers: Sends {
                 first: CARRIERS,
                 same_round: 0,
-                again: CARRIERS,
+                again: 0,
             },
             receipts: Sends {
-                first: 2 * (messages + CARRIERS),
+                first: messages + CARRIERS,
                 same_round: 0,
                 again: 0,
             },
-            stored: 2 * least,
-            duplicates: messages + CARRIERS,
+            stored: least,
+            duplicates: 0,
         }
     );
     // Without the same-round repeats of the test devices: what the relay
-    // stored, twice the least.
-    assert_eq!(cost.requests() - cost.texts.same_round, 2 * least);
+    // stored, the least.
+    assert_eq!(cost.requests() - cost.texts.same_round, least);
+    // The renewal completed on both sides, nothing of another is open, and
+    // the texts after it were delivered (above).
+    assert_eq!((epoch(&a, &b), epoch(&b, &a)), (1, 1), "one rekey, completed on both sides");
+    for (d, peer) in [(&a, &b), (&b, &a)] {
+        let s = rekey(d, peer);
+        assert!(
+            !(s.offer_outstanding || s.answer_owed || s.pending_secret_held || s.overdue),
+            "{s:?}"
+        );
+    }
     relay.stop();
 }

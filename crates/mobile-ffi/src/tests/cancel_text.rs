@@ -151,9 +151,10 @@ fn a_cancelled_transmitted_text_may_still_arrive() {
     say(&alice, &bob, "a1", "already on the relay");
     round(&[&alice]);
     assert_eq!(chat(&alice, &bob)[2].1, S::Transmitted);
-    // The text, and the receipt for Bob's last text.
+    // The text alone: Bob read Alice's receipt for his last text before he
+    // could send that text again, so she owes him no second receipt.
     let on_relay = stored_messages(&relay, &bob).len();
-    assert_eq!(on_relay, 2);
+    assert_eq!(on_relay, 1);
 
     assert_eq!(cancel(&alice, &bob, "a1"), S::Cancelled);
     let published = alice.net.sync_conversations().published;

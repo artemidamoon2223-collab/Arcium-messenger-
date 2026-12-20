@@ -1374,28 +1374,59 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   minutes instead of about 120. Kept in memory: after a restart everything
   pending is sent once more and the waits start again. This spaces the
   sends only; what is sent, and when a text leaves the outbox, is unchanged.
-- **A round sends before it reads.** A round sends what is pending twice:
-  before it reads the mailbox, and again after (`sync_round`:
-  `publish_pending`, the two passes, `publish_pending`). The first sending
-  does not know of a receipt that already waits in the mailbox. So a text
-  whose wait is over is sent again even when its receipt is there to be
-  read in the same round: the contact deleted the first copy when it
-  accepted it, so the relay stores the second one as new, the contact reads
-  it as a duplicate (nothing is shown twice) and answers with a second
-  receipt. That text has then put two texts and two receipts on the relay
-  where one of each would do
-  (`tests::resend_cost::a_delivered_text_is_sent_again_before_its_receipt_is_read`,
-  `a_text_costs_the_same_with_a_wait_shorter_than_the_pause`; a dialogue
-  whose every round finds the last text's wait over stores every message
-  twice, `a_dialogue_with_every_round_past_the_wait_stores_each_message_twice`).
-  A round that comes before the wait is over sends nothing again
-  (`a_round_sooner_than_the_wait_sends_nothing_again`). With the app's wait
-  of 5 s, a round that follows the 30 s pause of a quiet background is past
-  it; after a pause of 1.5 s or 4 s that depends on how long the rounds
-  themselves take (section 10, "When a round runs"; INFERRED from the
-  pacing, not measured on phones). This is
-  how the code behaves now, and the tests pin it; whether the first sending
-  should repeat at all, or come after the read, is not decided.
+- **What a round sends before it reads.** A round publishes twice
+  (`sync_round`: `publish_pending`, the two passes, `publish_pending`).
+  Before it reads the mailbox it sends only what the relay has not accepted
+  in this process's lifetime (`Publish::New`): a new text, receipt or
+  carrier, a new session's handshake and its OPEN. After the read it sends
+  everything due (`Publish::Due`), repeats included, a session's handshake
+  as its messages. So a text whose receipt already waits in the mailbox is
+  read as delivered before anything could send it again: one text and one
+  receipt reach the relay, and the contact sees no duplicate
+  (`tests::resend_cost::a_delivered_text_is_not_sent_again_once_its_receipt_waits`,
+  `a_text_costs_the_same_with_a_wait_shorter_than_the_pause`; a dialogue of
+  20 texts each way whose every round finds the last text's wait over
+  stores the least, one text and one receipt per message and per rekey
+  carrier, `a_dialogue_with_every_round_past_the_wait_stores_each_message_once`).
+  Before this order, the first publishing also sent repeats: such a text
+  was stored again, read as a duplicate and answered with a second receipt,
+  and the same dialogue stored every message twice.
+  - What was never sent still goes before the read, so a round whose read
+    fails or is cut short by its budget has sent it
+    (`tests::round_order::a_repeat_goes_when_every_round_fails_at_its_read`,
+    `a_handshake_and_its_open_go_together_before_and_after_the_read`).
+    After a restart nothing counts as sent (the record is in memory), and
+    the first round sends everything pending before it reads
+    (`after_a_restart_the_first_round_sends_what_is_pending_before_the_read`).
+  - A round that read its mailbox and then did not finish its last
+    publishing (its budget ran out, or an error ended it) may have left a
+    repeat unsent. The next round then sends what is due again before it
+    reads, as every round did before (`repeats_owed`, in memory, cleared by
+    the next round that runs to its end). So rounds that all end that way,
+    a mailbox kept full by whoever can write to it included, do not hold a
+    repeat back; they only bring back, for those rounds, the cost of the
+    earlier order (`a_repeat_goes_when_every_round_fails_at_its_read`,
+    `a_repeat_goes_when_the_budget_cuts_every_round_short`). A round that
+    fails before it reads (no connection, the bundle's publication) changes
+    nothing here.
+  - The waits between repeats are unchanged, and so is what is sent and
+    when a text leaves the outbox. The bundle's publication stays first and
+    fatal, and the withdrawals of D1 still go before the read.
+  - The initiator of a session counts every ratchet message it sends or
+    receives towards its rekey (an offer after 50,
+    docs/PQ-REKEY-V3-DESIGN.md section 6). A second receipt is such a
+    message (a repeated text is not: the same ciphertext, read as a
+    duplicate). With none of them a session renews its keys after more
+    texts than before: the dialogue above renews once, offered in its 13th
+    exchange (two carriers), nothing of a renewal left open. The earlier
+    order offered in the 9th, and a second time in the last exchange, which
+    ended with that renewal answered and its secret not yet mixed in (four
+    carriers, one rekey completed; traced per exchange, not kept as a
+    test).
+  - With the app's wait of 5 s, a round sooner than the wait sends nothing
+    again either way (`a_round_sooner_than_the_wait_sends_nothing_again`).
+    The numbers come from test devices on one machine; the app's pace and
+    phones are not run.
 
 | failure | result |
 |---|---|
@@ -2233,6 +2264,7 @@ entry per logical message, never written by the ratchet.
 | the switch to version 3 (section 10): what it deletes and keeps, on fixtures written by the version-2 and version-1 builds' own code; sends and receives before its marker refused; a switch stopped before its marker run again with the same end; the first round publishing a version-3 bundle from a fresh prekey record; texts not delivered given up; one device starting one session after it, and the wait expiring a day after the contact is seen updated; a version-2 session record not loaded; a failed read of a card stopping it before any change | `tests::switch` | runtime, local relay over TCP; stores from real older builds' code, not from devices |
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |
-| what a text costs on the relay as the code stands (section 7, "A round sends before it reads"): a text whose wait is over is sent again before the round reads its waiting receipt, stored anew, read as a duplicate and answered with a second receipt (two texts and two receipts stored, read once); the same with a wait of 3 s and a pause of 3.1 s; a round sooner than the wait sends nothing again; a dialogue of 20 texts each way with every round past the wait stores every message twice | `tests::resend_cost` | runtime, local relay over TCP, test devices; the app's pace and phones not run |
+| what a text costs on the relay (section 7, "What a round sends before it reads"): a text whose receipt waits in the mailbox is not sent again before the round reads it, so one text and one receipt are stored and the contact sees no duplicate; the same with a wait of 3 s and a pause of 3.1 s; a round sooner than the wait sends nothing again; a dialogue of 20 texts each way with every round past the wait stores the least (84 envelopes: 40 texts, 2 rekey carriers, a receipt for each), no duplicate, one rekey completed on both sides | `tests::resend_cost` | runtime, local relay over TCP, test devices; the app's pace and phones not run |
+| what the order of a round's sends keeps (section 7): what was never sent goes before the read, also when the read fails or the budget cuts the round short; after a restart everything pending goes before the read; a repeat still goes when every round fails at its read or is cut short by its budget; a handshake and its OPEN go in the same publishing | `tests::round_order` | runtime, local relay over TCP, test devices; a mailbox kept full is stood in for by a read slowed past a scaled budget |
 | process death while sending from or receiving into the history | `tests::network_crash` (`chat_*` points) | process crash |
 | cancelling a text: queued, pending and transmitted texts, a copy already on the relay that still arrives, a receipt taken before the cancel, refusals, a restart, sending again; process death between marking and abandoning | `tests::cancel_text`; `tests::network_crash` (`cancel_*` points) | runtime, local relay over TCP; process crash |

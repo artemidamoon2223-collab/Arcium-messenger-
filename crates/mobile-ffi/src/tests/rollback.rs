@@ -16,7 +16,7 @@
 //! (`NetworkMessenger::receipt_again`), whenever the tests run.
 
 use super::net_harness::*;
-use crate::network::wire::client_id;
+use crate::network::wire::{client_id, Envelope};
 use crate::network::SyncReport;
 
 const MINUTE: u64 = 29_000_000;
@@ -87,26 +87,45 @@ fn round(alice: &Device, bob: &Device) -> (SyncReport, SyncReport) {
 /// Alice's text `hello` to Bob, settled: Bob has it, Alice has his receipt.
 /// Returns its id and Alice's outbox record of it from before the receipt.
 fn delivered_text(alice: &Device, bob: &Device) -> (Vec<u8>, String, Option<Vec<u8>>) {
+    delivered_text_and_wire(alice, bob).0
+}
+
+/// [`delivered_text`], and the text's envelope as Alice sent it.
+fn delivered_text_and_wire(alice: &Device, bob: &Device) -> ((Vec<u8>, String, Option<Vec<u8>>), Vec<u8>) {
     let id = alice.send(bob, "t1", "hello");
     let key = outbox_key(alice, &id);
     let pending = record(alice, &key);
+    let wire = pending_text_wire(alice, bob, "t1").expect("pending");
+    let envelope = Envelope::Message {
+        sender: alice.pk.as_slice().try_into().unwrap(),
+        wire,
+    }
+    .encode();
     settle(&[alice, bob]);
     assert_eq!(alice.undelivered(bob), 0);
     assert_eq!(bob.texts(alice), ["hello"]);
-    (id, key, pending)
+    ((id, key, pending), envelope)
 }
 
 /// Alice's outbox record of a delivered text is put back. She sends the text
 /// again every round; Bob reports a duplicate and shows it once. He answers
 /// a message sent again with a new receipt at most once per minute, and he
-/// already spent this minute's on a retransmission while the devices
-/// settled. So the text stays undelivered until the minute changes; then
-/// one new receipt confirms it again and the devices settle.
+/// already spent this minute's on a copy of the text that reached him again
+/// after the devices settled (a relay can store one twice). So the text
+/// stays undelivered until the minute changes; then one new receipt
+/// confirms it again and the devices settle.
 #[test]
 fn a_delivered_text_put_back_in_the_outbox_is_sent_again_until_a_new_receipt_confirms_it() {
     let relay = start_relay();
-    let (alice, bob) = pair(&relay.addr().to_string());
-    let (id, key, pending) = delivered_text(&alice, &bob);
+    let addr = relay.addr().to_string();
+    let (alice, bob) = pair(&addr);
+    let ((id, key, pending), envelope) = delivered_text_and_wire(&alice, &bob);
+    // A second copy of the text: Bob answers it with this minute's receipt.
+    inject(&addr, &bob, envelope);
+    // Bob's sync first: the report of his is the first one.
+    let (b, _) = round(&bob, &alice);
+    assert_eq!((b.duplicates, b.published), (1, 1), "this minute's receipt");
+    settle(&[&alice, &bob]);
     // The receipts Bob committed: the first one, and this minute's.
     for round in [0, MINUTE + 1] {
         assert!(record(&bob, &receipt_send_id_key(&alice, &id, round)).is_some());

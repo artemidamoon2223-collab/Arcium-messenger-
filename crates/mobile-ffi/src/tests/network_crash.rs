@@ -491,9 +491,17 @@ fn a_sender_killed_while_sending_from_the_chat_sends_the_text_once() {
 /// (`start_before_commit`), with a text queued. Nothing of the session is
 /// stored: no session, no handshake, no OPEN, and no version floor record,
 /// also in a build that knows two versions, whose start would raise the
-/// floor (the raise is part of that one commit: design section 3.1 of
-/// `docs/PQ-VERSION-FLOOR-DESIGN.md`). After the restart the next round
-/// starts it again, and the text is delivered.
+/// floor. After the restart the next round starts it again, and the text is
+/// delivered.
+///
+/// What the floor check shows is narrow: the crash point is before
+/// `ArciumCore::initiate` runs, so it shows only that nothing before that
+/// point writes the record. That the raise commits with the session or not
+/// at all is shown by `version_floor::a_start_raises_the_floor_with_the_
+/// session_and_only_with_it` (a start with a first message) and
+/// `version_floor::a_direct_start_whose_commit_fails_writes_no_floor` (the
+/// exported start without one), not by a process death: no crash point
+/// lies inside `initiate`.
 #[cfg(unix)]
 #[test]
 fn a_device_killed_inside_start_session_before_its_commit_starts_again() {

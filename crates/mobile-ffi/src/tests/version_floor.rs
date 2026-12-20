@@ -726,8 +726,9 @@ fn a_held_session_sends_only_its_handshake_and_open_until_confirmed() {
 /// made (`SendLog`), not from the outbox's own `last_sent` table
 /// (`any_sent`): that table drops the entry of a message once it is no
 /// longer pending (`prune_sent`, after every round), and the refusal
-/// abandons the text, so after it the table says "not sent" of anything,
-/// the OPEN that did leave included (shown below).
+/// abandons the text and gives the session up with its OPEN, so after it
+/// the table says "not sent" of both, the OPEN that did leave included
+/// (shown below).
 #[test]
 fn a_refused_held_session_never_sent_its_texts() {
     let relay = start_relay();
@@ -1017,10 +1018,9 @@ fn a_floor_raised_after_the_recording_refuses_at_the_next_handshake_and_keeps_th
 fn a_record_that_does_not_decrypt_reads_as_the_own_version() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let damage = |d: &Device, of: &Device| {
-        put_floor(d, of, &[2]);
-        super::restart::corrupt_record(d, &version_floor_key(&key(of)));
-    };
+    // A record whose ciphertext has one byte flipped (what it held does
+    // not matter: it no longer decrypts).
+    let damage = |d: &Device, of: &Device| super::restart::corrupt_record(d, &version_floor_key(&key(of)));
     let undecryptable = |d: &Device, of: &Device| {
         let store = d.core.store.lock().unwrap();
         matches!(

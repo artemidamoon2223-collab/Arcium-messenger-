@@ -260,9 +260,11 @@ no session (`establish_session_responder`, `lib.rs:371-375`; the refusal,
 `network/inbox.rs:79-91`) and beside a session (`record_handshake_beside`,
 `lib.rs:618-622`; the refusal, `inbox.rs:349` and `:396`). At the first
 message there is no refusal. That path is reached only when the floor rose
-after the handshake was recorded (another instance on the store made a
-session at the floor meanwhile), and the code then does this (pinned by
-tests in `crates/mobile-ffi/src/tests/version_floor.rs`):
+after the handshake was recorded and, for the first case below, no session
+with the contact is held when the first message arrives (for instance a
+session made at the floor by another instance on the store, and given up
+since; INFERRED: the tests write the record directly). The code then does
+this (pinned by tests in `crates/mobile-ffi/src/tests/version_floor.rs`):
 
 - *No session yet.* The promotion fails on the floor
   (`responder.rs:198-199`): no session, no refusal; the round reports the

@@ -24,7 +24,21 @@
 //! shorter than its wait. Those repeats find the first copy still on the
 //! relay, which stores a repeated envelope once; they are counted apart
 //! (`same_round`), and `a_text_costs_the_same_with_a_wait_shorter_than_the_
-//! pause` runs a device with a real wait to show the rest is the same.
+//! pause` runs one text on a device with a real wait to show that the rest
+//! of that text's cost is the same.
+//!
+//! When the app's next round comes is not one fixed pause
+//! (`android/.../messaging/MessengerService.kt`, `syncLoop`): 30 s in the
+//! background and 4 s on screen after a round that took nothing in, but
+//! 1.5 s (`ACTIVE_DELAY_MS`) after a round that accepted or delivered
+//! something or accepted a session, in the background too; the wait before
+//! a repeat is 5 s (`ArciumCore.kt`). A round that comes before the wait
+//! has passed sends nothing again (`a_round_sooner_than_the_wait_sends_
+//! nothing_again`). So the repeats counted here are those of rounds that
+//! come after the wait: in the background, a round that follows a round
+//! that took nothing in. Two phones in a quick exchange, whose every round
+//! takes something in, repeat less (INFERRED from the pacing; not measured
+//! here).
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -133,7 +147,9 @@ fn pair(relay: &str, retransmit_after_ms: u64) -> (Phone, Phone) {
         if quiet {
             break;
         }
-        std::thread::sleep(Duration::from_millis(retransmit_after_ms / 4));
+        // Long enough for a handshake or OPEN sent again to be due; nothing
+        // here needs a repeat to settle when the wait is long.
+        std::thread::sleep(Duration::from_millis(retransmit_after_ms.min(3000) / 4));
     }
     for p in [&mut a, &mut b] {
         assert!(p.device.sync().published == 0, "settled");
@@ -292,15 +308,17 @@ fn a_delivered_text_is_sent_again_before_its_receipt_is_read() {
     assert_eq!(seen.cost.requests(), 5);
 }
 
-/// The same with a real wait, as the app has one (5 s there, and 30 s
-/// between two rounds in the background; here 2 s and a pause of 2.1 s):
-/// the round after the pause sends the text again all the same, so the
-/// stored envelopes and the contact's answer are those of the test devices.
-/// Only the same-round repeat is gone.
+/// The same with a real wait, as the app has one, and a next round that
+/// comes after it (in the app: a wait of 5 s, and 30 s to the next round in
+/// the background after a round that took nothing in; here a wait of 3 s and
+/// a pause of 3.1 s): the round after the pause sends the text again all the
+/// same, so the stored envelopes and the contact's answer are those of the
+/// test devices. Only the same-round repeat is gone (which needs the
+/// sender's round to take less than the wait).
 #[test]
 fn a_text_costs_the_same_with_a_wait_shorter_than_the_pause() {
-    let seen = one_text(2000, Duration::from_millis(2100));
-    eprintln!("one text, wait 2 s, pause 2.1 s: {seen:?}");
+    let seen = one_text(3000, Duration::from_millis(3100));
+    eprintln!("one text, wait 3 s, pause 3.1 s: {seen:?}");
     let with_wait_0 = Cost {
         texts: Sends {
             first: 1,
@@ -321,10 +339,10 @@ fn a_text_costs_the_same_with_a_wait_shorter_than_the_pause() {
     assert_eq!(seen.contact_then, (1, 1));
 }
 
-/// And with the next round sooner than the wait (as while the app is on
-/// screen, where a quiet round is followed by the next after 4 s, and a
-/// round that accepted or delivered something after 1.5 s): nothing is sent
-/// again, the receipt is read, and one text and one receipt were all.
+/// And with the next round sooner than the wait (in the app: 4 s on screen
+/// after a quiet round, and 1.5 s after a round that accepted or delivered
+/// something, on screen or in the background): nothing is sent again, the
+/// receipt is read, and one text and one receipt were all.
 #[test]
 fn a_round_sooner_than_the_wait_sends_nothing_again() {
     let seen = one_text(60_000, Duration::ZERO);
@@ -356,12 +374,15 @@ fn a_round_sooner_than_the_wait_sends_nothing_again() {
 
 /// Task: a dialogue of 20 texts each way, the two devices taking rounds in
 /// turn, each committing one text before its round, as two phones whose
-/// every round finds the last text's wait over (test devices: wait 0).
+/// every round finds the last text's wait over (test devices: wait 0). In
+/// the app that is the case for rounds 30 s apart, not for a quick exchange
+/// whose rounds come 1.5 s apart (module comment): the numbers are an upper
+/// bound for this pattern, not what two phones would cost in general.
 /// Every envelope the relay took is counted and compared with the least
 /// that delivers the dialogue: one text and one receipt per message (and
 /// per rekey carrier).
 #[test]
-fn a_dialogue_stores_each_text_and_each_receipt_twice() {
+fn a_dialogue_with_every_round_past_the_wait_stores_each_message_twice() {
     const EACH_WAY: u32 = 20;
     let relay = start_relay();
     let addr = relay.addr().to_string();

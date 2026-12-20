@@ -2820,3 +2820,10 @@ D-467 (2026-12-20, OWNER message in session `013Fd9vyrrM8ePNrgSfuFC8z` (Builder 
 - Two places beyond the list, found by the same trace and named in the PR: the bundle's PUT of the second `sync` of a conversation round can start past the round's end (`network.rs:961-971`, `network/chat.rs:1524-1525`); carriers in section 4a "usually" leave in their round. Left as it is: section 8's short "SENDs accepted until FULL".
 - Not run: `cargo test`, `cargo clippy` (no code changed; CI runs them on the head). CI on `65824a9` running at write time. Subscribed to #388.
 - Next: merge of #388 only on «Мерж 388» in this chat.
+
+D-468 — 2026-12-20 — #388 merged on the Owner's «Мерж 388» (Builder chat "Arcium 1.28")
+- Owner's word in this chat: «Мерж 388».
+- Before the merge, read fresh: head `65824a952f3129cbdabb568aa2c73a75bea34d7a`, base `cc5721a`, `mergeable_state` clean, one file changed (`docs/NET-MESSAGING.md`, +126 −19). All six check runs on the head success (`core-rust`, `ts-crypto`, `action-pins`, `qc-unit`, `arcium-build`, `arcium-test`), the same six that `main`'s protection requires. Marked ready (`…/pulls/388/ccr/ready_for_review`), no update-branch needed (base was still `main`).
+- Merged with a merge commit pinned to the head: `main` = `7a5a04d710746cc6bd75e1d024457f2e83572cba` (parents `cc5721a`, `65824a9`). On a fresh fetch: the tree of `main` equals the head's tree; `git diff --name-status cc5721a origin/main` → `M docs/NET-MESSAGING.md` only.
+- Unsubscribed from #388. Branch `claude/relaxed-cerf-vus7za` kept (deletes are the Owner's). Temporary worktrees removed.
+- Arcium 1.28 has finished what the Owner asked for. Nothing else open from it.

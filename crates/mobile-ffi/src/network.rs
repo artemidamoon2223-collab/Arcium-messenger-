@@ -48,7 +48,7 @@ use core_protocol::messaging::{message_id, MessageId, Recall, Received};
 
 use crate::{
     handshake_hash, unpack_prekey_bundle, ArciumCore, CoreError, FirstMessage, PlaintextBytes,
-    RefusalReason, SendResult,
+    RefusalReason, RelayFailure, SendResult,
 };
 use wire::{client_id, Envelope, Payload};
 pub(crate) use far_skip::far_wait_key;
@@ -82,6 +82,25 @@ pub struct SyncReport {
     pub deferred: u32,
     /// Failures, including an unreachable relay.
     pub errors: Vec<String>,
+    /// The kind of the first network failure in `errors` (the first line
+    /// that reads `network: …`), if there is one: set exactly when such a
+    /// line is listed ([`SyncReport::failed`]). For the application's
+    /// wording only; `errors` is unchanged by it.
+    #[uniffi(default = None)]
+    pub relay_failure: Option<RelayFailure>,
+}
+
+impl SyncReport {
+    /// Lists `e` as it reads. If it is a network failure and the report's
+    /// first, its kind becomes [`SyncReport::relay_failure`]: the kind then
+    /// belongs to the first `network: …` line, the one the application
+    /// reads as the reason.
+    pub(crate) fn failed(&mut self, e: &CoreError) {
+        if let CoreError::Network { kind, .. } = e {
+            self.relay_failure.get_or_insert(*kind);
+        }
+        self.errors.push(e.to_string());
+    }
 }
 
 /// A received text not yet marked read. `text` is the application's copy.
@@ -456,7 +475,37 @@ fn handle_of(peer: &[u8; 32]) -> u64 {
 }
 
 fn network(e: ClientError) -> CoreError {
-    CoreError::Network { msg: e.to_string() }
+    CoreError::Network {
+        kind: failure_of(&e),
+        msg: e.to_string(),
+    }
+}
+
+/// The kind of a relay client's failure on any request but AUTH
+/// ([`auth_failure_of`]). A refusal is `BadAnswer` here: a SEND's refusal
+/// never comes this way (`outbox::send_to` handles it and the round goes
+/// on), and this build's relay refuses nothing else that this layer sends
+/// after its AUTH.
+fn failure_of(e: &ClientError) -> RelayFailure {
+    match e {
+        ClientError::Network(_) => RelayFailure::Unreachable,
+        ClientError::Tls(_) if e.key_not_proven() => RelayFailure::KeyNotProven,
+        // A handshake that failed otherwise: what answered was no TLS 1.3
+        // relay, and nothing says who it was.
+        ClientError::Tls(_) => RelayFailure::Unreachable,
+        ClientError::Protocol(_) | ClientError::Unexpected | ClientError::Refused(_) => RelayFailure::BadAnswer,
+        ClientError::Auth(_) => RelayFailure::AuthFailed,
+    }
+}
+
+/// The kind of a failed AUTH: `AuthFailed` when the relay refused it or
+/// none could be made, and otherwise what the failure is anyway (a
+/// connection that broke during it is `Unreachable`, not a refusal).
+fn auth_failure_of(e: &ClientError) -> RelayFailure {
+    match e {
+        ClientError::Refused(_) => RelayFailure::AuthFailed,
+        e => failure_of(e),
+    }
 }
 
 enum Fate {
@@ -706,12 +755,12 @@ impl NetworkMessenger {
         let mut relay_refusals = RelayRefusals::default();
         let mut deadline = None;
         if let Err(e) = self.sync_round(&mut report, &mut relay_refusals, until, &mut deadline) {
-            report.errors.push(e.to_string());
+            report.failed(&e);
         }
         // After every round, also one that failed part way: a relay that
         // breaks each round must not keep this record growing (R-22).
         if let Err(e) = self.prune_sent() {
-            report.errors.push(e.to_string());
+            report.failed(&e);
         }
         // Nor the messages found beyond recall in a round that failed before
         // naming them: the contact sends them again, and they are found again.
@@ -812,7 +861,12 @@ impl NetworkMessenger {
             Relay::V1(addr) => Connection::connect_with(&*self.direct, addr, self.timeout),
             Relay::V2(addr) if onion => Connection::connect_v2_with(&*self.onion.connector()?, addr, self.timeout),
             Relay::V2(addr) => Connection::connect_v2_with(&*self.direct, addr, self.timeout),
-            Relay::Invalid(e) => return Err(CoreError::Network { msg: e.to_string() }),
+            Relay::Invalid(e) => {
+                return Err(CoreError::Network {
+                    msg: e.to_string(),
+                    kind: RelayFailure::BadAddress,
+                })
+            }
         }
         .map_err(network)?;
         conn.set_request_deadline(self.request_deadline());
@@ -863,6 +917,7 @@ impl NetworkMessenger {
             Ok(false) => {
                 failed = Some(CoreError::Network {
                     msg: "cannot authenticate to the relay: its auth key is of low order".into(),
+                    kind: RelayFailure::AuthFailed,
                 });
             }
             Err(e) => failed = Some(e),
@@ -870,7 +925,10 @@ impl NetworkMessenger {
         if let Some(e) = failed {
             return Err(e);
         }
-        authenticated.map_err(|e| CoreError::Network { msg: format!("relay authentication failed: {e}") })
+        authenticated.map_err(|e| CoreError::Network {
+            kind: auth_failure_of(&e),
+            msg: format!("relay authentication failed: {e}"),
+        })
     }
 
     fn limits(&self) -> Limits {

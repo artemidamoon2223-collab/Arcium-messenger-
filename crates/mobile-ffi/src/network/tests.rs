@@ -199,3 +199,59 @@ fn a_development_relay_address_is_tried_only_when_well_formed() {
         assert!(!relay.is_onion(), "{addr:?}");
     }
 }
+
+/// Each relay client failure maps to its kind (`failure_of`), and a failed
+/// AUTH is `AuthFailed` only when the relay refused it or none could be
+/// made (`auth_failure_of`): a connection that broke during it stays
+/// `Unreachable`, a key not proven stays `KeyNotProven`.
+#[test]
+fn each_client_failure_has_its_kind() {
+    use relay::protocol::ProtocolError;
+    use rustls::{CertificateError, PeerIncompatible};
+    let io = || ClientError::Network(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset"));
+    let wrong_key = || ClientError::Tls(rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure));
+    let certificate = || {
+        ClientError::Tls(rustls::Error::PeerIncompatible(
+            PeerIncompatible::IncorrectCertificateTypeExtension,
+        ))
+    };
+    let no_tls = || ClientError::Tls(rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType));
+    let cases: [(ClientError, RelayFailure, RelayFailure); 9] = [
+        (io(), RelayFailure::Unreachable, RelayFailure::Unreachable),
+        (wrong_key(), RelayFailure::KeyNotProven, RelayFailure::KeyNotProven),
+        (certificate(), RelayFailure::KeyNotProven, RelayFailure::KeyNotProven),
+        (no_tls(), RelayFailure::Unreachable, RelayFailure::Unreachable),
+        (ClientError::Protocol(ProtocolError::Malformed), RelayFailure::BadAnswer, RelayFailure::BadAnswer),
+        (ClientError::Protocol(ProtocolError::TooLarge(1)), RelayFailure::BadAnswer, RelayFailure::BadAnswer),
+        (ClientError::Unexpected, RelayFailure::BadAnswer, RelayFailure::BadAnswer),
+        (ClientError::Refused(ErrorCode::Unauthorized), RelayFailure::BadAnswer, RelayFailure::AuthFailed),
+        (ClientError::Auth("x"), RelayFailure::AuthFailed, RelayFailure::AuthFailed),
+    ];
+    for (e, kind, as_auth) in cases {
+        assert_eq!(failure_of(&e), kind, "{e:?}");
+        assert_eq!(auth_failure_of(&e), as_auth, "{e:?}");
+        match network(e) {
+            CoreError::Network { kind: k, .. } => assert_eq!(k, kind),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A report keeps the kind of its first network failure, and only of a
+/// network failure; every error is still listed as it reads.
+#[test]
+fn a_report_keeps_the_kind_of_its_first_network_failure() {
+    let mut r = SyncReport::default();
+    r.failed(&CoreError::Storage { msg: "s".into() });
+    assert_eq!(r.relay_failure, None);
+    r.failed(&CoreError::Network {
+        msg: "a".into(),
+        kind: RelayFailure::AuthFailed,
+    });
+    r.failed(&CoreError::Network {
+        msg: "b".into(),
+        kind: RelayFailure::Unreachable,
+    });
+    assert_eq!(r.relay_failure, Some(RelayFailure::AuthFailed));
+    assert_eq!(r.errors, vec!["storage error: s", "network: a", "network: b"]);
+}

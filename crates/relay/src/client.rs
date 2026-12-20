@@ -41,6 +41,34 @@ pub enum ClientError {
     Auth(&'static str),
 }
 
+impl ClientError {
+    /// Whether the TLS handshake failed because a TLS 1.3 server answered
+    /// and did not prove the pinned key: it presented another raw public
+    /// key, or the pinned one without a valid handshake signature under it
+    /// (rustls reports both as `InvalidCertificate`; `crate::tls`,
+    /// `PinnedRawKey`), or it would present a certificate instead of a raw
+    /// public key, as any other TLS server does (it does not agree to the
+    /// raw key this client requires: `IncorrectCertificateTypeExtension`).
+    /// False for every other failure, a handshake that failed otherwise
+    /// included: a connection that broke during it is
+    /// [`ClientError::Network`], and an answer that is no TLS 1.3 handshake
+    /// (an alert, another TLS version, bytes that are not TLS) is a
+    /// [`ClientError::Tls`] this does not select.
+    ///
+    /// Nothing is authenticated before the handshake ends, so whoever can
+    /// answer on the path to the relay can cause this; it is not evidence
+    /// about the relay.
+    pub fn key_not_proven(&self) -> bool {
+        matches!(
+            self,
+            ClientError::Tls(
+                rustls::Error::InvalidCertificate(_)
+                    | rustls::Error::PeerIncompatible(rustls::PeerIncompatible::IncorrectCertificateTypeExtension)
+            )
+        )
+    }
+}
+
 impl From<ProtocolError> for ClientError {
     fn from(e: ProtocolError) -> Self {
         match e {
@@ -886,5 +914,76 @@ mod tests {
         let took = started.elapsed();
         assert!(matches!(err, ClientError::Network(_)), "{err:?}");
         assert!(took < Duration::from_secs(2), "took {took:?}");
+    }
+
+    /// A V2 address for `port` on loopback with keys nobody holds.
+    fn some_v2_address(port: u16) -> RelayAddress {
+        RelayAddress::new("127.0.0.1", port, [3; 32], [9; 32]).unwrap()
+    }
+
+    /// `key_not_proven` selects a TLS handshake a TLS 1.3 server answered
+    /// without proving the pinned key, and nothing else: not a connection
+    /// that closed during the handshake, and not an answer that is not TLS
+    /// at all (the plain-HTTP page of a Wi-Fi sign-in, for example).
+    #[test]
+    fn only_an_answer_that_does_not_prove_the_pinned_key_is_key_not_proven() {
+        // Closed right after the connect: the handshake breaks off.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                drop(s);
+            }
+        });
+        let err = Connection::connect_v2(&some_v2_address(port), Duration::from_secs(5))
+            .err()
+            .expect("no handshake");
+        assert!(matches!(err, ClientError::Network(_)), "{err:?}");
+        assert!(!err.key_not_proven(), "{err:?}");
+
+        // A plain HTTP answer: no TLS at all.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut hello = [0u8; 512];
+                let _ = s.read(&mut hello);
+                let _ = s.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://login.example/\r\n\r\n");
+            }
+        });
+        let err = Connection::connect_v2(&some_v2_address(port), Duration::from_secs(5))
+            .err()
+            .expect("no handshake");
+        assert!(matches!(err, ClientError::Tls(_)), "{err:?}");
+        assert!(!err.key_not_proven(), "{err:?}");
+
+        // The two rustls errors of a server that does not prove the pinned
+        // key, and others that do not say that. (A server presenting another
+        // raw key is in `v2_tests`, `a_wrong_pin_fails_the_handshake`. A TLS
+        // server unaware of raw keys ignores the request for one and would
+        // send a certificate: rustls then fails with the certificate-type
+        // error, built here as no server in these tests sends it.)
+        use rustls::{AlertDescription, CertificateError, PeerIncompatible};
+        let selected = [
+            rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure),
+            rustls::Error::InvalidCertificate(CertificateError::BadSignature),
+            rustls::Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension),
+        ];
+        for e in selected {
+            assert!(ClientError::Tls(e.clone()).key_not_proven(), "{e:?}");
+        }
+        let not_selected = [
+            ClientError::Tls(rustls::Error::AlertReceived(AlertDescription::HandshakeFailure)),
+            ClientError::Tls(rustls::Error::PeerIncompatible(PeerIncompatible::Tls13RequiredForQuic)),
+            ClientError::Tls(rustls::Error::General("other".into())),
+            ClientError::Network(io::Error::new(io::ErrorKind::ConnectionReset, "reset")),
+            ClientError::Protocol(ProtocolError::Malformed),
+            ClientError::Refused(ErrorCode::Unauthorized),
+            ClientError::Unexpected,
+            ClientError::Auth("x"),
+        ];
+        for e in not_selected {
+            assert!(!e.key_not_proven(), "{e:?}");
+        }
     }
 }

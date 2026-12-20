@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.arcium_core.CoreException
 import uniffi.arcium_core.NetworkMessenger
+import uniffi.arcium_core.RelayFailure
 import uniffi.arcium_core.SyncReport
 
 /** Where this device stands with the relay, for the UI. */
@@ -43,8 +44,17 @@ sealed interface RelayLink {
      */
     data class Online(val atMs: Long, val problem: String? = null) : RelayLink
 
-    /** The last round did not reach the relay; [networkAvailable] is Android's view. */
-    data class Offline(val reason: String, val networkAvailable: Boolean) : RelayLink
+    /**
+     * The last round did not reach the relay, or stopped on a network
+     * failure; [networkAvailable] is Android's view. [kind] is what sort of
+     * failure the core saw (`RelayFailure`, docs/NET-MESSAGING.md section
+     * 7a), read from the report as a type, never from [reason]'s text.
+     */
+    data class Offline(
+        val reason: String,
+        val networkAvailable: Boolean,
+        val kind: RelayFailure = RelayFailure.UNREACHABLE,
+    ) : RelayLink
 }
 
 /** How `CoreError::Network` is rendered in a sync report. */
@@ -59,8 +69,10 @@ internal const val BUDGET_NOTICE = "round budget exhausted"
 
 /**
  * Where this device stands after a round that produced [report]. A network
- * error means the relay was not reached ([RelayLink.Offline]); any other
- * error, except the budget notice, is kept as [RelayLink.Online.problem].
+ * error means the relay was not reached ([RelayLink.Offline], with the
+ * kind the report names, or [RelayFailure.UNREACHABLE] if it names none);
+ * any other error, except the budget notice, is kept as
+ * [RelayLink.Online.problem].
  */
 internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: () -> Boolean): RelayLink {
     val networkError = report.errors.firstOrNull { it.startsWith(NETWORK_ERROR) }
@@ -70,7 +82,11 @@ internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: (
             problem = report.errors.firstOrNull { !it.startsWith(BUDGET_NOTICE) },
         )
     } else {
-        RelayLink.Offline(reason = networkError, networkAvailable = networkAvailable())
+        RelayLink.Offline(
+            reason = networkError,
+            networkAvailable = networkAvailable(),
+            kind = report.relayFailure ?: RelayFailure.UNREACHABLE,
+        )
     }
 }
 

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use core_transport::{TorConnector, TorStream, TransportError};
 use relay::client::{Connector, RelayStream};
 
-use crate::CoreError;
+use crate::{CoreError, RelayFailure};
 
 /// The longest wait for a stream to an onion relay (decision D-194): Tor
 /// builds a rendezvous circuit first. Reads and writes keep the messenger's
@@ -146,7 +146,10 @@ impl<T> Shared<T> {
         }
         if let Some((at, msg)) = &slot.failed {
             if at.elapsed() < self.retry_after {
-                return Err(CoreError::Network { msg: msg.clone() });
+                return Err(CoreError::Network {
+                    msg: msg.clone(),
+                    kind: RelayFailure::Unreachable,
+                });
             }
         }
         *lock(&self.state) = TorState::Starting;
@@ -164,16 +167,18 @@ impl<T> Shared<T> {
                 Err(CoreError::Network {
                     msg: "Tor needs an app update: the Tor network requires a newer version of this app"
                         .into(),
+                    kind: RelayFailure::Unreachable,
                 }),
             ),
             Err(e) => (
                 TorState::Failed,
                 Err(CoreError::Network {
                     msg: format!("Tor did not start: {e}"),
+                    kind: RelayFailure::Unreachable,
                 }),
             ),
         };
-        if let Err(CoreError::Network { msg }) = &result {
+        if let Err(CoreError::Network { msg, .. }) = &result {
             slot.failed = Some((Instant::now(), msg.clone()));
         }
         *lock(&self.state) = state;
@@ -330,7 +335,7 @@ mod tests {
         let e = paused.get_or_start(|| Err(TransportError::NeedsUpdate)).err().unwrap();
         assert_eq!(paused.state(), TorState::NeedsUpdate);
         assert!(
-            matches!(&e, CoreError::Network { msg } if msg.starts_with("Tor needs an app update")),
+            matches!(&e, CoreError::Network { msg, kind: RelayFailure::Unreachable } if msg.starts_with("Tor needs an app update")),
             "{e}"
         );
         let again = paused.get_or_start(|| panic!("started within the pause")).err().unwrap();
@@ -359,7 +364,7 @@ mod tests {
         let failing = || Err(TransportError::Bootstrap("no network".into()));
         let e = paused.get_or_start(failing).err().unwrap();
         assert_eq!(paused.state(), TorState::Failed);
-        assert!(matches!(&e, CoreError::Network { msg } if msg.contains("no network")), "{e}");
+        assert!(matches!(&e, CoreError::Network { msg, kind: RelayFailure::Unreachable } if msg.contains("no network")), "{e}");
         let again = paused.get_or_start(|| panic!("started within the pause")).err().unwrap();
         assert_eq!(again.to_string(), e.to_string());
         assert_eq!(paused.state(), TorState::Failed);
@@ -418,7 +423,7 @@ mod tests {
     fn a_start_that_panics_fails_and_pauses_like_any_failed_start() {
         let paused = Shared::<u32>::new(Duration::from_secs(3600));
         let e = paused.get_or_start(|| panic!("a start panicked")).err().unwrap();
-        assert!(matches!(&e, CoreError::Network { msg } if msg == "Tor did not start: bootstrap failed: the start panicked"), "{e}");
+        assert!(matches!(&e, CoreError::Network { msg, kind: RelayFailure::Unreachable } if msg == "Tor did not start: bootstrap failed: the start panicked"), "{e}");
         assert_eq!(paused.state(), TorState::Failed);
         // Within the pause nothing starts: a start that would succeed is not
         // run, and the call fails at once with the panicking start's error.

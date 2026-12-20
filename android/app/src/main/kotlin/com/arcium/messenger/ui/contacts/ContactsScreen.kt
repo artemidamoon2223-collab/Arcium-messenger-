@@ -102,24 +102,10 @@ fun ContactsScreen(
     }
 }
 
-/** What the app can and cannot do with the relay right now. */
+/** What the app can and cannot do with the relay right now ([linkBannerText]). */
 @Composable
 fun LinkBanner(link: RelayLink, onOpenSettings: () -> Unit) {
-    val (text, isProblem) = when (link) {
-        RelayLink.NotConfigured ->
-            "No relay configured: messages are not sent or received. Tap to set one." to true
-        RelayLink.NoIdentity -> "No identity yet." to true
-        is RelayLink.IdentityUnavailable ->
-            "Your identity could not be read: messages are not sent or received." to true
-        RelayLink.Connecting -> "Connecting to the relay…" to false
-        is RelayLink.Online -> when (val problem = link.problem) {
-            null -> "Connected to the relay" to false
-            else -> "Connected to the relay, but the last sync reported: $problem" to true
-        }
-        is RelayLink.Offline ->
-            (if (link.networkAvailable) "Relay unreachable" else "No network") +
-                ": messages wait on this device and are sent when it is back." to true
-    }
+    val (text, isProblem) = linkBannerText(link)
     Text(
         text,
         style = MaterialTheme.typography.bodySmall,

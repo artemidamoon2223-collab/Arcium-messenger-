@@ -102,10 +102,12 @@ fn a_wrong_pin_fails_the_handshake() {
         matches!(err, ClientError::Tls(rustls::Error::InvalidCertificate(_))),
         "{err:?}"
     );
+    assert!(err.key_not_proven(), "{err:?}");
     // The pin of another relay's key fails the same way.
     let other = RelayKeys::generate().unwrap().address(addr.host(), addr.port()).unwrap();
     let err = Connection::connect_v2(&other, Duration::from_secs(5)).err().expect("refused");
     assert!(matches!(err, ClientError::Tls(_)), "{err:?}");
+    assert!(err.key_not_proven(), "{err:?}");
     // The right pin works.
     assert_eq!(conn(&addr).get_bundle([1; 32]).unwrap(), None);
     relay.stop();

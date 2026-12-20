@@ -51,6 +51,15 @@ pub fn start_relay_v2() -> (RelayHandle, RelayAddress) {
     (relay, addr)
 }
 
+/// A report names a failure kind exactly when it lists a network failure
+/// (a line that reads `network: …`), and then that of the first such line
+/// (`SyncReport::relay_failure`). Checked on every round [`Device::sync`]
+/// runs.
+pub fn assert_failure_kind_matches(r: &SyncReport) {
+    let network = r.errors.iter().any(|e| e.starts_with("network: "));
+    assert_eq!(r.relay_failure.is_some(), network, "{:?} {:?}", r.relay_failure, r.errors);
+}
+
 /// One device: its own database file, identity and messenger.
 pub struct Device {
     pub path: String,
@@ -110,6 +119,7 @@ impl Device {
 
     pub fn sync(&self) -> SyncReport {
         let r = self.net.sync();
+        assert_failure_kind_matches(&r);
         self.accepted.fetch_add(r.accepted, Ordering::SeqCst);
         r
     }

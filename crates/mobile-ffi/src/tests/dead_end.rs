@@ -884,3 +884,27 @@ fn a_refused_contact_gets_no_notice_while_it_waits() {
     both_talk(&a, &b, "after");
     relay.stop();
 }
+
+/// A withdrawal owed in a round whose budget is spent is not sent in that
+/// round, and is sent in the next.
+#[test]
+fn a_withdrawal_past_the_rounds_budget_goes_out_in_the_next_round() {
+    use std::time::Duration;
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = into_dead_end(&relay, &addr);
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Established, "B took A's given-up session");
+
+    a.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
+    let r = a.net.sync();
+    assert_eq!(r.errors, vec![crate::network::BUDGET_EXHAUSTED], "only the budget ended it");
+    assert!(owed(&a, &b).is_some(), "still owed");
+    assert!(notices(&relay, &b).is_empty(), "not sent past the budget");
+
+    a.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    let r = a.net.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(notices(&relay, &b).len(), 1, "sent in the next round");
+    relay.stop();
+}

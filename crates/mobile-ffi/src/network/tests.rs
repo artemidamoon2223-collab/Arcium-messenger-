@@ -255,3 +255,51 @@ fn a_report_keeps_the_kind_of_its_first_network_failure() {
     assert_eq!(r.relay_failure, Some(RelayFailure::AuthFailed));
     assert_eq!(r.errors, vec!["storage error: s", "network: a", "network: b"]);
 }
+
+/// A messenger over a fresh store, for what reads its own state only.
+fn messenger() -> Arc<NetworkMessenger> {
+    let path = tempfile::tempdir().unwrap().keep().join("db");
+    let core = ArciumCore::new(path.to_str().unwrap().to_string(), vec![0x31; 32]).unwrap();
+    NetworkMessenger::new(core, "127.0.0.1:1".into(), 5_000, 1_000)
+}
+
+/// The far-skip wait by its number, and the default limits, which a new
+/// messenger starts with, take it.
+#[test]
+fn a_far_skip_waits_ten_minutes() {
+    assert_eq!(FAR_SKIP_WAIT, Duration::from_secs(600));
+    assert_eq!(Limits::default().far_skip_wait, FAR_SKIP_WAIT);
+    assert_eq!(messenger().limits().far_skip_wait, FAR_SKIP_WAIT);
+}
+
+/// The round's budget by its number, and the default limits, which a new
+/// messenger starts with, take it.
+#[test]
+fn a_round_spends_at_most_two_minutes_on_relay_requests() {
+    assert_eq!(ROUND_BUDGET, Duration::from_secs(120));
+    assert_eq!(Limits::default().round_budget, ROUND_BUDGET);
+    assert_eq!(messenger().limits().round_budget, ROUND_BUDGET);
+}
+
+/// The step of a stored last sighting by its number: 59,999 ms after the
+/// stored one a sighting is not stored, 60,000 ms after it is.
+#[test]
+fn a_last_sighting_is_stored_once_a_minute_by_the_number() {
+    assert_eq!(FAR_WAIT_LAST_STEP_MS, 60_000);
+    let mut waits = vec![wait(1, 1_000, 1_000)];
+    assert_eq!(note_far_sighting(&mut waits, [1; 32], 1_000 + 59_999), (1_000, false));
+    assert_eq!(note_far_sighting(&mut waits, [1; 32], 1_000 + 60_000), (1_000, true));
+}
+
+/// Without a minute set by a test, `this_minute` reads the clock: whole
+/// minutes since the Unix epoch. The minute may change while
+/// the test runs, so either side of the reading is accepted.
+#[test]
+fn this_minute_is_the_clock_in_whole_minutes() {
+    let m = messenger();
+    let minutes = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() / 60;
+    let before = minutes();
+    let read = m.this_minute();
+    let after = minutes();
+    assert!((before..=after).contains(&read), "{before} <= {read} <= {after}");
+}

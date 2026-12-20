@@ -306,3 +306,16 @@ impl NetworkMessenger {
         chat::restart_after_refusal(self, peer, report)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The interval by its number, and the default state of the refusals,
+    /// which every messenger starts with, takes it.
+    #[test]
+    fn refusals_to_one_contact_are_at_least_ten_minutes_apart() {
+        assert_eq!(REFUSAL_INTERVAL, Duration::from_secs(600));
+        assert_eq!(Refusals::default().interval, REFUSAL_INTERVAL);
+    }
+}

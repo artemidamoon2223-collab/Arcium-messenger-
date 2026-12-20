@@ -298,6 +298,26 @@ mod tests {
         assert!(decode_provisional(&long).is_err(), "declared length over the limit");
     }
 
+    /// K3 of docs/PQ-HANDSHAKE-V2-DESIGN.md in numbers, not through
+    /// `MAX_PROVISIONAL_HANDSHAKE_LEN`: a provisional record holds a
+    /// handshake of 2048 bytes and none of 2049, on encode and on decode. A
+    /// greater constant fails here; the test above would still pass.
+    #[test]
+    fn a_provisional_handshake_of_2048_bytes_fits_and_one_of_2049_does_not() {
+        let p = |len: usize| ProvisionalHandshake {
+            peer_identity_pk: [3u8; 32],
+            handshake: vec![4u8; len],
+        };
+        let good = encode_provisional(&p(2048)).unwrap().to_vec();
+        assert_eq!(good.len(), 42 + 2048);
+        assert_eq!(decode_provisional(&good).unwrap(), p(2048));
+        assert!(encode_provisional(&p(2049)).is_err(), "2049 bytes are not encoded");
+        let mut long = good[..42].to_vec();
+        long[40..42].copy_from_slice(&2049u16.to_be_bytes());
+        long.extend(vec![4u8; 2049]);
+        assert!(decode_provisional(&long).is_err(), "2049 bytes are not decoded");
+    }
+
     #[test]
     fn outbox_records_refuse_each_defect_alone_and_accept_the_bounds() {
         let enc = |client: &[u8], wire: &[u8]| encode_outbox(5, &message_id(wire), client, wire).to_vec();

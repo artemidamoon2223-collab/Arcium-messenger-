@@ -1,10 +1,22 @@
 # Post-quantum handshake, version 2: design
 
-**Status: the application speaks version 2 since the switch (step 3 of
-section 10, PR #309); version 1 is gone from it.** Section 10 says which
-steps have landed. `docs/NET-MESSAGING.md` still describes version 1 where
-the first contact is concerned: it is brought up to date in step 5, and
-until then, where it differs from the code, the code is the reference.
+**Status: the application speaks version 3 (PR #321,
+`docs/PQ-REKEY-V3-DESIGN.md`; `crates/mobile-ffi/src/handshake.rs:37`);
+versions 1 and 2 are gone from it.** It spoke version 2 from the switch
+(step 3 of section 10, PR #309) until then; version 2's bytes and labels
+remain in the code for tests only (`crates/core-crypto/src/x3dh_v2.rs:150-151`).
+Version 3's first contact is the handshake of this document with the
+version and suite bytes `0x03`, `0x03` and labels that end in `v3`
+(version-3 design, section 4.1): where the text below says "version 2" of a
+layout or a derivation, read it with those (the label of the hash that
+names an accepted handshake, section 5, is the one exception: it kept its
+name). Section 10 says which steps have landed. `docs/NET-MESSAGING.md`
+describes version 3; where this document differs from the code, the code
+is the reference. The status and the corrections of 2026-12-19 (the order
+of the steps and the accepted-handshake hash in section 5, the count in
+section 6, the migration and its costs in section 7, the notes of
+section 8) were read at `main` `39f3357`, and so was every `path:line`
+they cite.
 This document was written against `main` `5b5218b`; every `path:line`
 below was read at that commit unless it says otherwise, and `main` has
 moved since.
@@ -147,11 +159,12 @@ INITIATOR_HANDSHAKE_V2, exactly 1652 bytes
 
 ```text
 initiator                                    responder
-verify prekey_signature (verify_strict)      look up the prekey pair by prekey_id
-check pq_prekey_pk                           (current, or previous under today's rule)
-(ct, SS) = ML-KEM-1024.Encaps(pq_prekey_pk)  SS = ML-KEM-1024.Decaps(pq_prekey_sk, ct)
+check pq_prekey_pk (as the bundle is parsed) look up the prekey pair by prekey_id
+bundle's identity keys = the pinned card     (current, or previous under today's rule)
+verify prekey_signature (verify_strict)
 DH1..DH4 as in version 1                     DH1..DH4 as in version 1
 check_contributory(DH1..DH4), as today       check_contributory(DH1..DH4), as today
+(ct, SS) = ML-KEM-1024.Encaps(pq_prekey_pk)  SS = ML-KEM-1024.Decaps(pq_prekey_sk, ct)
 
 T = "arcium/x3dh-transcript/v2"(25) ‖ 0x02 ‖ 0x02
     ‖ 0x01 ‖ IK_A(32) ‖ 0x02 ‖ signing_pk_A(32)     the initiator's pinned card
@@ -167,6 +180,12 @@ root = HKDF-SHA256(                                      output: 32 bytes
 
 AD   = IK_A ‖ IK_B                                  unchanged, 64 bytes
 ```
+
+The steps are in the code's order since 2026-12-19
+(`crates/mobile-ffi/src/handshake.rs:168`;
+`crates/core-crypto/src/x3dh_v2.rs:574-590`, `:669-676`). The first text put
+the signature before the check of the PQ key and the KEM before the X25519
+terms; no value depends on that order.
 
 Why each part is there:
 
@@ -202,14 +221,21 @@ Why each part is there:
   `crates/mobile-ffi/src/prekeys.rs:40-56`), because the relay can swap them
   without changing any key. In version 2 a swapped encoding changes `T`, so
   it yields another root key and no session; "the same handshake" can then be
-  the SHA-256 of the handshake's bytes. To be confirmed in the switch PR.
+  the SHA-256 of the handshake's bytes. In the code it is the SHA-256 of
+  the 28-byte label `ARCIUM-ACCEPTED-HANDSHAKE-V2` followed by the
+  handshake's bytes (`crates/mobile-ffi/src/prekeys.rs:43-50`; version 3
+  kept that label), and a test holds that a swapped encoding makes no
+  session (`crates/mobile-ffi/src/tests/mod.rs:1111`).
 - **`AD` does not change.** Every message key descends from `root`, which
   already binds the version, the suite and the transcript, so the AD adds
   nothing by repeating them, and the stored session format
   (`SESSION_CHECKPOINT_V1`, AD of 64 bytes) stays as it is. Consequence: a
   stored session does not say which version made it; section 7 deals with
   that once, at the switch. A later version that keeps two versions alive
-  will need a session format that records the version.
+  will need a session format that records the version. *(Note 2026-12-19:
+  version 3 has one. `SESSION_CHECKPOINT_V2` names the protocol version of
+  the handshake that made the session, and a `SESSION_CHECKPOINT_V1` record
+  is refused: `crates/core-protocol/src/checkpoint.rs:69`, `:36-46`.)*
 - **Decapsulation does not fail** on a well-formed ciphertext of the right
   length (ML-KEM rejects implicitly): a wrong one gives another `SS`, another
   root, and OPEN does not authenticate.
@@ -251,9 +277,13 @@ Why each part is there:
   send handshakes naming any pinned contact, since an envelope's sender
   field is not authenticated. ML-KEM is designed for that (IND-CCA), but a
   timing leak in the unaudited `ml-kem` crate would not be covered by it.
-  The device therefore counts, per contact and per prekey pair, the
-  handshakes whose first message failed to authenticate, and rotates the
-  pair early once the count passes a small bound. Because the relay can
+  The device therefore counts, per contact and per prekey pair, the first
+  messages that failed to authenticate (each is one decapsulation, so
+  several messages under one recorded handshake count as several:
+  `crates/mobile-ffi/src/failed_first.rs:12-17`), and rotates the pair
+  early once the count reaches a small bound (8, `:74`); from then on
+  nothing more is decapsulated for that contact under that pair
+  (`:24-28`). Because the relay can
   drive that count, the early rotation must itself be limited (for example
   to once per period), so that all it can cost is what the relay can cause
   anyway: a denial of service, never an unbounded churn of prekeys. The
@@ -322,16 +352,24 @@ replaced:
   that decide the first session after it (start, or wait with a wait that
   expires; owner's decisions Р58 а, Р63 б and Р64 б; see below);
 - queued refusals are dropped;
-- the prekey record is replaced by a new one with a fresh signed prekey, a
-  fresh PQ prekey and a fresh one-time prekey, with no previous pair: the
+- the prekey record is deleted, and the first round after the switch makes
+  a new one before anything is published, with a fresh signed prekey, a
+  fresh PQ prekey and a fresh one-time prekey and no previous pair
+  (read in the switch to version 3, which repeats this migration:
+  `crates/mobile-ffi/src/switch.rs:52-58`, `:147`): the
   old signature covers a version-1 object and nothing fetched from a
   version-1 bundle can be answered any more;
 - texts not yet delivered are handled as the owner decides before the
   switch PR (below);
 - last, the marker is written.
 
-A store transaction cannot list keys, so the records are listed first and
-the list is checked again inside the transaction that deletes them; the
+A store transaction cannot list keys, so the records are listed first.
+Inside the transaction that deletes them, each pending outgoing message
+is read again, and each chat record is written only if it is still what
+was read; after it the namespaces are listed again and whatever is found
+is retired in a second transaction, and the switch fails if records are
+still found then (the same code serves the switch to version 3:
+`crates/core-protocol/src/messaging/switch.rs:58-66`, `:90-99`). The
 gate guarantees nothing else writes meanwhile. The switch PR proves the
 list complete with a test on a store written by a version-1 build that
 holds every kind of record, and shows that a send and a receive attempted
@@ -369,12 +407,16 @@ What the switch costs, to be told to the owner before the switch PR:
   handled like any message whose key is gone. Receipts this device still
   owed are not sent, so the contact may see a text as not delivered that
   was in fact received.
-- Each contact's chat shows a notice once.
-- If both users write first after the update, the result is the existing
-  "Conflict" case (`docs/NET-MESSAGING.md` section 10). In a conversation
-  that is active on both sides this is likely, not rare; avoiding it (for
-  example, only the device with the greater identity key starts) is a
-  question for the switch PR.
+- No notice is shown for the switch itself: it clears each contact's note
+  and session flags (`crates/mobile-ffi/src/network/chat.rs:829-830`). The
+  user sees the texts given up, shown as not delivered, and, on the device
+  that waits for the contact's session, that it is waiting
+  (`AwaitingPeerSession`).
+- If both users write first after the update, one session is made, not
+  two: the device with the greater identity key starts it and the other
+  waits (above; Р58 а). The "Conflict" case (`docs/NET-MESSAGING.md`
+  section 10) is left only for a device that lifts its wait before the
+  other's start reaches it.
 - The decision of 2026-11-18 that only the user starts a reset is overridden
   for this one migration, by K2.
 
@@ -423,8 +465,11 @@ Three consequences that are part of the rules:
   forge, as can whoever holds the initiator's identity secret today. What a
   genuine or forged refusal can do is what it does today: the initiator
   gives up its unconfirmed session, its texts for that session are shown as
-  not delivered, a note appears, and a new handshake of the same version is
-  sent. It never selects a version and never touches the floor.
+  not delivered, and a new handshake of the same version is sent. No note
+  is shown for the refusal (`restart_after_refusal`,
+  `crates/mobile-ffi/src/network/chat.rs:675-702`: one is set only when
+  the new start is itself refused for the bundle's version or the
+  contact's floor). It never selects a version and never touches the floor.
 - **A signed list of supported versions is not needed**, because under rule
   2 a device answers one version only: the signed version byte of its bundle
   is that list. If a device ever answered two versions, the list would have
@@ -465,7 +510,10 @@ contact has to update", not today's "update this app"
 - it fetches a contact's version-1 bundle: no session is started, the text
   stays queued, the note says the contact's app is older;
 - it receives a version-1 handshake from a pinned contact: it refuses with
-  reason 4 and shows the same note.
+  reason 4 and shows a note of its own that says the same
+  (`NOTE_PEER_OLDER_RESPONDER`), only when a refusal is in fact queued, so
+  at most once per contact and refusal interval while the app runs
+  (`crates/mobile-ffi/src/network/inbox.rs:105-108`).
 
 The direction ("older" or "newer") is read from the version byte of the
 bundle or handshake. It only chooses the wording of a note, so it may be

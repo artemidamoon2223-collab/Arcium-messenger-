@@ -220,6 +220,8 @@ only, not the code; no model was changed or run for this. INFERRED:
 - They model the design, not the code. The description of PR #321, which
   made the switch to version 3, names no departure of the first contact
   from the design; that description was read, the code was not.
+  *(Note 2026-12-19: read against the code since; see "Where the model
+  differs from the code" below.)*
 
 ## What these models do not show
 
@@ -244,3 +246,71 @@ only, not the code; no model was changed or run for this. INFERRED:
   `la_ctrl_nobind.pv`, `lq2_ctrl_nobind.pv`) did not finish or broke
   nothing, so it does not confirm that the binding queries can fail.
 - They model the design, not the code in `crates/core-crypto/src/x3dh_v2.rs`.
+
+## Where the model differs from the code
+
+Read against the code at `main` `39f3357` on 2026-12-19 (the application
+speaks version 3 there: `crates/mobile-ffi/src/handshake.rs:37`; version 2's
+parameters are kept for tests only, `crates/core-crypto/src/x3dh_v2.rs:150-151`).
+SOURCE_VERIFIED for what the code and the model files say; no model was
+changed or run for this section. Six places where a result of these models
+does not carry over to the code by itself:
+
+1. **The one-time prekey's id is not in the model's transcript.** The
+   model's `T` holds the one-time prekey and not its id (`procs.pvl:9`,
+   `:35`). The code's `T` holds both, the id as 8 bytes before the key
+   (`crates/core-crypto/src/x3dh_v2.rs:522`), as the design says
+   (`../PQ-HANDSHAKE-V2-DESIGN.md:160`). The id is outside the bundle's
+   signature; the responder answers only a handshake that names the id of
+   the one-time prekey it holds (`crates/mobile-ffi/src/responder.rs:43-48`).
+   The models have no id at all, so they say nothing about it.
+2. **What makes the responder accept.** In the model the responder accepts
+   (`RAccept`) only when the message it decrypts is the constant `open`,
+   under a key made for it (`procs.pvl:38-39`). The code accepts the first
+   message that authenticates and whose ratchet header reads `pn` = 0 and
+   `n` = 0, whatever it holds
+   (`crates/mobile-ffi/src/responder.rs:183`, and `:137-139`; the content is
+   not looked at before the session is stored:
+   `crates/core-protocol/src/messaging.rs:389-395`, `:431-444`). On a session made by
+   `start_session` that message is the OPEN, committed with the session; on
+   one made with `establish_session_initiator` alone it is whatever is sent
+   first.
+3. **What makes the initiator's session confirmed.** In the model the
+   initiator confirms (`IConfirm`) only on the constant `receipt` under a
+   key made for it (`procs.pvl:17-19`). The code counts a session as
+   confirmed once any message of the peer has authenticated on it: the
+   ratchet has a receiving chain
+   (`crates/mobile-ffi/src/network/outbox.rs:9-15`,
+   `crates/core-protocol/src/durable.rs:793-795`,
+   `crates/core-crypto/src/ratchet.rs:273-275`).
+4. **The pinned card and the bundle's keys are one variable in the model.**
+   The model's bundle carries no identity keys: the signature is checked
+   over, and under, the keys of the card (`procs.pvl:2-4`), so "the bundle's
+   keys equal the card's" holds by construction. In the code the bundle
+   has its own two keys, the signature is verified under the bundle's own
+   signing key, and the equality is an explicit check made first
+   (`crates/core-crypto/src/x3dh_v2.rs:574-579`). The models' results
+   therefore assume that check; they cannot show what happens without it.
+5. **One constant for the version, the suite and every label.** The model
+   has one public constant, `v2` (`head.pvl:16`), in the signed object and
+   in `T`. The code has two bytes and four different labels: of the signed
+   object, of the prekey id, of the transcript and of the root key's `info`
+   (`crates/core-crypto/src/x3dh_v2.rs:396`, `:430`, `:508`, `:754`). The
+   prekey id is not modelled. In the control `l_hndl_noss.pv` the same
+   constant also stands where the KEM secret was (`:34`, `:52`). So the
+   models do not show that the four uses are kept apart by their labels; in
+   the model, tuples of different shapes are different by construction.
+6. **Between the handshake's root key and the rekey models' `rk0` the code
+   makes one more step.** In these models the message keys are functions of
+   the root key (`head.pvl:13`). In the code the root key goes into the
+   Double Ratchet: the initiator at once derives a new root key and its
+   sending chain from the root key and an X25519 of a fresh ratchet key with
+   the responder's signed prekey (`crates/core-crypto/src/ratchet.rs:224`);
+   the responder holds the handshake's root key (`:251`) until the first
+   message, and then makes the same step. OPEN and every text are encrypted
+   under keys of those chains, not under `kopen` and `kdataI` of the root.
+   The rekey models (`../pq-rekey-v3-models`) start from a shared `rk0`;
+   what it stands for in the code lies after that step. No model holds the
+   handshake and the rekey together, so that the two compose stays
+   INFERRED, as "Do these models describe the first contact of version 3?"
+   says.

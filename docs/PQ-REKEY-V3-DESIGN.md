@@ -436,6 +436,11 @@ ciphertext of that rekey, and the version and the suite?**
   sketch have the draft's `th` (the offer id, the key and the ciphertext;
   `pq-rekey-v3-models/gen.py:16`). That it changes none of their results,
   because the added values are constants of a session, is INFERRED.
+  *(Note 2026-12-20: copies of the ten models with the design's whole `th`
+  and the epoch in the mixing step, `pq-rekey-v3-models/epoch-th/`, give
+  every `RESULT` line of the originals: RUNTIME_VERIFIED for those
+  symbolic models, in which the added values are constants of one session.
+  The sketches still have the draft's `th`.)*
 
 **Does each side build the transcript from what it holds, not from what it
 was sent?**

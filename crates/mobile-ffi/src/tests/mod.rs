@@ -1749,6 +1749,7 @@ mod switch;
 mod failed_first;
 mod version_floor;
 mod resend_cost;
+mod round_order;
 mod rekey;
 mod dead_end;
 // Kills child processes by abort(): Unix only, as `network_crash`.

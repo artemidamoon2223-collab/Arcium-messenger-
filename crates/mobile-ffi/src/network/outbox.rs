@@ -129,9 +129,20 @@ impl NetworkMessenger {
         }
     }
 
-    /// Sends what is due to every session's peer. A peer the relay refuses
-    /// gets nothing more in this round and nothing until its wait is over
-    /// ([`Self::held`]), so its envelopes stay in their order; the other
+    /// Whether this publishing sends `key`: what was never sent in this
+    /// process always, what is due again only in [`Publish::Due`].
+    fn sends(&self, what: Publish, key: &[u8; 32]) -> bool {
+        match what {
+            Publish::New => !self.was_sent(key),
+            Publish::Due => self.due(key),
+        }
+    }
+
+    /// Sends to every session's peer what `what` selects of what is due
+    /// (a session's own handshake and its pending messages alike). A peer
+    /// the relay refuses gets nothing more in this round and nothing until
+    /// its wait is over ([`Self::held`]), so its envelopes stay in their
+    /// order; the other
     /// peers are not affected. A message whose envelope is longer than
     /// `relay::protocol::MAX_ENVELOPE` is abandoned unsent, and the messages
     /// after it go on.
@@ -139,6 +150,7 @@ impl NetworkMessenger {
         &self,
         conn: &mut Connection,
         sessions: &[([u8; 32], u64)],
+        what: Publish,
         budget: &Budget,
         relay_refusals: &mut RelayRefusals,
         report: &mut SyncReport,
@@ -156,7 +168,7 @@ impl NetworkMessenger {
             if !confirmed {
                 if let Some(hs) = self.core.initiator_handshake(*handle)? {
                     let key: [u8; 32] = Sha256::digest(&hs).into();
-                    if self.due(&key) {
+                    if self.sends(what, &key) {
                         let env = Envelope::Handshake {
                             sender: our,
                             handshake: hs,
@@ -197,7 +209,7 @@ impl NetworkMessenger {
                     continue;
                 }
                 let id: [u8; 32] = m.message_id.as_slice().try_into().expect("32-byte id");
-                if !self.due(&id) {
+                if !self.sends(what, &id) {
                     continue;
                 }
                 if !budget.left() {

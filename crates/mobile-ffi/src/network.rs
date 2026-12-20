@@ -231,6 +231,15 @@ pub struct NetworkMessenger {
     /// Where the mailbox passes of the next round start, after a round the
     /// budget cut short. In memory only; `(0, 0)` otherwise.
     resume: Mutex<Resume>,
+    /// Whether a round began its first publishing and then did not finish
+    /// its last one (its budget ran out, or an error ended it anywhere in
+    /// between: a send, the withdrawals, the read), so what was due again
+    /// then may not have gone. The next round sends it before it reads
+    /// ([`Publish::Due`] first), so rounds that all end that way cannot hold
+    /// a repeat back. Cleared by a round that runs to its end within its
+    /// budget. In memory only: a new process has sent nothing yet, and its
+    /// first round sends everything pending first.
+    repeats_owed: std::sync::atomic::AtomicBool,
     /// Handshake refusals to send, and which were sent. In memory only.
     refusals: Mutex<Refusals>,
     /// Per session, messages that arrived after their key was gone (R-21),
@@ -468,6 +477,17 @@ pub(crate) const MAX_SCAN_ENVELOPES: usize = DEFAULT_MAX_MAILBOX;
 /// `2 * MAX_SCAN_PAGES` FETCH_AFTER requests.
 pub(crate) const MAX_SCAN_PAGES: usize = MAX_SCAN_ENVELOPES.div_ceil(MIN_PAGE);
 
+/// What one publishing of a round sends (`outbox::publish_pending`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Publish {
+    /// Only what the relay has not accepted in this process's lifetime.
+    /// Before the mailbox is read: a receipt may wait there for anything
+    /// sent before.
+    New,
+    /// Everything that is due: that, and what is due again.
+    Due,
+}
+
 /// Which envelopes a pass over the mailbox processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pass {
@@ -661,10 +681,12 @@ impl NetworkMessenger {
             .collect())
     }
 
-    /// One round with the relay: publish the bundle, (re)send whatever is
-    /// pending, fetch this device's mailbox and process it, make the rekey
-    /// offer or answer a session's state calls for (`rekey`), send those and
-    /// the receipts the round produced. Local state stays consistent
+    /// One round with the relay: publish the bundle, send whatever is
+    /// pending and was never sent, fetch this device's mailbox and process
+    /// it, make the rekey offer or answer a session's state calls for
+    /// (`rekey`), send those and the receipts the round produced, and send
+    /// again what is still pending and due (before the fetch too, after a
+    /// round that ended early). Local state stays consistent
     /// whatever fails; the report lists the failures. No round runs before
     /// the store has been switched to version 3
     /// (`ArciumCore::require_switched`): the report then holds that error,
@@ -738,6 +760,7 @@ impl NetworkMessenger {
             ignore_withdrawals: std::sync::atomic::AtomicBool::new(false),
             limits: Mutex::new(Limits::default()),
             resume: Mutex::new(Resume::default()),
+            repeats_owed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -969,7 +992,22 @@ impl NetworkMessenger {
         // under a signed prekey that is current or the previous one, and
         // only a published one ages into rotation (tracker R-6).
         self.put_bundle(&mut conn)?;
-        self.publish_pending(&mut conn, &sessions, &budget, relay_refusals, report)?;
+        // Before the mailbox is read, only what was never sent: a round the
+        // budget or an error cuts short has still sent it. What was sent
+        // before is sent again after the read (below), which may bring its
+        // receipt; unless a round before this one began its first
+        // publishing and did not get that far (`repeats_owed`).
+        let first = if self.repeats_owed.load(std::sync::atomic::Ordering::SeqCst) {
+            Publish::Due
+        } else {
+            Publish::New
+        };
+        // From here until the last publishing is through, whatever ends the
+        // round may leave what is due again unsent: a failed send in this
+        // first publishing or in the withdrawals as much as the read. (A
+        // round that ends before here sent nothing, as before this order.)
+        self.repeats_owed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.publish_pending(&mut conn, &sessions, first, &budget, relay_refusals, report)?;
         // Before the mailbox: once a late copy of a session the contact gave
         // up is accepted below, this device holds a session and sends no
         // notice, while the contact may hold the session it names all the
@@ -1015,13 +1053,17 @@ impl NetworkMessenger {
         // The rekey of version 3: after this round's messages, before the
         // outbox is published (`rekey`).
         self.rekey_pass(&sessions, handshakes.complete && messages.complete, report);
-        // Receipts, GONE messages and carriers produced above, and the first
-        // messages of new sessions.
-        self.publish_pending(&mut conn, &sessions, &budget, relay_refusals, report)?;
+        // Receipts, GONE messages and carriers produced above, the first
+        // messages of new sessions, and whatever is due again now that the
+        // mailbox was read: a text whose receipt it held is no longer
+        // pending.
+        self.publish_pending(&mut conn, &sessions, Publish::Due, &budget, relay_refusals, report)?;
         if budget.cut.get() {
             // What this round processed is committed and deleted; the rest
             // stays on the relay (or in the outbox) for the next round.
             report.errors.push(BUDGET_EXHAUSTED.into());
+        } else {
+            self.repeats_owed.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(())
     }

@@ -2796,3 +2796,9 @@ D-463 (2026-12-20, OWNER message in session `013Fd9w3K7zFSDqb8GUX5SK2` (Builder 
 - Fresh review (agent, Opus): 2 MEDIUM, 3 LOW, 2 INFO; all fixed in `59bcfc6` except the two production comments (code; reported).
 - Checks on `59bcfc6`, disposable copy: `cargo test --workspace --locked` 1238 passed, 0 failed (mobile-ffi `test result: ok. 518 passed; 0 failed; 3 ignored`); `cargo clippy --workspace --locked -- -D warnings` exit 0. CI on `59bcfc6` running at write time.
 - Next: merge of #386 only on «Мерж 386».
+
+D-464 (2026-12-20, AGENT record, session `013Fd9vzUuGus7rUf63dTpPB` ("Handshake model code alignment"); completes the task of D-459 as D-462 said, without a new Owner order.)
+- All 27 ProVerif runs of `docs/pq-handshake-v2-proverif/v3-opk-id/` done. Every file that gave a result gave its original's `RESULT` lines, identical and in the same order: 20 files (`la_base`, `la_reencap`, `la_ctrl_nobind`, `m1_base` give the first query's 2 lines and stop at the hour, as their originals); 7 files no result within the hour, as their originals (`a_q2`, `a_q2_reencap`, `lq2`, `lq2i`, `lq2_reencap`, `lq2_ctrl_nobind`, `base`). RUNTIME_VERIFIED.
+- `n_ctrl.pv`: first run 03:22–04:22 UTC beside two hour-long runs hit the hour (parent re-run: 3,333 s); run again alone, ceiling 4.2 GiB, two hours: 04:24–05:43 UTC, 4,739 s, peak 817 MiB, the original's line (`RAccept ==> IInit ... is true`).
+- Draft PR #387, branch `claude/vigilant-pascal-283c7t-models-final`, base `main` `1029c02`, head `0341ad78c25f10edbe5b01d7c052bf6b1cf45649`: only `v3-opk-id/README.md` and `RESULTS.txt` (no `.pv`, script or code). `qc.py classify` → DOCS; Rung 1. Also records the machine restart at 00:22 UTC (2.30 → 2.10 GHz) and #382's fresh-review wording fixes. Code lines cited re-read on `1029c02`. CI on `0341ad7` running at write time.
+- Next: merge of #387 only on «Мерж 387». Then remove the worktrees `model`, `model2`, `cont` of this session.

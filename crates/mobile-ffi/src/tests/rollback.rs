@@ -196,8 +196,9 @@ fn a_receipt_send_id_rolled_back_answers_again_while_unread_and_never_once_read(
     assert!(record(&bob, &key).is_none());
 
     write_back(&alice, &text_key, &pending);
-    // From the next minute on: this minute's later receipt was already
-    // spent while the devices settled, so a round in it shows nothing.
+    // From the next minute on, so that the once-a-minute limit is not what
+    // keeps Bob silent: his receipt record for the text is gone, and
+    // `receipt_again` stops at that before it reads the minute.
     for minute in MINUTE + 1..MINUTE + 4 {
         for d in [&alice, &bob] {
             d.net.set_minute(Some(minute));

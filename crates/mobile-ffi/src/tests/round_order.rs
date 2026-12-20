@@ -165,12 +165,12 @@ fn a_repeat_goes_when_every_round_fails_at_its_first_send() {
     failing_round();
     assert_eq!(on_relay(&relay, &bob).1, vec![t2.clone()], "only the new text");
     // That round ended before its last publishing: the next one sends t1
-    // again before anything else, though it fails at that send too.
+    // again before anything else, though it fails at that send too; and so
+    // does each round after, whose copy the relay loses again.
     for i in 0..3 {
         failing_round();
-        let stored = on_relay(&relay, &bob).1;
-        assert!(stored.contains(&t1), "round {i}: t1 sent again");
-        assert!(stored.contains(&t2), "round {i}");
+        assert!(on_relay(&relay, &bob).1.contains(&t1), "round {i}: t1 sent again");
+        lose_all(&relay, &addr, &bob);
     }
 
     settle(&[&bob, &alice]);

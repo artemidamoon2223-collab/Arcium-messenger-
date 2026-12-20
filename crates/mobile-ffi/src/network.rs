@@ -685,7 +685,8 @@ impl NetworkMessenger {
     /// pending and was never sent, fetch this device's mailbox and process
     /// it, make the rekey offer or answer a session's state calls for
     /// (`rekey`), send those and the receipts the round produced, and send
-    /// again what is still pending and due. Local state stays consistent
+    /// again what is still pending and due (before the fetch too, after a
+    /// round that ended early). Local state stays consistent
     /// whatever fails; the report lists the failures. No round runs before
     /// the store has been switched to version 3
     /// (`ArciumCore::require_switched`): the report then holds that error,

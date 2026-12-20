@@ -129,7 +129,7 @@ fn pair(relay: &str, retransmit_after_ms: u64) -> (Phone, Phone) {
     b.device.net.publish_prekeys().unwrap();
     a.device.net.start_session(b.device.pk.clone()).unwrap();
     // Long enough for any wait used here: the handshake and the OPEN are
-    // confirmed, and the first rekey of the session is over.
+    // confirmed. (No rekey is due this early: an offer needs 50 messages.)
     for _ in 0..40 {
         let quiet = [&a, &b].iter().fold(true, |quiet, p| {
             let r = p.device.sync();
@@ -389,7 +389,9 @@ fn epoch(d: &Phone, peer: &Phone) -> u32 {
 /// The initiator counts every ratchet message it sends or receives, and
 /// offers after 50 (`REKEY_AFTER_MESSAGES`, `DoubleRatchet::offer_due`). In
 /// the order before, each repeated text drew a second receipt, a ratchet
-/// message of its own that both sides count, so the same dialogue reached
+/// message of its own that the initiator counts (sent or received; a
+/// repeated text is read as a duplicate from stored records and not
+/// counted), so the same dialogue reached
 /// 50 sooner (the first offer in the 9th exchange, not the 13th) and a
 /// second time in the last exchange: that second renewal was offered and
 /// answered, its secret still held unmixed when the dialogue ended (four

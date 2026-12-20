@@ -1414,9 +1414,15 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
     ends before its first publishing (no connection, the bundle's
     publication) sent nothing, as before this order, and changes nothing
     here.
-  - The waits between repeats are unchanged, and so is what is sent and
-    when a text leaves the outbox. The bundle's publication stays first and
-    fatal, and the withdrawals of D1 still go before the read.
+  - The waits between repeats are unchanged, and so is when a text leaves
+    the outbox. The bundle's publication stays first and fatal, and the
+    withdrawals of D1 still go before the read.
+  - With no repeat owed, a message never sent goes before the repeats of
+    earlier ones to the same contact, which go after the read. The contact
+    reads its mailbox in the relay's order, as it reads any reordering: a
+    message that arrives before what it needs (a text before the OPEN of
+    its session, whose handshake and OPEN the relay lost) is kept and read
+    in its next round (INFERRED from the code; not run).
   - The initiator of a session counts every ratchet message it sends or
     receives towards its rekey (an offer after 50,
     docs/PQ-REKEY-V3-DESIGN.md section 6). A second receipt is such a

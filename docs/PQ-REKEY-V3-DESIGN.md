@@ -563,18 +563,32 @@ offer is made.
 directions, service messages included, because the ratchet cannot tell a
 text from a receipt. In a conversation of texts and their receipts, 50 such
 messages are about 25 texts. So an offer comes somewhat earlier than "every
-50 messages", never later. The switch follows the offer only once the answer
+50 messages", never later, once the session has received: an initiator that
+has only sent makes no offer (rule 1; `crates/core-crypto/src/ratchet/rekey.rs:309`).
+An offer that is due is made in the next round (8.3;
+`crates/mobile-ffi/src/network/rekey.rs:84`), so messages sent before that
+round go out ahead of it. *(Note 2026-12-20: these two conditions added,
+read at `main` `39f3357`.)* The switch follows the offer only once the answer
 has arrived and the conversation has turned once more (section 5): until
 then messages keep going out under the old chains, however many they are.
 The 7 days count from the last offer, so after a rekey that took longer than
-7 days to complete, the next offer is due at the first message after the
-switch. The three thresholds (50 messages, 7 days, 24 hours) are constants
+7 days to complete, the next offer is due as soon as the switch is made: the
+count starts again at the switch and the message whose DH step makes it is
+then counted (`ratchet/rekey.rs:500`, `:558`; test
+`offer_answer_and_switch_give_both_sides_one_root_key`, `rekey_tests.rs:444`),
+so the first message of the initiator's mixed chain can carry the offer.
+*(Note 2026-12-20, read at `main` `39f3357`: was "at the first message
+after the switch".)* The three thresholds (50 messages, 7 days, 24 hours) are constants
 of the initiator's own rule; changing them later changes no format and needs
 no agreement with the peer.
 
 ## 7. State
 
-`RATCHET_STATE_V3` is `RATCHET_STATE_V2` followed by:
+`RATCHET_STATE_V3` is `RATCHET_STATE_V2` with its first byte, the record's
+version, replaced by the version-3 byte, followed by
+(`crates/core-crypto/src/ratchet/checkpoint/v3.rs:178-179`; *note
+2026-12-20, read at `main` `39f3357`: "with its first byte … replaced"
+added*):
 
 | field | bytes | held by |
 |---|---|---|
@@ -592,8 +606,11 @@ no agreement with the peer.
 
 - The largest record grows by about 1.7 KB (a responder that owes an answer
   and holds a pending secret from an earlier one, which it may), to about
-  139 KB; `RATCHET_CHECKPOINT_MAX_LEN` and with it
-  `SESSION_CHECKPOINT_MAX_LEN` follow. The exact layout, with presence
+  139 KB; a new bound, `RATCHET_CHECKPOINT_V3_MAX_LEN` (the version-2 bound
+  `RATCHET_CHECKPOINT_MAX_LEN` plus the longest rekey part,
+  `ratchet/checkpoint/v3.rs:92`), and with it `SESSION_CHECKPOINT_MAX_LEN`
+  (`crates/core-protocol/src/checkpoint.rs:85`) follow. *(Note 2026-12-20,
+  read at `main` `39f3357`: the name of the bound corrected.)* The exact layout, with presence
   flags as today, is the code PR's.
 - Structural rules, checked on encode and decode like today's
   (`ratchet/checkpoint.rs`, "Accepted states"): an initiator's record has no
@@ -715,7 +732,11 @@ exists.
 - A carrier is never sent on a session that has not received (an offer is
   not due there) and so never on a session the floor design holds back. A
   reset or a conflict resolution abandons every pending message of the
-  session, carriers included (`network/chat.rs:1474-1475`).
+  session, carriers included (`network/chat.rs:1474-1475`). *(Note
+  2026-12-20, read at `main` `39f3357`: the abandon pass is now at
+  `network/chat.rs:1640-1642`; a conflict resolution that finds this
+  device's session already confirmed abandons nothing and keeps it, section
+  9.)*
 - A contact that is offline for a long time finds one offer per day in its
   mailbox when it returns. It accepts each (they are ratchet messages),
   keeps only the newest as owed (rule B) and answers once.
@@ -792,16 +813,47 @@ INFERRED: this part is in no model and was added after the first review.
 |---|---|
 | A carrier is delayed or arrives after later messages | Nothing depends on its position: the control block is applied whenever its message is accepted, also from a stored skipped key. |
 | A carrier is lost on the way | It is sent again until its receipt, or until it is replaced or no longer needed (8.3). |
-| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last; the rekey becomes overdue and the conversation shows a note (8.5). |
+| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note (8.5; `crates/core-crypto/src/ratchet/rekey.rs:346-349`). |
 | A carrier can never be read (its key is gone at the peer) | GONE names it and it is abandoned (8.3); the offer is replaced after 24 hours. |
 | A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute, and nothing else. |
 | An older offer arrives after a newer one was answered or is owed | Ignored (rule B). |
 | An answer to a replaced offer arrives | Ignored: not the outstanding id. |
 | The initiator's new chain arrives while the responder holds a secret the initiator has not used | The first attempt fails, the second succeeds, the secret stays (rule C). |
-| A forged header or body | Every attempt fails; the state is put back. While a secret is pending, a forged message under a new ratchet key costs the responder two attempts instead of one, each a DH ratchet step and the skips its header asks for. |
+| A forged header or body | Every attempt fails; the state is put back. While a secret is pending, a forged message under a new ratchet key costs the responder two attempts instead of one, each a DH ratchet step and the skips its header asks for, at most `MAX_SKIP` (1,000) positions in each chain for `decrypt`: a longer skip of the chain being left (`pn`) is refused before the DH step, and one of the new chain (`n`) before any of its message keys is derived (`crates/core-crypto/src/ratchet.rs:416`, `:418-422`, `:543`); a far header gets the far try of the next row. |
 | A message far ahead in its chain (R-14), while a secret is pending | The far try may run twice, once per attempt: up to twice the cost `docs/NET-MESSAGING.md` section 8 gives ("Free far skips"), within the same limits of one far try per session and four per round. The skip to the end of the chain being left is the same in both attempts and may be shared by an implementation. |
 | A crash between the answer and the switch | The secret was committed with the message that carried it. |
-| A reset, a restart by the contact, a conflict resolution | The session and all of its rekey state are replaced; the new session starts at `pq_epoch` 0, and its pending carriers go with its outbox. |
+| A reset, a restart by the contact, a conflict resolution | The session and all of its rekey state are replaced; the new session starts at `pq_epoch` 0, and its pending carriers go with its outbox. A conflict resolution that finds this device's session already confirmed by the peer keeps it, with its rekey state (`crates/mobile-ffi/src/network/chat.rs:1177-1181`). |
+
+*(Note 2026-12-20, read at `main` `39f3357`: the references in the rows
+above and these tests were added.)* Tests of the network layer
+(`crates/mobile-ffi/src/tests/rekey.rs`): a carrier the relay loses is sent
+again until it is replaced or abandoned,
+`the_newest_offer_replaces_the_pending_one_and_gone_abandons_an_offer_carrier`,
+and one kept until it is no longer needed,
+`a_carrier_the_state_no_longer_needs_leaves_the_outbox_without_a_receipt`;
+offers again and the overdue note,
+`the_newest_offer_replaces_the_pending_one_and_gone_abandons_an_offer_carrier`,
+`an_outstanding_offer_is_not_made_again_in_a_round_cut_short` and
+`three_unanswered_offers_with_the_peer_heard_set_the_note_and_an_answer_clears_it`;
+GONE, the same offer test and `gone_abandons_an_answer_carrier_and_nothing_else`;
+a carrier twice, `a_repeated_carrier_draws_at_most_one_receipt_a_minute`
+and `an_offer_an_answer_and_the_switch_run_by_rounds_alone`;
+a crash, `a_death_right_after_a_carrier_is_committed_loses_nothing`; a reset
+and a restart, `a_reset_gives_up_a_pending_carrier_and_the_new_session_starts_at_epoch_0`
+and `a_restart_by_the_contact_gives_up_a_pending_carrier`. The initiator's
+new chain: every rekey these tests complete passes through it, and the
+test on a carrier no longer needed shows the secret kept (`:408-412`). The
+rows on an older offer, an answer to a replaced offer, a forgery and a far
+message have no test of the network layer; the durable layer's are in
+`crates/core-protocol/src/messaging/tests/rekey.rs`
+(`late_repeated_and_overtaken_carriers`,
+`a_forged_message_changes_nothing_also_while_a_secret_is_pending`,
+`a_far_message_is_read_while_a_secret_is_pending`, which runs both
+attempts, and `a_new_session_with_the_peer_starts_at_epoch_zero`), the
+ratchet's in `crates/core-crypto/src/ratchet/rekey_tests.rs`
+(`an_older_offer_is_ignored`, `an_answer_to_a_replaced_offer_is_ignored`,
+`a_failed_decrypt_leaves_the_rekey_state_as_it_was`,
+`a_far_message_of_the_mixed_chain_is_read_with_the_mixing_step`).
 
 **Replay of a session's first messages.** The formal analysis of Apple's PQ3
 by Linker, Sasse and Basin is quoted as saying that PQ3 "cannot provide
@@ -821,7 +873,12 @@ case (section 13; NOT_VERIFIED by the Builder). Here:
   (`crates/mobile-ffi/src/tests/`).
 - When this device's own session is confirmed, its one-time prekey is
   replaced, so a handshake it never accepted, built from an earlier bundle,
-  can no longer be answered (`responder.rs:233-278`).
+  can no longer be answered. Nothing is replaced when no prekey record is
+  held, it cannot be decrypted or parsed, or it holds no one-time prekey
+  (another error of the store is returned); the previous signed pair goes
+  with the replaced prekey (`responder.rs:282-327`, the exceptions at
+  `:312-322`; `prekeys.rs:305-308`). *(Note 2026-12-20, read at `main`
+  `39f3357`: was `responder.rs:233-278`, without the exceptions.)*
 - Inside a session a replayed message is a duplicate by its id
   (`messaging.rs:690-695`), and its key was used.
 - What stays is what `docs/NET-MESSAGING.md` section 8 already records

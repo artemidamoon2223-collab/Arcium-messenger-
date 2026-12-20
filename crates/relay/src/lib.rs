@@ -48,6 +48,24 @@ mod tests {
         seq_of(relay, to, &envelope)
     }
 
+    /// K3 of docs/PQ-HANDSHAKE-V2-DESIGN.md in numbers, not through
+    /// `MAX_BUNDLE`: the relay stores a bundle of 2048 bytes and answers one
+    /// of 2049 with TOO_LARGE, keeping the one it held. A greater constant
+    /// fails here; the tests that name the constant would still pass.
+    #[test]
+    fn a_bundle_of_2048_bytes_is_stored_and_one_of_2049_is_refused() {
+        let relay = start(RelayConfig::default());
+        let mut c = conn(&relay);
+        c.put_bundle([1; 32], vec![7; 2048]).unwrap();
+        assert_eq!(c.get_bundle([1; 32]).unwrap(), Some(vec![7; 2048]));
+        assert!(matches!(
+            c.put_bundle([1; 32], vec![8; 2049]),
+            Err(super::client::ClientError::Refused(ErrorCode::TooLarge))
+        ));
+        assert_eq!(c.get_bundle([1; 32]).unwrap(), Some(vec![7; 2048]));
+        relay.stop();
+    }
+
     /// Tracker R-59 limits only what a V2 relay holds before AUTH. A V1
     /// relay has no AUTH: over TCP it stores the largest envelope and bundle
     /// and answers the longest DELETE from a fresh connection, as before.

@@ -2844,3 +2844,8 @@ D-470 — 2026-12-20 — «Р101 а»: rung 3; flag placement fixed; draft PR #3
 - Checks at `8d8edbf` (disposable copy): `cargo test --workspace --locked` → mobile-ffi `test result: ok. 523 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 212.04s`, 1243 passed in total, 0 failed; `cargo clippy --workspace --locked -- -D warnings` → exit 0.
 - Draft PR #389 (head `8d8edbf`, base `main` `7a5a04d`), body with "Rung 3: …", item table 1–7, observer view, outsider delay, what it does not establish, Arcium 2 advice (optional, about $4.55 last time). Subscribed to #389. GitHub checks running at write time.
 - Next: merge only on «Мерж 389» in this chat; Arcium 2 only on «Проверка 389».
+
+D-471 2026-12-20 AGENT (Builder "Arcium 1.29") — PR #389 checks green
+- All 9 GitHub check runs on head `8d8edbf` completed with success, among them the 6 required on `main` (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `branches/main` protection). core-rust job 156286630957: mobile-ffi `test result: ok. 523 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 243.15s`.
+- PR #389: open, draft, mergeable_state `clean`, base `7a5a04d` = live `main`. Board republished (v253): «Мерж 389» under «Ждёт тебя».
+- Next: merge only on «Мерж 389» in this chat (mark ready for review first); Arcium 2 only on «Проверка 389». Nothing merged.

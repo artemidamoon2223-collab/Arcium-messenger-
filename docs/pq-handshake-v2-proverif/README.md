@@ -199,7 +199,9 @@ only, not the code; no model was changed or run for this. INFERRED:
   constant renamed. A build speaks one version only (version 3 by the
   owner's decision Р69 а, version-3 design section 10, as version 2 did),
   so no model needs two versions side by side, and renaming one public
-  constant changes no result. Not confirmed by running a renamed copy. The
+  constant changes no result. Not confirmed by running a renamed copy.
+  *(Note 2026-12-20: renamed copies, with the one-time prekey's id added to
+  the transcript, were run since: `v3-opk-id/README.md`.)* The
   results above, the new ones included, therefore carry over to the first
   contact of version 3.
 - **What follows the first contact is in neither set of models.** These

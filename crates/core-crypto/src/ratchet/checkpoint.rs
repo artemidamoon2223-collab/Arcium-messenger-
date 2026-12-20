@@ -1066,4 +1066,29 @@ mod tests {
         assert_eq!(h.n, h_staged.n);
         assert_eq!(*bob.decrypt(&h, &c, AD).unwrap(), b"real");
     }
+
+    /// The first part's own decoder refuses too many skipped keys and too
+    /// many earlier chains by itself. `from_checkpoint_v3`
+    /// checks both counts before it passes that part on, so only a direct
+    /// call reaches these checks of `decode_v2`; past them, the same bytes
+    /// would be refused for their length instead.
+    #[test]
+    fn the_first_parts_decoder_checks_both_counts_itself() {
+        let (_, bob, _) = with_skipped();
+        let part = bob.encode_v2().unwrap().to_vec();
+        let decoded = |record: &[u8]| DoubleRatchet::decode_v2(record).err();
+        assert_eq!(decoded(&part), None, "control: the part as encoded is read");
+
+        let mut keys = part.clone();
+        keys[178..182].copy_from_slice(&(MAX_SKIPPED_KEYS as u32 + 1).to_be_bytes());
+        assert_eq!(
+            decoded(&keys),
+            Some(CheckpointError::TooManySkippedKeys(MAX_SKIPPED_KEYS as u32 + 1))
+        );
+
+        let mut chains = part.clone();
+        let at = FIXED_LEN + ENTRY_LEN * bob.skipped.len();
+        chains[at] = MAX_PREV_CHAINS as u8 + 1;
+        assert_eq!(decoded(&chains), Some(CheckpointError::TooManyChains(MAX_PREV_CHAINS as u8 + 1)));
+    }
 }

@@ -7,10 +7,10 @@
 //! - what was never sent goes before the read, also in a round whose read
 //!   then fails or is cut short by the budget;
 //! - after a restart, what is pending counts as never sent;
-//! - a repeat is not held back by rounds that all end before their last
-//!   publishing (an error in the read, or a budget a mailbox kept full uses
-//!   up): the round after such a round sends what is due again before it
-//!   reads (`repeats_owed`);
+//! - a repeat is not held back by rounds that all begin their first
+//!   publishing and end before their last one (an error in a send or in the
+//!   read, or a budget a mailbox kept full uses up): the round after such a
+//!   round sends what is due again before it reads (`repeats_owed`);
 //! - a session's handshake follows the same rule as its OPEN;
 //! - once a round has run to its end, the next one again sends no repeat
 //!   before it reads.
@@ -27,6 +27,9 @@ use crate::network::{scan_hook, Pass, BUDGET_EXHAUSTED};
 /// The relay operation byte of FETCH_AFTER (`relay::protocol`): the first
 /// request of a round's read.
 const FETCH_AFTER: u8 = 6;
+
+/// The relay operation byte of SEND (`relay::protocol`).
+const SEND: u8 = 3;
 
 fn key(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
@@ -126,6 +129,55 @@ fn a_repeat_goes_when_every_round_fails_at_its_read() {
     );
     let r = bob.sync();
     assert_eq!((r.accepted, r.duplicates), (0, 0), "no duplicate for Bob");
+    relay.stop();
+}
+
+/// Every round of Alice fails at its first send, before the read: the
+/// proxy drops the relay's answer to the round's first SEND (the relay
+/// stored the envelope; Alice sees the connection fail). A text she sent
+/// before, which the relay then lost, is still sent again: a round that
+/// began its first publishing and ended there owes its repeats as much as
+/// one that ended in the read.
+#[test]
+fn a_repeat_goes_when_every_round_fails_at_its_first_send() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let proxy = Proxy::start(&addr);
+    let (alice, bob) = through_proxy(&addr, &proxy);
+
+    alice.send(&bob, "t1", "sent before");
+    let t1 = pending_text_wire(&alice, &bob, "t1").expect("pending");
+    let r = alice.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(on_relay(&relay, &bob).1, vec![t1.clone()]);
+    lose_all(&relay, &addr, &bob);
+
+    alice.send(&bob, "t2", "never sent");
+    let t2 = pending_text_wire(&alice, &bob, "t2").expect("pending");
+    let failing_round = || {
+        proxy.arm(SEND, Cut::Response);
+        let r = alice.sync();
+        assert!(proxy.fired(), "the round reached a send");
+        assert!(!r.errors.is_empty(), "the round failed at that send");
+    };
+    // The round after a whole one sends only what was never sent: t2, whose
+    // answer is lost, so the round ends there.
+    failing_round();
+    assert_eq!(on_relay(&relay, &bob).1, vec![t2.clone()], "only the new text");
+    // That round ended before its last publishing: the next one sends t1
+    // again before anything else, though it fails at that send too.
+    for i in 0..3 {
+        failing_round();
+        let stored = on_relay(&relay, &bob).1;
+        assert!(stored.contains(&t1), "round {i}: t1 sent again");
+        assert!(stored.contains(&t2), "round {i}");
+    }
+
+    settle(&[&bob, &alice]);
+    assert_eq!(alice.undelivered(&bob), 0);
+    let mut texts = bob.texts(&alice);
+    texts.sort();
+    assert_eq!(texts, vec!["never sent", "sent before"], "each read once");
     relay.stop();
 }
 

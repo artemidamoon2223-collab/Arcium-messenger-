@@ -1398,17 +1398,22 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
     After a restart nothing counts as sent (the record is in memory), and
     the first round sends everything pending before it reads
     (`after_a_restart_the_first_round_sends_what_is_pending_before_the_read`).
-  - A round that read its mailbox and then did not finish its last
-    publishing (its budget ran out, or an error ended it) may have left a
-    repeat unsent. The next round then sends what is due again before it
-    reads, as every round did before (`repeats_owed`, in memory, cleared by
-    the next round that runs to its end). So rounds that all end that way,
-    a mailbox kept full by whoever can write to it included, do not hold a
-    repeat back; they only bring back, for those rounds, the cost of the
-    earlier order (`a_repeat_goes_when_every_round_fails_at_its_read`,
+  - A round that began its first publishing and then did not finish its
+    last one (its budget ran out, or an error ended it anywhere in between:
+    a send of the first publishing, the withdrawals, the read) may have
+    left a repeat unsent. The round sets `repeats_owed` (in memory) as it
+    begins that first publishing, and only a round that runs to its end
+    within its budget clears it; while it is set, the next round sends
+    what is due again before it reads, as every round did before. So
+    rounds that all end that way, a mailbox kept full by whoever can write
+    to it included, do not hold a repeat back; they only bring back, for
+    those rounds, the cost of the earlier order
+    (`a_repeat_goes_when_every_round_fails_at_its_first_send`,
+    `a_repeat_goes_when_every_round_fails_at_its_read`,
     `a_repeat_goes_when_the_budget_cuts_every_round_short`). A round that
-    fails before it reads (no connection, the bundle's publication) changes
-    nothing here.
+    ends before its first publishing (no connection, the bundle's
+    publication) sent nothing, as before this order, and changes nothing
+    here.
   - The waits between repeats are unchanged, and so is what is sent and
     when a text leaves the outbox. The bundle's publication stays first and
     fatal, and the withdrawals of D1 still go before the read.
@@ -2265,6 +2270,6 @@ entry per logical message, never written by the ratchet.
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |
 | what a text costs on the relay (section 7, "What a round sends before it reads"): a text whose receipt waits in the mailbox is not sent again before the round reads it, so one text and one receipt are stored and the contact sees no duplicate; the same with a wait of 3 s and a pause of 3.1 s; a round sooner than the wait sends nothing again; a dialogue of 20 texts each way with every round past the wait stores the least (84 envelopes: 40 texts, 2 rekey carriers, a receipt for each), no duplicate, one rekey completed on both sides | `tests::resend_cost` | runtime, local relay over TCP, test devices; the app's pace and phones not run |
-| what the order of a round's sends keeps (section 7): what was never sent goes before the read, also when the read fails or the budget cuts the round short; after a restart everything pending goes before the read; a repeat still goes when every round fails at its read or is cut short by its budget; a handshake and its OPEN go in the same publishing | `tests::round_order` | runtime, local relay over TCP, test devices; a mailbox kept full is stood in for by a read slowed past a scaled budget |
+| what the order of a round's sends keeps (section 7): what was never sent goes before the read, also when the read fails or the budget cuts the round short; after a restart everything pending goes before the read; a repeat still goes when every round fails at its first send or at its read, or is cut short by its budget; a handshake and its OPEN go in the same publishing | `tests::round_order` | runtime, local relay over TCP, test devices; a mailbox kept full is stood in for by a read slowed past a scaled budget |
 | process death while sending from or receiving into the history | `tests::network_crash` (`chat_*` points) | process crash |
 | cancelling a text: queued, pending and transmitted texts, a copy already on the relay that still arrives, a receipt taken before the cancel, refusals, a restart, sending again; process death between marking and abandoning | `tests::cancel_text`; `tests::network_crash` (`cancel_*` points) | runtime, local relay over TCP; process crash |

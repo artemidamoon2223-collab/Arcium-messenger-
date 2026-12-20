@@ -10,9 +10,9 @@
 //! long each time). So a text whose receipt waits in the mailbox is read as
 //! delivered before anything could send it again: one text and one receipt
 //! are stored, and the contact sees no duplicate. Only after a round that
-//! read and then did not reach its last publishing (its budget ran out, or
-//! an error ended it) does the next round send repeats before it reads
-//! (`tests::round_order`), as every round did before this order.
+//! began its first publishing and did not reach its last one (its budget
+//! ran out, or an error ended it) does the next round send repeats before
+//! it reads (`tests::round_order`), as every round did before this order.
 //!
 //! The test devices of `net_harness` use a wait of 0, so they also send a
 //! pending message again in the second publishing of the round that first

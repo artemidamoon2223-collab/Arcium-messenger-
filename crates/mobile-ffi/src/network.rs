@@ -231,12 +231,14 @@ pub struct NetworkMessenger {
     /// Where the mailbox passes of the next round start, after a round the
     /// budget cut short. In memory only; `(0, 0)` otherwise.
     resume: Mutex<Resume>,
-    /// Whether a round read its mailbox and then did not finish its last
-    /// publishing (its budget ran out, or an error ended it), so what was
-    /// due again then may not have gone. The next round sends it before it
-    /// reads ([`Publish::Due`] first), so rounds that all end that way
-    /// cannot hold a repeat back. In memory only: a new process has sent
-    /// nothing yet, and its first round sends everything pending first.
+    /// Whether a round began its first publishing and then did not finish
+    /// its last one (its budget ran out, or an error ended it anywhere in
+    /// between: a send, the withdrawals, the read), so what was due again
+    /// then may not have gone. The next round sends it before it reads
+    /// ([`Publish::Due`] first), so rounds that all end that way cannot hold
+    /// a repeat back. Cleared by a round that runs to its end within its
+    /// budget. In memory only: a new process has sent nothing yet, and its
+    /// first round sends everything pending first.
     repeats_owed: std::sync::atomic::AtomicBool,
     /// Handshake refusals to send, and which were sent. In memory only.
     refusals: Mutex<Refusals>,
@@ -992,22 +994,24 @@ impl NetworkMessenger {
         // Before the mailbox is read, only what was never sent: a round the
         // budget or an error cuts short has still sent it. What was sent
         // before is sent again after the read (below), which may bring its
-        // receipt; unless a round before this one read and did not get that
-        // far (`repeats_owed`).
+        // receipt; unless a round before this one began its first
+        // publishing and did not get that far (`repeats_owed`).
         let first = if self.repeats_owed.load(std::sync::atomic::Ordering::SeqCst) {
             Publish::Due
         } else {
             Publish::New
         };
+        // From here until the last publishing is through, whatever ends the
+        // round may leave what is due again unsent: a failed send in this
+        // first publishing or in the withdrawals as much as the read. (A
+        // round that ends before here sent nothing, as before this order.)
+        self.repeats_owed.store(true, std::sync::atomic::Ordering::SeqCst);
         self.publish_pending(&mut conn, &sessions, first, &budget, relay_refusals, report)?;
         // Before the mailbox: once a late copy of a session the contact gave
         // up is accepted below, this device holds a session and sends no
         // notice, while the contact may hold the session it names all the
         // same.
         self.send_withdrawals(&mut conn, &budget, relay_refusals, report)?;
-        // From here until the last publishing is through, whatever ends the
-        // round leaves what is due again unsent.
-        self.repeats_owed.store(true, std::sync::atomic::Ordering::SeqCst);
 
         let our = self.core.our_identity_pk()?;
         // Handshakes before messages, so a session exists for what follows:

@@ -2873,3 +2873,9 @@ D-475 2026-12-20 OWNER + AGENT (Builder "Arcium 1.30", session `013Fd9w1Pjzvjf4A
 - Owner, in this chat: «Мерж 390».
 - Step 1: PR #390 head `170f9223baceec5b2dda1d5c21663f68d2ba18f1` (expected), draft, `mergeable_state` clean, base `main` `61eda44`.
 - Step 2: the PR's own 11 check runs on that SHA are success (required: core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test — all success). One more check run on the same SHA is failure: "build" of the Builder's manual `workflow_dispatch` Android CI run 50659983043 (attempt 2), Maven Central `429` before any test (D-474); the same job in the PR's run 50668408349 is success. §7 says stop unless every check run on the SHA is success; it was already re-run once. Not merged. Question to the Owner: «Да» = re-run that manual run once more and merge only if it is green; «Нет» = leave it.
+
+D-476 2026-12-20 OWNER + AGENT (Builder "Arcium 1.30", session `013Fd9w1Pjzvjf4AXph6Wqdn`) — «Да»; PR #390 merged
+- Owner, in this chat: «Да» to D-475's question (re-run the manual Android run once more, merge only if green), after «Мерж 390».
+- Manual Android CI run 50659983043 attempt 3 at `170f922`: success (`> Task :app:testDebugUnitTest`, `BUILD SUCCESSFUL in 1m 40s`).
+- §7: head `170f9223baceec5b2dda1d5c21663f68d2ba18f1` as expected; all 13 check runs on it success; `mergeable_state` clean; marked ready; merged with a merge commit pinned to that SHA.
+- `main` = `8ef60dc4b341556bca34199fa90a9ada32e1a74f` (parents `61eda44`, `170f922`); `git diff 170f922 origin/main` is empty. Branch kept. Unsubscribed from #390. Task 1.30 step 1 done; next steps (not started, the Owner's word): split the `dropped` counter, a journal of "what was unusual", a wrong signature on a contact.

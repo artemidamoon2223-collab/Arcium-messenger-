@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-20 UTC (after D-475), by the Builder chat "Arcium 1.30" (013Fd9w1Pjzvjf4AXph6Wqdn); open PRs: #390 (draft)
+Updated: 2026-12-20 UTC (after D-476), by the Builder chat "Arcium 1.30" (013Fd9w1Pjzvjf4AXph6Wqdn); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-476.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-477.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `61eda447a458e02c5991a1284ce577c24724f841` (merge of PR #389, D-472; before it #388 `7a5a04d`, #386 `cc5721a`, #387 `da50bd8`; earlier: `decisions.md`)
+- `main` = `8ef60dc4b341556bca34199fa90a9ada32e1a74f` (merge of PR #390, D-476; before it #389 `61eda44`, #388 `7a5a04d`, #386 `cc5721a`; earlier: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Arcium 1.30 (D-473..D-475): failure kinds in the banner, draft PR #390 (rung 3, «Р102 а»), head `170f922`, all 11 PR checks green. Owner said «Мерж 390»; stopped at §7 step 2: a failed manual-dispatch Android run (Maven 429) on the same SHA. Waiting for «Да» (re-run it once more, merge if green) or «Нет». Arcium 1.29 done (#389 merged, D-472).
+- Arcium 1.30 (D-473..D-476): done; #390 merged (failure kinds in the banner). Next steps on the Owner's word only: split the `dropped` counter, a "what was unusual" journal, a wrong signature on a contact. Arcium 1.29 done (#389, D-472).
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).
 - Handshake model code alignment (D-459..D-465): done; #380–#385 and #387 merged (final ProVerif results of `v3-opk-id/`: 20 with the originals' lines, 7 no result in an hour as the originals). Not built, by the Owner's order: joint handshake+rekey model, rekey model going on after RPlain (estimates in #385).
 - Arcium 1.25 (D-454..D-458): #373, #374, #376–#379 merged. Owner question Р100 open (needed before the PSI fix code). On the Owner's word: skill reference `bridge-topology.md` step 3; `cache: gradle`; the 8.14.x wrapper jar. Test-only branches `…-azj4bm-r7*-mut*`, `-r72-probe` (D-456): never merge.

@@ -2849,3 +2849,9 @@ D-471 2026-12-20 AGENT (Builder "Arcium 1.29") — PR #389 checks green
 - All 9 GitHub check runs on head `8d8edbf` completed with success, among them the 6 required on `main` (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `branches/main` protection). core-rust job 156286630957: mobile-ffi `test result: ok. 523 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 243.15s`.
 - PR #389: open, draft, mergeable_state `clean`, base `7a5a04d` = live `main`. Board republished (v253): «Мерж 389» under «Ждёт тебя».
 - Next: merge only on «Мерж 389» in this chat (mark ready for review first); Arcium 2 only on «Проверка 389». Nothing merged.
+
+D-472 2026-12-20 OWNER «Мерж» then «389» (Builder "Arcium 1.29") — PR #389 merged
+- The Owner typed «Мерж»; the Builder asked for the number (the rule needs the PR named); the Owner answered «389». Taken together as «Мерж 389».
+- Before the merge: head `8d8edbf` as expected, all 9 check runs success, mergeable_state `clean`; marked ready for review (no new runs started); merged with a merge commit pinned to the head: `main` = `61eda447a458e02c5991a1284ce577c24724f841` (parents `7a5a04d`, `8d8edbf`). After the merge: `git diff 8d8edbf origin/main` is empty (the tree on `main` is the one checked). Branch kept; unsubscribed from #389.
+- Arcium 2 was not run (the Owner did not ask for it).
+- Arcium 1.29 finished what the Owner asked. No open PRs from this chat.

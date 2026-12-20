@@ -336,6 +336,11 @@ impl SendLog {
         Self { addr, sends }
     }
 
+    /// Every envelope sent through here so far, of any kind, in order.
+    pub fn envelopes(&self) -> Vec<Vec<u8>> {
+        self.sends.lock().unwrap().clone()
+    }
+
     /// The wire bytes of every message envelope sent through here so far.
     pub fn messages(&self) -> Vec<Vec<u8>> {
         self.sends

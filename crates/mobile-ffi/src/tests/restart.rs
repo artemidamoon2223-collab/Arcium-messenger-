@@ -562,7 +562,7 @@ fn corrupt_accepted_handshake(d: &Device, peer: &Device) {
 /// Flips one ciphertext byte of `d`'s record at `record`, so it no longer
 /// decrypts. The row is found as the only one whose value changes when
 /// that record is written twice.
-fn corrupt_record(d: &Device, record: &str) {
+pub(super) fn corrupt_record(d: &Device, record: &str) {
     let rows = || -> Vec<(Vec<u8>, Vec<u8>)> {
         let conn = rusqlite::Connection::open(&d.path).unwrap();
         let mut stmt = conn.prepare("SELECT k, v FROM kv ORDER BY k").unwrap();

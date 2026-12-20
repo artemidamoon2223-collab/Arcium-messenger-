@@ -12,6 +12,20 @@ use crate::network::wire::client_id;
 const CHILD_ENV: &str = "ARCIUM_NET_CHILD";
 const DIR_ENV: &str = "ARCIUM_NET_DIR";
 
+/// A build of version 3 that could still start at version 2: its start at
+/// version 3 raises the contact's version floor (`chat_sync_two_versions`).
+const TWO_VERSIONS: crate::version_floor::Versions = crate::version_floor::Versions { own: 3, min: 2 };
+
+/// `d`'s version floor record for the contact `of`, if any.
+fn floor_record(d: &Device, of: &Device) -> Option<Vec<u8>> {
+    let key = crate::version_floor::version_floor_key(&of.pk.as_slice().try_into().unwrap());
+    match d.core.store.lock().unwrap().get(&key) {
+        Ok(bytes) => Some(bytes),
+        Err(core_storage::StorageError::NotFound) => None,
+        Err(e) => panic!("{e}"),
+    }
+}
+
 #[test]
 fn net_crash_child() {
     let (Ok(scenario), Ok(dir)) = (std::env::var(CHILD_ENV), std::env::var(DIR_ENV)) else {
@@ -50,6 +64,13 @@ fn net_crash_child() {
             device.net.chat_send(peer, b"crash".to_vec(), text).unwrap();
         }
         "chat_sync" => {
+            device.net.sync_conversations();
+        }
+        // The same round in a build that knows two versions, so that a
+        // start at version 3 raises the contact's version floor
+        // (`version_floor.rs`; this build's own start never writes one).
+        "chat_sync_two_versions" => {
+            device.core.set_versions_for_test(TWO_VERSIONS);
             device.net.sync_conversations();
         }
         "cancel" => {
@@ -468,37 +489,69 @@ fn a_sender_killed_while_sending_from_the_chat_sends_the_text_once() {
 
 /// The initiator dies inside `start_session` before its one commit
 /// (`start_before_commit`), with a text queued. Nothing of the session is
-/// stored: no session, no handshake, no OPEN. After the restart the next
-/// round starts it again, and the text is delivered.
+/// stored: no session, no handshake, no OPEN, and no version floor record,
+/// also in a build that knows two versions, whose start would raise the
+/// floor (the raise is part of that one commit: design section 3.1 of
+/// `docs/PQ-VERSION-FLOOR-DESIGN.md`). After the restart the next round
+/// starts it again, and the text is delivered.
 #[cfg(unix)]
 #[test]
 fn a_device_killed_inside_start_session_before_its_commit_starts_again() {
     use crate::network::chat::{ChatEntryState, ChatSessionState};
+    for scenario in ["chat_sync", "chat_sync_two_versions"] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+        alice.knows(&bob);
+        bob.knows(&alice);
+        bob.net.publish_prekeys().unwrap();
+        let canary = String::from_utf8(CANARY.to_vec()).unwrap();
+        alice
+            .net
+            .chat_send(bob.pk.clone(), b"t1".to_vec(), format!("queued before the crash{canary}"))
+            .unwrap();
+        run_child(&alice, &addr, scenario, Some("start_before_commit"), &bob.pk);
+
+        let alice = alice.restart(&addr);
+        let handle = local_session_handle(bob.pk.clone()).unwrap();
+        assert!(!alice.core.has_session(handle).unwrap(), "{scenario}: nothing stored");
+        assert_eq!(floor_record(&alice, &bob), None, "{scenario}: no floor record without the session");
+        assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Queued);
+        chat_rounds(&[&alice, &bob, &alice], 3);
+        for (a, b) in [(&alice, &bob), (&bob, &alice)] {
+            assert_eq!(a.net.conversation(b.pk.clone()).unwrap().session, ChatSessionState::Established);
+        }
+        let received = bob.net.chat_entries(alice.pk.clone()).unwrap();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].text.0.starts_with("queued before the crash"));
+        assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Delivered);
+        relay.stop();
+    }
+}
+
+/// The control of the check above: the same child of a build that knows
+/// two versions, not killed before its commit (it dies after the round
+/// returned), did store the session and, with it, the floor record. So "no
+/// floor record" above is a statement about the death before the commit,
+/// not about a child that never writes one.
+#[cfg(unix)]
+#[test]
+fn a_two_version_child_that_commits_its_start_writes_the_floor() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
     alice.knows(&bob);
     bob.knows(&alice);
     bob.net.publish_prekeys().unwrap();
-    let canary = String::from_utf8(CANARY.to_vec()).unwrap();
     alice
         .net
-        .chat_send(bob.pk.clone(), b"t1".to_vec(), format!("queued before the crash{canary}"))
+        .chat_send(bob.pk.clone(), b"t1".to_vec(), "queued".into())
         .unwrap();
-    run_child(&alice, &addr, "chat_sync", Some("start_before_commit"), &bob.pk);
+    run_child(&alice, &addr, "chat_sync_two_versions", None, &bob.pk);
 
     let alice = alice.restart(&addr);
-    let handle = local_session_handle(bob.pk.clone()).unwrap();
-    assert!(!alice.core.has_session(handle).unwrap(), "nothing stored");
-    assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Queued);
-    chat_rounds(&[&alice, &bob, &alice], 3);
-    for (a, b) in [(&alice, &bob), (&bob, &alice)] {
-        assert_eq!(a.net.conversation(b.pk.clone()).unwrap().session, ChatSessionState::Established);
-    }
-    let received = bob.net.chat_entries(alice.pk.clone()).unwrap();
-    assert_eq!(received.len(), 1);
-    assert!(received[0].text.0.starts_with("queued before the crash"));
-    assert_eq!(alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state, ChatEntryState::Delivered);
+    assert!(alice.core.has_session(local_session_handle(bob.pk.clone()).unwrap()).unwrap());
+    assert_eq!(floor_record(&alice, &bob), Some(vec![3]));
     relay.stop();
 }
 

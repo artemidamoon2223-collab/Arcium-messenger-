@@ -127,7 +127,7 @@ fn is_notice(e: &Envelope) -> bool {
     matches!(e, Envelope::Refusal { refusal, .. } if refusal.get(96) == Some(&5))
 }
 
-fn notices(relay: &relay::server::RelayHandle, to: &Device) -> Vec<Vec<u8>> {
+pub(super) fn notices(relay: &relay::server::RelayHandle, to: &Device) -> Vec<Vec<u8>> {
     relay
         .stored(&key(to))
         .into_iter()
@@ -156,7 +156,7 @@ fn established(addr: &str) -> (Device, Device) {
 /// session and owes B the withdrawal of the handshake it gave up (named
 /// in the record); B holds nothing yet, and A's handshake and first
 /// message are on the relay for B.
-fn into_dead_end(relay: &relay::server::RelayHandle, addr: &str) -> (Device, Device, [u8; 32]) {
+pub(super) fn into_dead_end(relay: &relay::server::RelayHandle, addr: &str) -> (Device, Device, [u8; 32]) {
     let (a, b) = established(addr);
     a.net.reset_session(b.pk.clone()).unwrap();
     b.net.reset_session(a.pk.clone()).unwrap();

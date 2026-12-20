@@ -14,7 +14,8 @@ use super::net_harness::*;
 use super::*;
 use crate::network::chat::{switch_seen_key, ChatEntryState as S, ChatSessionState, NOTE_PEER_BELOW_FLOOR};
 use crate::network::wire::{client_id, padded_handshake_body, Envelope};
-use crate::version_floor::{hooks, version_floor_key, Versions};
+use crate::version_floor::{hooks, version_floor_key, StoredFloor, Versions};
+use crate::RefusalReason;
 
 /// A version-3 build that could still start at version 2: a start or an
 /// accept at version 3 is above its lowest version, so it raises the floor.
@@ -91,12 +92,46 @@ fn any_sent(d: &Device, ids: &[[u8; 32]]) -> bool {
     ids.iter().any(|id| sent.contains(id))
 }
 
-fn refusals_for(relay: &relay::server::RelayHandle, to: &Device) -> usize {
+/// The reasons of the refusals waiting on the relay for `to`, as `to`
+/// reads them: each must open as a refusal by `from` whose tag checks
+/// (`HandshakeRefusal::open`), so a refusal of another reason, or one `to`
+/// would drop, does not pass for a refusal with reason 4.
+fn refusal_reasons(relay: &relay::server::RelayHandle, to: &Device, from: &Device) -> Vec<RefusalReason> {
     relay
         .stored(&key(to))
         .into_iter()
-        .filter(|(_, e)| matches!(Envelope::decode(e), Some(Envelope::Refusal { .. })))
-        .count()
+        .filter_map(|(_, e)| match Envelope::decode(&e) {
+            Some(Envelope::Refusal { refusal, .. }) => Some(
+                to.core
+                    .open_handshake_refusal(&refusal, &key(from))
+                    .unwrap()
+                    .expect("a refusal whose tag checks")
+                    .reason,
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The error a round reports for a handshake, or a first message under
+/// one, of version 3 when the contact's floor is 4.
+fn below() -> String {
+    CoreError::BelowVersionFloor { version: 3, floor: 4 }.to_string()
+}
+
+/// Removes the message envelopes from `of`'s mailbox and returns them, so
+/// that `of` first sees only what else waits there (a handshake).
+fn hold_back_messages(relay: &relay::server::RelayHandle, addr: &str, of: &Device) -> Vec<Vec<u8>> {
+    let (seqs, held): (Vec<u64>, Vec<Vec<u8>>) = relay
+        .stored(&key(of))
+        .into_iter()
+        .filter(|(_, e)| matches!(Envelope::decode(e), Some(Envelope::Message { .. })))
+        .unzip();
+    relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
+        .unwrap()
+        .delete(key(of), seqs)
+        .unwrap();
+    held
 }
 
 fn handshakes_for(relay: &relay::server::RelayHandle, to: &Device) -> usize {
@@ -309,7 +344,11 @@ fn a_handshake_below_the_stored_floor_is_not_answered() {
     ));
     bob.sync();
     assert!(!bob.core.has_session(handle(&carol)).unwrap(), "no session below the floor");
-    assert_eq!(refusals_for(&relay, &carol), 1, "refused");
+    assert_eq!(
+        refusal_reasons(&relay, &carol, &bob),
+        vec![RefusalReason::UnsupportedVersion],
+        "refused, with reason 4"
+    );
     assert_eq!(floor(&bob, &carol), Some(vec![4]), "the floor is kept");
     carol.sync();
     assert_ne!(
@@ -351,7 +390,11 @@ fn a_handshake_below_the_stored_floor_is_not_answered() {
     carol.net.sync_conversations();
     let first = carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap();
     bob.sync();
-    assert_eq!(refusals_for(&relay, &carol), 1, "the restart is refused");
+    assert_eq!(
+        refusal_reasons(&relay, &carol, &bob),
+        vec![RefusalReason::UnsupportedVersion],
+        "the restart is refused, with reason 4"
+    );
     assert_eq!(session(&bob, &carol), ChatSessionState::Established, "Bob's session stays");
     carol.sync();
     assert_ne!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), first);
@@ -616,7 +659,11 @@ fn damaged_and_impossible_records() {
     assert_eq!(handshakes_for(&relay, &carol), 1);
     carol.sync();
     assert!(!carol.core.has_session(handle(&dave)).unwrap());
-    assert_eq!(refusals_for(&relay, &dave), 1, "refused");
+    assert_eq!(
+        refusal_reasons(&relay, &dave, &carol),
+        vec![RefusalReason::UnsupportedVersion],
+        "refused, with reason 4"
+    );
     assert!(note(&carol, &dave).contains("update this app to talk"), "{}", note(&carol, &dave));
     dave.sync();
     let second = dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap();
@@ -674,11 +721,22 @@ fn a_held_session_sends_only_its_handshake_and_open_until_confirmed() {
 
 /// When the contact refuses a held session, its texts are shown as not
 /// delivered, and they never left the device (design section 5).
+///
+/// "Never left" is read from a log of every SEND request Alice's device
+/// made (`SendLog`), not from the outbox's own `last_sent` table
+/// (`any_sent`): that table drops the entry of a message once it is no
+/// longer pending (`prune_sent`, after every round), and the refusal
+/// abandons the text, so after it the table says "not sent" of anything,
+/// the OPEN that did leave included (shown below).
 #[test]
 fn a_refused_held_session_never_sent_its_texts() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob) = met(&addr);
+    let log = SendLog::start(&addr);
+    let (alice, bob) = (Device::new(&log.addr, 1), Device::new(&addr, 2));
+    alice.knows(&bob);
+    bob.knows(&alice);
+    bob.net.publish_prekeys().unwrap();
     alice.core.set_versions_for_test(V4);
     // Bob refuses Alice's handshakes with reason 4 (design section 3.3).
     put_floor(&bob, &alice, &[4]);
@@ -689,12 +747,31 @@ fn a_refused_held_session_never_sent_its_texts() {
     alice.net.sync_conversations();
     let texts = pending_texts(&alice, &bob);
     assert_eq!(texts.len(), 1);
-    assert_eq!(stored_messages(&relay, &bob).len(), 1, "only the OPEN left");
+    let text_wire = pending_text_wire(&alice, &bob, "t1").expect("the text is committed");
+    // The first session's OPEN: all the raw call lists of a held session.
+    let first_open = alice.core.pending_outgoing(handle(&bob)).unwrap().remove(0);
+    let first_open_id: [u8; 32] = first_open.message_id.as_slice().try_into().unwrap();
+    assert!(any_sent(&alice, &[first_open_id]), "while it is pending, the table knows the OPEN left");
+    assert_eq!(stored_messages(&relay, &bob), vec![first_open.wire.clone()], "only the OPEN left");
     bob.sync();
-    assert_eq!(refusals_for(&relay, &alice), 1);
+    assert_eq!(refusal_reasons(&relay, &alice, &bob), vec![RefusalReason::UnsupportedVersion]);
     alice.sync();
     assert_eq!(entry_state(&alice, &bob), S::NotDelivered);
-    assert!(!any_sent(&alice, &texts), "the text never left Alice's device");
+    // The refusal gave the session up and started another, held too: its
+    // OPEN is the only other message Alice may have sent.
+    let second_open = alice.core.pending_outgoing(handle(&bob)).unwrap().remove(0).wire;
+    assert_ne!(second_open, first_open.wire);
+    let sent = log.messages();
+    assert!(sent.contains(&first_open.wire), "the log saw what did leave");
+    assert!(!sent.contains(&text_wire), "the text never left Alice's device");
+    assert!(
+        sent.iter().all(|wire| *wire == first_open.wire || *wire == second_open),
+        "nothing but the two OPENs ever left"
+    );
+    // What the table says now proves nothing: it forgot the first OPEN,
+    // which did leave, with the session.
+    assert!(!any_sent(&alice, &[first_open_id]), "pruned with its session");
+    assert!(!any_sent(&alice, &texts));
     assert!(bob.net.chat_entries(alice.pk.clone()).unwrap().is_empty());
     relay.stop();
 }
@@ -749,7 +826,11 @@ fn a_floor_above_own_refuses_handshakes_beside_a_session_too() {
     dave.sync();
     let first = dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap();
     carol.sync();
-    assert_eq!(refusals_for(&relay, &dave), 1, "refused beside Carol's session");
+    assert_eq!(
+        refusal_reasons(&relay, &dave, &carol),
+        vec![RefusalReason::UnsupportedVersion],
+        "refused beside Carol's session, with reason 4"
+    );
     assert!(note(&carol, &dave).contains("update this app to talk"), "{}", note(&carol, &dave));
     dave.sync();
     assert_ne!(dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap(), first);
@@ -765,7 +846,11 @@ fn a_floor_above_own_refuses_handshakes_beside_a_session_too() {
     dave.net.sync_conversations();
     let first = dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap();
     carol.sync();
-    assert_eq!(refusals_for(&relay, &dave), 1, "the restart is refused");
+    assert_eq!(
+        refusal_reasons(&relay, &dave, &carol),
+        vec![RefusalReason::UnsupportedVersion],
+        "the restart is refused, with reason 4"
+    );
     dave.sync();
     assert_ne!(dave.core.initiator_handshake(handle(&carol)).unwrap().unwrap(), first);
     assert_eq!(floor(&carol, &dave), Some(vec![4]));
@@ -805,8 +890,349 @@ fn a_restart_below_a_floor_raised_after_its_handshake_leaves_the_session() {
     for (_, envelope) in held {
         inject(&addr, &bob, envelope);
     }
-    bob.sync();
+    let r = bob.sync();
     assert_eq!(session(&bob, &carol), ChatSessionState::Established, "the session stays");
     assert!(bob.core.has_session(handle(&carol)).unwrap());
+
+    // What follows (pinned as it is). The round of that first message sent
+    // no refusal and reported nothing: the message did not decrypt under
+    // the established session, the handshake beside it no longer counts
+    // (`beside_authenticates`, `Ok(false)`), and it was deleted like any
+    // message that does not decrypt.
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(refusal_reasons(&relay, &carol, &bob).is_empty(), "no refusal in that round");
+    assert!(stored_messages(&relay, &bob).is_empty(), "the first message was deleted");
+    // Carol's next round sends her handshake again (her restart is not
+    // confirmed); recording it beside Bob's session now fails on the floor,
+    // and that is refused with reason 4. Carol takes it and starts again.
+    let first = carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap();
+    carol.sync();
+    assert_eq!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), first, "nothing told Carol yet");
+    bob.sync();
+    assert_eq!(
+        refusal_reasons(&relay, &carol, &bob),
+        vec![RefusalReason::UnsupportedVersion],
+        "refused at the next copy of the handshake"
+    );
+    carol.sync();
+    assert_ne!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), first);
+    assert_eq!(session(&bob, &carol), ChatSessionState::Established, "Bob's session stays");
+    relay.stop();
+}
+
+/// What follows when the floor rises between a handshake's recording and
+/// its first message (the case above, `a_handshake_below_the_stored_floor_
+/// is_not_answered`, over the network). Pinned as the code behaves; not a
+/// statement of what it should do:
+///
+/// - the round in which the first message arrives sends no refusal: the
+///   message makes no session, the round reports the error, and the
+///   message is kept on the relay (`inbox.rs`, the last arm of
+///   `take_message`);
+/// - the contact is refused with reason 4 at the next copy of its
+///   handshake, which it sends again while its session is unconfirmed, and
+///   then starts again;
+/// - Bob never deletes the kept message while the floor stands, reports it
+///   in every round, and each refused restart of the contact leaves one
+///   more (at most one refusal per `REFUSAL_INTERVAL`). They go when Bob
+///   deletes the contact; on the relay, when its retention time has passed
+///   (`relay::server::RelayConfig::ttl`), which this test does not run.
+#[test]
+fn a_floor_raised_after_the_recording_refuses_at_the_next_handshake_and_keeps_the_first_message() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (carol, bob) = met(&addr);
+    bob.core.set_versions_for_test(V4);
+    carol.net.start_session(bob.pk.clone()).unwrap();
+    carol.sync();
+    let first = carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap();
+    let held = hold_back_messages(&relay, &addr, &bob);
+    assert_eq!(held.len(), 1, "Carol's OPEN");
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "the handshake is recorded: {:?}", r.errors);
+    put_floor(&bob, &carol, &[4]);
+    for envelope in held {
+        inject(&addr, &bob, envelope);
+    }
+
+    // The round of the first message.
+    let r = bob.sync();
+    assert_eq!(r.errors, vec![below()]);
+    assert!(!bob.core.has_session(handle(&carol)).unwrap());
+    assert!(refusal_reasons(&relay, &carol, &bob).is_empty(), "no refusal in that round");
+    assert_eq!(stored_messages(&relay, &bob).len(), 1, "the first message is kept");
+
+    // Carol's next round: the same handshake again.
+    carol.sync();
+    assert_eq!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), first, "nothing told Carol yet");
+    let r = bob.sync();
+    assert_eq!(
+        refusal_reasons(&relay, &carol, &bob),
+        vec![RefusalReason::UnsupportedVersion],
+        "refused at the next copy of the handshake, with reason 4"
+    );
+    assert_eq!(r.errors.iter().filter(|e| **e == below()).count(), 1, "{:?}", r.errors);
+    assert_eq!(stored_messages(&relay, &bob).len(), 1, "still kept");
+    carol.sync();
+    let second = carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap();
+    assert_ne!(second, first, "Carol took the refusal and started again");
+    assert_eq!(stored_messages(&relay, &bob).len(), 2, "her new OPEN beside the kept one");
+
+    // Within the refusal interval Bob refuses nothing more, Carol's second
+    // session waits, and both first messages stay, reported every round.
+    for _ in 0..3 {
+        let r = bob.sync();
+        assert!(refusal_reasons(&relay, &carol, &bob).is_empty());
+        assert_eq!(r.errors.iter().filter(|e| **e == below()).count(), 2, "{:?}", r.errors);
+        carol.sync();
+        assert_eq!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), second);
+        assert_eq!(stored_messages(&relay, &bob).len(), 2);
+    }
+    assert!(!bob.core.has_session(handle(&carol)).unwrap());
+
+    // Once the interval has passed: refused again, and one more is kept.
+    bob.net.set_refusal_interval(std::time::Duration::ZERO);
+    bob.sync();
+    assert_eq!(refusal_reasons(&relay, &carol, &bob), vec![RefusalReason::UnsupportedVersion]);
+    carol.sync();
+    assert_ne!(carol.core.initiator_handshake(handle(&bob)).unwrap().unwrap(), second);
+    assert_eq!(stored_messages(&relay, &bob).len(), 3, "one more with each refused restart");
+    assert_eq!(floor(&bob, &carol), Some(vec![4]));
+
+    // Deleting the contact is what makes Bob delete them.
+    bob.net.delete_contact(carol.pk.clone()).unwrap();
+    bob.sync();
+    assert!(relay.stored(&key(&bob)).is_empty(), "a stranger's envelopes are deleted");
+    relay.stop();
+}
+
+/// A floor record that does not decrypt (`StorageError::Decryption`: local
+/// damage, or someone who can write the store) is read as unreadable, not
+/// as a store that cannot be read: no error, no raise, and the record is
+/// left as it is (design section 3.3). It counts as the build's own
+/// version: a build of version 4 starts nothing at 3 with that contact
+/// ("they have to update") and refuses the contact's handshake at 3 with
+/// reason 4.
+#[test]
+fn a_record_that_does_not_decrypt_reads_as_the_own_version() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let damage = |d: &Device, of: &Device| {
+        put_floor(d, of, &[2]);
+        super::restart::corrupt_record(d, &version_floor_key(&key(of)));
+    };
+    let undecryptable = |d: &Device, of: &Device| {
+        let store = d.core.store.lock().unwrap();
+        matches!(
+            store.get(&version_floor_key(&key(of))),
+            Err(core_storage::StorageError::Decryption)
+        )
+    };
+    let read_as_unreadable = |d: &Device, of: &Device| {
+        let store = d.core.store.lock().unwrap();
+        matches!(StoredFloor::read(&store, &key(of)), Ok(StoredFloor::Unreadable))
+    };
+
+    // A build whose own version is 3: the start at 3 goes, nothing is
+    // raised, the record is not written over.
+    let (alice, bob) = met(&addr);
+    alice.core.set_versions_for_test(V3_FROM_2);
+    damage(&alice, &bob);
+    assert!(undecryptable(&alice, &bob));
+    assert!(read_as_unreadable(&alice, &bob), "not as a store that cannot be read");
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    assert!(alice.core.has_session(handle(&bob)).unwrap());
+    assert!(undecryptable(&alice, &bob), "left as it was");
+
+    // A build of version 4: no start at 3.
+    let (carol, dave) = met(&addr);
+    carol.net.publish_prekeys().unwrap();
+    carol.core.set_versions_for_test(V4);
+    damage(&carol, &dave);
+    assert!(matches!(
+        carol.net.start_session(dave.pk.clone()),
+        Err(CoreError::UnsupportedProtocolVersion { version: 3, .. })
+    ));
+    carol
+        .net
+        .chat_send(dave.pk.clone(), b"t1".to_vec(), "damaged record".into())
+        .unwrap();
+    carol.net.sync_conversations();
+    assert!(!carol.core.has_session(handle(&dave)).unwrap());
+    assert!(note(&carol, &dave).contains("they have to update"), "{}", note(&carol, &dave));
+    // ... and Dave's handshake at 3 is refused with reason 4.
+    dave.net.start_session(carol.pk.clone()).unwrap();
+    dave.sync();
+    let r = carol.sync();
+    assert_eq!(r.errors, vec![format!("handshake refused: {}", below())]);
+    assert!(!carol.core.has_session(handle(&dave)).unwrap());
+    assert_eq!(refusal_reasons(&relay, &dave, &carol), vec![RefusalReason::UnsupportedVersion]);
+    assert!(undecryptable(&carol, &dave), "left as it was");
+    relay.stop();
+}
+
+/// The exported `establish_session_initiator` (no first message) raises
+/// the floor in its session's transaction too: when that commit fails,
+/// here because another instance on the store made the session meanwhile,
+/// nothing of it is written, the raise included. (The commit-failure hook
+/// of `initiate` fires only for a start with a first message, so this path
+/// is failed by a real second instance.)
+#[test]
+fn a_direct_start_whose_commit_fails_writes_no_floor() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = met(&addr);
+    alice.core.set_versions_for_test(V3_FROM_2);
+    let bundle = bob.core.export_prekey_bundle().unwrap();
+    // The other instance is this build (version 3 only): it raises nothing.
+    let other = ArciumCore::new(alice.path.clone(), key32(alice.byte)).unwrap();
+    let (h, theirs) = (handle(&bob), bundle.clone());
+    hooks::set_before_raise(move || {
+        other.establish_session_initiator(h, theirs).unwrap();
+    });
+    assert!(
+        matches!(
+            alice.core.establish_session_initiator(h, bundle.clone()),
+            Err(CoreError::SessionAlreadyExists { .. })
+        ),
+        "the commit lost to the other instance"
+    );
+    assert_eq!(floor(&alice, &bob), None, "no raise without its session");
+
+    // The same call where the commit goes through: the raise is written.
+    let carol = Device::new(&addr, 3);
+    carol.knows(&bob);
+    carol.core.set_versions_for_test(V3_FROM_2);
+    carol.core.establish_session_initiator(handle(&bob), bundle).unwrap();
+    assert_eq!(floor(&carol, &bob), Some(vec![3]));
+    relay.stop();
+}
+
+/// A raise that replaces an existing record (`SideWrite::replace`, whose
+/// precondition is the bytes read) writes exactly the session's version,
+/// and loses to a second process that changed the record after it was
+/// read, like a raise that inserts one (`a_raise_loses_to_a_second_process_
+/// that_changed_the_record`): nothing is written over, nothing is lowered.
+/// On both sides. The record replaced holds 2: what a build that could
+/// start at a version below 2 would have left.
+#[test]
+fn a_raise_that_replaces_a_record_loses_to_a_second_process_too() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+
+    // Undisturbed: 2 is replaced by exactly 3, with the session.
+    let (alice, bob) = met(&addr);
+    alice.core.set_versions_for_test(V3_FROM_2);
+    put_floor(&alice, &bob, &[2]);
+    alice.net.start_session(bob.pk.clone()).unwrap();
+    assert_eq!(floor(&alice, &bob), Some(vec![3]));
+
+    // Starting: the record becomes 4 after Carol read 2. Her write of 3
+    // would lower it.
+    let (carol, dave) = met(&addr);
+    carol.core.set_versions_for_test(V4_FROM_2);
+    put_floor(&carol, &dave, &[2]);
+    let other = ArciumCore::new(carol.path.clone(), key32(carol.byte)).unwrap();
+    let floor_key = version_floor_key(&key(&dave));
+    hooks::set_before_raise(move || other.store.lock().unwrap().put(&floor_key, &[4]).unwrap());
+    assert!(matches!(
+        carol.net.start_session(dave.pk.clone()),
+        Err(CoreError::Storage { .. })
+    ));
+    assert!(!carol.core.has_session(handle(&dave)).unwrap());
+    assert_eq!(floor(&carol, &dave), Some(vec![4]), "not written over, not lowered");
+    assert!(matches!(
+        carol.net.start_session(dave.pk.clone()),
+        Err(CoreError::BelowVersionFloor { version: 3, floor: 4 })
+    ));
+
+    // Accepting: Erin starts; Frank, with 2 stored for her, loses the raise
+    // once to an instance that wrote 3, keeps the message, and accepts it
+    // at the next round.
+    let (erin, frank) = met(&addr);
+    frank.core.set_versions_for_test(V3_FROM_2);
+    put_floor(&frank, &erin, &[2]);
+    erin.net.start_session(frank.pk.clone()).unwrap();
+    erin.sync();
+    let other = ArciumCore::new(frank.path.clone(), key32(frank.byte)).unwrap();
+    let floor_key = version_floor_key(&key(&erin));
+    hooks::set_before_raise(move || other.store.lock().unwrap().put(&floor_key, &[3]).unwrap());
+    let r = frank.sync();
+    assert!(
+        r.errors.iter().any(|e| e.contains("version floor changed meanwhile")),
+        "the lost raise is reported: {:?}",
+        r.errors
+    );
+    assert!(!frank.core.has_session(handle(&erin)).unwrap());
+    assert_eq!(floor(&frank, &erin), Some(vec![3]));
+    assert_eq!(stored_messages(&relay, &frank).len(), 1, "the first message is kept");
+    let r = frank.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(frank.core.has_session(handle(&erin)).unwrap());
+    assert_eq!(floor(&frank, &erin), Some(vec![3]));
+    relay.stop();
+}
+
+/// A restart after the contact withdrew its handshake (D1) goes through
+/// the floor like every start: with the contact's floor above the version
+/// its bundle offers, no session is started, nothing is sent, and the note
+/// names the contact's app, not this one.
+#[test]
+fn a_restart_after_a_withdrawal_is_refused_below_the_floor() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b, _) = super::dead_end::into_dead_end(&relay, &addr);
+    let round = |d: &Device| {
+        let r = d.net.sync_conversations();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    };
+    round(&b);
+    assert_eq!(session(&b, &a), ChatSessionState::Established, "B took A's given-up session");
+    // B is now a build of version 4 that made a session at 4 with A.
+    b.core.set_versions_for_test(V4);
+    put_floor(&b, &a, &[4]);
+    round(&a);
+    assert_eq!(super::dead_end::notices(&relay, &b).len(), 1, "A sent the withdrawal");
+    for _ in 0..3 {
+        round(&b);
+        assert!(!b.core.has_session(handle(&a)).unwrap(), "given up, and not started again");
+        assert_eq!(handshakes_for(&relay, &a), 0, "nothing was sent");
+    }
+    assert!(b.net.conversation(a.pk.clone()).unwrap().peer_reset, "the withdrawal was taken");
+    assert_eq!(note(&b, &a), NOTE_PEER_BELOW_FLOOR);
+    assert_eq!(floor(&b, &a), Some(vec![4]), "the floor is kept");
+    relay.stop();
+}
+
+/// The first start after the switch to version 3 (the device with the
+/// greater key starts at once, `FLAG_RESTART`) goes through the floor too:
+/// with the contact's floor above the version its bundle offers, no
+/// session is started and nothing is sent, round after round.
+#[test]
+fn the_first_start_after_the_switch_is_refused_below_the_floor() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (greater, smaller) = super::switch::waiting(&addr);
+    // The contact's bundle is on the relay: the start gets as far as the
+    // floor.
+    assert!(smaller.net.sync_conversations().errors.is_empty());
+    greater.core.set_versions_for_test(V4);
+    put_floor(&greater, &smaller, &[4]);
+    for _ in 0..3 {
+        let r = greater.net.sync_conversations();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(!greater.core.has_session(handle(&smaller)).unwrap());
+        assert_eq!(handshakes_for(&relay, &smaller), 0, "nothing was sent");
+    }
+    assert_eq!(note(&greater, &smaller), NOTE_PEER_BELOW_FLOOR);
+    assert_eq!(floor(&greater, &smaller), Some(vec![4]), "the floor is kept");
+
+    // The same store without the floor record: the start goes.
+    let (greater, smaller) = super::switch::waiting(&addr);
+    assert!(smaller.net.sync_conversations().errors.is_empty());
+    greater.core.set_versions_for_test(V4);
+    assert!(greater.net.sync_conversations().errors.is_empty());
+    assert!(greater.core.has_session(handle(&smaller)).unwrap());
+    assert_eq!(handshakes_for(&relay, &smaller), 1);
     relay.stop();
 }

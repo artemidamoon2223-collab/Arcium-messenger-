@@ -14,6 +14,11 @@ contact is 3, no record is written and no session is held; the tests act as buil
 session's version is read from its record (`Session::protocol_version`), not
 from a build constant. `x3dh_initiate_v2` named in section 3 was removed
 (Р75 а); the call is `x3dh_initiate_for` with `HandshakeVersion::V3`.)*
+*(Note 2026-12-20: section 4's references to the start paths, to
+`start_session`'s session check and to `FLAG_PEER_RESET`, and the text on
+where a handshake below the floor is refused (sections 3.3 and 4), were
+read again at `main` `2450cc8` and cite it; the code they cite is the same
+at `8aef3e6`. Every other `path:line` still cites `f85553c`.)*
 
 It is step 4 of
 `docs/PQ-HANDSHAKE-V2-DESIGN.md` section 10: the stored per-contact floor
@@ -202,7 +207,10 @@ as `Fate::New`, so the switch's own completeness test keeps passing.
 - **Above the build's own version** (the user installed an older build
   over a newer one): no session is started with that contact, and a
   handshake from that contact is refused with reason 4 instead of being
-  answered; the notes are today's "update this app" (`NOTE_PEER_NEWER`,
+  answered, when the handshake itself is processed (a first message whose
+  handshake was recorded before the record rose makes no session and draws
+  no refusal at that point: section 4, "Answering a handshake"); the notes
+  are today's "update this app" (`NOTE_PEER_NEWER`,
   `NOTE_PEER_NEWER_RESPONDER`, `chat.rs:675-680`). The record is kept.
   Sessions such a build cannot read are outside this design. The contact
   gets the refusal as for any handshake it sent at a version this device
@@ -214,9 +222,9 @@ as `Fate::New`, so the switch's own completeness test keeps passing.
 
 ## 4. Where the floor is checked
 
-**Starting a session**, in `ArciumCore::initiate` (`lib.rs:396-475`), the
+**Starting a session**, in `ArciumCore::initiate` (`lib.rs:403-521`), the
 one place both start paths go through: `NetworkMessenger::start_session`
-(`crates/mobile-ffi/src/network.rs:526-560`, and the restart paths that
+(`crates/mobile-ffi/src/network.rs:538-573`, and the restart paths that
 call it) and the exported `establish_session_initiator`. The bundle's
 version N must satisfy
 
@@ -243,18 +251,49 @@ handshake is refused with reason 4.
 
 *Added with the switch to version 3* (`docs/PQ-REKEY-V3-DESIGN.md`, step 4
 of section 15; a point PR #318's review made mandatory for it): a handshake
-of a version below the contact's effective floor is refused the same way,
-with reason 4, on every path that accepts one: on its arrival, beside an
-established session, and at the first message that makes the session
-(`crates/mobile-ffi/src/version_floor.rs`, `check_answer`). In a build that
-knows one version it can only matter for a made-up second version, as
-the status above says of the whole design; the tests use one.
+of a version below the contact's effective floor makes no session, on
+every path that accepts one: on its arrival, beside an established session,
+and at the first message that makes the session
+(`crates/mobile-ffi/src/version_floor.rs`, `check_answer`). It is refused
+with reason 4 when the handshake itself is processed: on its arrival with
+no session (`establish_session_responder`, `lib.rs:371-375`; the refusal,
+`network/inbox.rs:79-91`) and beside a session (`record_handshake_beside`,
+`lib.rs:618-622`; the refusal, `inbox.rs:349` and `:396`). At the first
+message there is no refusal. That path is reached only when the floor rose
+after the handshake was recorded (another instance on the store made a
+session at the floor meanwhile), and the code then does this (pinned by
+tests in `crates/mobile-ffi/src/tests/version_floor.rs`):
+
+- *No session yet.* The promotion fails on the floor
+  (`responder.rs:198-199`): no session, no refusal; the round reports the
+  error and keeps the message on the relay (`inbox.rs:293-296`, the last
+  arm of `take_message`). The contact, still unconfirmed, sends its
+  handshake again once its wait has passed; that copy is refused with
+  reason 4, and the contact starts again. The kept first message is never
+  deleted while the floor stands, the error is reported in every round,
+  and each refused restart of the contact leaves one more kept message (a
+  refusal goes to one contact at most every 10 minutes, `REFUSAL_INTERVAL`,
+  `network.rs:319`). They go when the contact is deleted, or on the relay
+  when its retention time has passed (`relay::server::RelayConfig::ttl`, 7
+  days by default; not run in a test)
+  (`a_floor_raised_after_the_recording_refuses_at_the_next_handshake_and_keeps_the_first_message`).
+- *Beside an established session* (the contact's restart, option B).
+  `beside_authenticates` answers `false` (`lib.rs:883-893`): the session
+  stays, and the message is deleted like any message that does not
+  decrypt, with no refusal and no error. The contact's next copy of its
+  handshake is refused with reason 4 (recording it beside the session now
+  fails on the floor), and the contact starts again
+  (`a_restart_below_a_floor_raised_after_its_handshake_leaves_the_session`).
+
+In a build that knows one version all of this can only matter for a
+made-up second version, as the status above says of the whole design; the
+tests use one.
 
 **An existing session below the stored floor** should not arise within
 one build. The stored floor rises only when a session is made (3.1), and
-that session is then the contact's session: a start needs no session to exist (`network.rs:531-533`), and a
+that session is then the contact's session: a start needs no session to exist (`network.rs:543-545`), and a
 contact's session accepted while this device holds one replaces it (the
-contact's restart, option B; `FLAG_PEER_RESET`, `chat.rs:72-76`). A
+contact's restart, option B; `FLAG_PEER_RESET`, `network/chat.rs:76-80`). A
 contact's handshake recorded beside this device's own unconfirmed session
 never becomes a session while that one exists
 (`crates/core-protocol/src/messaging/beside.rs:1-25`), so it raises

@@ -752,7 +752,7 @@ fn queued(addr: &str) -> (Device, Device) {
 /// The two devices of the "waiting" fixtures (the same two after the
 /// version-2 build's switch, before any session), as this build opens
 /// them, the one whose identity key is the greater first.
-fn waiting(addr: &str) -> (Device, Device) {
+pub(super) fn waiting(addr: &str) -> (Device, Device) {
     (
         Device::reopen(&copy_of(V2, "waiting-greater.db"), WAITING_GREATER, addr),
         Device::reopen(&copy_of(V2, "waiting-smaller.db"), WAITING_SMALLER, addr),

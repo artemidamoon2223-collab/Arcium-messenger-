@@ -634,3 +634,32 @@ fn a_v2_relay_takes_a_database_that_holds_nothing_and_keeps_it() {
     assert_eq!(again.stored(&bob.pk), stored);
     again.stop();
 }
+
+/// The limit per address by itself, strictly: with the total limit large,
+/// the connection beyond the address's limit is closed by the relay. A read
+/// that times out fails this test; `connections_from_one_address_are_capped`
+/// takes a read error for a close (`unwrap_or(0)`).
+#[test]
+fn the_connection_beyond_the_address_limit_is_closed_by_the_relay() {
+    use std::io::Read;
+    let relay = serve(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        RelayConfig {
+            max_connections: 1024,
+            max_connections_per_address: 2,
+            ..RelayConfig::default()
+        },
+    )
+    .unwrap();
+    let _a = TcpStream::connect(relay.addr()).unwrap();
+    let _b = TcpStream::connect(relay.addr()).unwrap();
+    let mut third = TcpStream::connect(relay.addr()).unwrap();
+    third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = [0u8; 4];
+    match third.read(&mut buf) {
+        Ok(0) => {}
+        Ok(n) => panic!("the relay answered {n} bytes"),
+        Err(e) => panic!("not closed by the relay: {e}"),
+    }
+    relay.stop();
+}

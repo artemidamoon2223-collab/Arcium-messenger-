@@ -1138,6 +1138,27 @@ fn a_reencoded_ephemeral_key_makes_no_session_and_another_handshake_identity() {
     assert_eq!(bob.decrypt_message(1, first).unwrap(), b"first");
 }
 
+/// [`handshake_identity`] by known vectors, computed outside this code
+/// (Python's `hashlib` and `sha256sum`): SHA-256 of the 28 bytes
+/// `ARCIUM-ACCEPTED-HANDSHAKE-V2` followed by the handshake's bytes, for a
+/// handshake of 1652 bytes (byte `i` is `i % 251`) and for none. An `hsacc:`
+/// record holds this value, so a change of the label or of what is hashed
+/// would make every stored record name no handshake: the contact's late
+/// copy of the handshake a session came from would be refused as a restart.
+#[test]
+fn handshake_identity_matches_known_vectors() {
+    let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let handshake: Vec<u8> = (0..1652u32).map(|i| (i % 251) as u8).collect();
+    assert_eq!(
+        hex(handshake_identity(&handshake)),
+        "d00806b08eeccc9d5afbdb7c47966eed28ae8b7e8fc067fe4a8b75eef904a831"
+    );
+    assert_eq!(
+        hex(handshake_identity(&[])),
+        "a42551159c94d3b571320bd047c68c117c63044a73fc4a7c6bf869c9c3425abc"
+    );
+}
+
 /// R-24: a bundle whose one-time prekey has low order is refused by the
 /// initiator. That field is outside the signature, so anyone on the path
 /// could set it; the signature still verifies.

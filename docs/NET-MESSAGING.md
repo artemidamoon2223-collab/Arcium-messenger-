@@ -162,9 +162,15 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   R-9). GET_BUNDLE needs none. First contact is unaffected: the initiator
   authenticates as itself.
 - The app: a sync round and `publish_prekeys` make AUTH right after
-  connecting, and use that one connection for everything, so every envelope
+  connecting, and use that one connection for everything they send, read,
+  delete and publish, so every envelope
   it sends goes out on a connection authenticated as its sender;
-  `start_session` (GET_BUNDLE only) makes none. The DH is `ArciumCore::identity_dh`, which
+  `start_session` (GET_BUNDLE only) makes none. A `sync` can open a second
+  connection all the same: when it accepts a contact's refusal (section 6),
+  it starts the new session at once (`restart_after_refusal`), and that
+  `start_session` opens a connection of its own, without AUTH, for the one
+  GET_BUNDLE, while the round's connection stays open; one more per refusal
+  accepted in the round. No envelope goes out on it. The DH is `ArciumCore::identity_dh`, which
   refuses an all-zero output (a low-order auth key), as the relay client
   does too. A failed TLS handshake, a refused AUTH (its text starts
   `network: relay authentication failed:`) and an invalid connection string
@@ -192,7 +198,10 @@ reading, deleting or replacing a mailbox's contents, and keeps everyone but
 the relay's operator from leaving an envelope that names another key as its
 sender. It does not hide how full a mailbox is: any key may authenticate and
 SEND as itself, and the count of SENDs accepted before FULL is the number of
-free places. That tells such a sender how many envelopes wait, and whether
+free places, unless the relay-wide cap (Retention, below) is reached first:
+the relay answers FULL for that too, and for a relay out of sequence
+numbers, with the same byte, and such a FULL says nothing about this
+mailbox. That tells such a sender how many envelopes wait, and whether
 the owner kept or deleted the sender's own messages, not those "from" anyone
 else (section 8, R-9). Short of filling the mailbox, sending a stored
 envelope again shows less than it did. A SEND that stores new bytes and a
@@ -418,9 +427,16 @@ ends the round with an error.
 
 Bounds in time (section 7): every request, from writing it to reading the
 whole answer, ends within 30 s (60 s for a relay at an onion address,
-section 3a); a round stops starting requests after 120 s.
+section 3a); a round stops starting requests after 120 s, except these.
 Each pass still reads its first page, so a round that ran out moves both
-passes on, and the next round continues with what is left.
+passes on, and the next round continues with what is left. Each pass still
+sends its one DELETE for what it processed, so nothing processed comes back
+as a duplicate. A session's start that an accepted refusal causes
+(`restart_after_refusal`, section 6) is not checked against the budget: its
+connection and GET_BUNDLE start whenever the refusal is read. And the
+bundle's PUT, which opens every round, is not checked either: in the second
+`sync` of a conversation round, whose budget ends with that round's, it can
+start past that end (section 7).
 
 The price: kept envelopes are read again in both passes of every round, so a
 round transfers up to twice the scanned part of the mailbox (at most
@@ -430,7 +446,12 @@ most one page. Keeping a round bounded, not cheap, is what this provides.
 **Retention.** An envelope stays in the recipient's mailbox until the recipient
 deletes it, it is 7 days old, or the relay stops without `--db` (with it, the
 mailbox survives restarts; ages are computed from the host's wall clock at
-load, so the host needs a correct clock). A mailbox holds at most 4096
+load, so the host needs a correct clock). For that, the database keeps with
+each envelope the host's wall-clock time, in milliseconds, at which the
+relay accepted it (`stored_at_ms`), until the envelope's row is deleted. No
+client is sent it (the numbers in FETCH results come from the monotonic
+clock, above), but whoever reads the file learns when each envelope still
+stored arrived, by the wall clock. A mailbox holds at most 4096
 envelopes, and all mailboxes together at most 1 GiB of envelopes
 (`RelayConfig::max_total_bytes`); a SEND beyond either is refused with FULL,
 never made room for by dropping an envelope younger than 7 days. An older
@@ -603,20 +624,28 @@ kind byte). It does not hide:
 the kind byte (offset 4, so a handshake or a refusal is still seen as one);
 the ratchet header, which travels in the clear (its ratchet key, the
 previous chain's length and the position: turns, gaps and positions show);
-timing (a receipt goes out in the round its text arrived, OPEN right after
-its handshake); how many envelopes there are; and which of the eight sizes a
+timing (a receipt usually goes out in the round its text arrived, OPEN right
+after its handshake; either waits for a later round when the round's budget
+runs out before it is sent, when the relay refuses to store it or its
+recipient is waiting after such a refusal, or when the round fails first,
+section 7); how many envelopes there are; and which of the eight sizes a
 long text has. Messages committed through the raw `send_message` are sent
 unpadded (above); messages an older build committed were too, until the
 switch to version 3 gave them up (section 4).
 
 **What the relay and the network see:** the recipient's and sender's X25519
-identity keys, when each device connects, envelope sizes (for what the
+identity keys, when each device connects (the Android app's pace: section
+10, "When a round runs"), envelope sizes (for what the
 network layer sends, one of the eight above) and timing, every
 published bundle, the handshake bytes, and that a refusal was sent and its
 reason byte (inside the authenticated bytes, which the relay can read but not
 change). Reason 4 thus tells whoever reads the initiator's mailbox (the
 relay's operator; on a V1 relay, in development, anyone) that the refuser
-does not support the initiator's handshake version, so runs an older build. A refusal shows that its sender answered a handshake naming the
+does not support the initiator's handshake version. The reason byte does not
+say whose build is older: this build answers a handshake of an earlier
+version (1 or 2), of a later version and of another suite with the same
+reason 4. The handshake's own version byte, in the clear in the refuser's
+mailbox while it waits there, shows that mailbox's reader which it was. A refusal shows that its sender answered a handshake naming the
 recipient, so whoever reads the mailbox learns that the sender has the
 recipient as a contact; but the refusal is no proof of it to anyone else (see
 section 6). They do
@@ -639,7 +668,11 @@ embedded in the app (arti 0.49, `core-transport`; `mobile-ffi`
 resolver, and no TCP connection is made to it. A relay at any other host is
 reached directly, as before. Nothing switches between the two: the address
 the user entered decides (decision D-189). Over the Tor stream the protocol is
-unchanged: TLS 1.3 to the pinned key, HELLO, AUTH (section 3).
+unchanged: for a V2 string, TLS 1.3 to the pinned key, HELLO, AUTH (section
+3). For a V1 `host:port` (development; release builds of the app refuse it)
+it is V1 as it is: plain frames on the Tor stream, with no TLS of the
+relay's, no HELLO and no AUTH, so nothing but Tor's own encryption between
+this device and the onion service covers them.
 
 - **One Tor client per process**, started by the first connection to an onion
   relay, which waits for it (`core_transport::BOOTSTRAP_TIMEOUT`, 120 s); a
@@ -893,8 +926,9 @@ section is how the network layer moves it (`network/rekey.rs`).
 - **What the relay sees.** A carrier is 2,048 bytes, the size of a text of
   904 to 1,927 bytes, so its size alone does not tell it from such a text.
   Its timing can: carriers follow the 50-message and 7-day schedule and the
-  daily re-offer, and leave in the round that made them (INFERRED; not
-  measured).
+  daily re-offer, and usually leave in the round that made them (a later
+  one when its budget runs out or the relay refuses to store it, as for a
+  receipt, section 3; INFERRED; not measured).
 
 
 ## 5. Acknowledgements
@@ -910,8 +944,17 @@ section is how the network layer moves it (`network/rekey.rs`).
   message id. A forged receipt does not decrypt; a receipt from another
   session names ids that session never sent and confirms nothing; a replayed
   receipt is a duplicate and changes nothing.
-- The recipient commits the receipt when the text is accepted (in the same
-  sync, before deleting it from the relay), so a crash cannot lose it.
+- The recipient commits the receipt when the text is accepted, in the same
+  sync. On the usual path that is before the text is deleted from the relay
+  (accepted, receipt committed, then the pass's DELETE), so a crash cannot
+  lose it: after one between the acceptance and the receipt's commit, the
+  text is in the inbox and the next round commits the receipt from there.
+  A text read with a far skip (section 3) goes the other way round: the
+  message pass deletes it from the relay while only this process's memory
+  holds it, and the far pass, after that DELETE, accepts it and commits its
+  receipt. A process stopped in between has accepted nothing and committed
+  no receipt; that copy is lost, and the sender, still without a receipt,
+  sends the text again (section 7).
 - Receipts are not acknowledged: a receipt leaves the outbox once the relay
   accepted it; so does a GONE message (section 4). If it is lost, the sender
   sends the text again; the recipient receives a duplicate and commits a new
@@ -1033,7 +1076,19 @@ device rotates its signed prekey when that is due
   stays as the previous key for one more period, so a handshake built from
   a bundle fetched before the rotation is still answered;
 - after the one-time prekey changed since it was made: no previous key is
-  kept, since every bundle naming it named a one-time prekey that is gone.
+  kept, since every bundle naming it named a one-time prekey that is gone;
+- early, once first messages of one contact that failed to authenticate
+  reached the bound of 8 under the current or the previous key
+  (`FAILED_FIRST_BOUND`, `failed_first.rs`; `docs/PQ-HANDSHAKE-V2-DESIGN.md`
+  section 6, N2): no previous key is kept, and there is at most one such
+  rotation per 7 days, in either direction of this device's clock. From the
+  bound until the key is replaced, that contact's handshakes naming it are
+  refused as stale (reason 3) and its first messages under it are refused
+  untried. Whoever can store envelopes naming a pinned contact (section 3)
+  can drive the count: a denial of service for the contacts it names, and
+  one rotation more per period, after which a handshake of any contact made
+  from the replaced bundle is refused once and made again
+  (`tests::failed_first`).
 
 A key the relay never accepted does not age: the round records the relay's
 acceptance after its PUT (`note_prekeys_published`), and a round whose PUT
@@ -1319,6 +1374,28 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   minutes instead of about 120. Kept in memory: after a restart everything
   pending is sent once more and the waits start again. This spaces the
   sends only; what is sent, and when a text leaves the outbox, is unchanged.
+- **A round sends before it reads.** A round sends what is pending twice:
+  before it reads the mailbox, and again after (`sync_round`:
+  `publish_pending`, the two passes, `publish_pending`). The first sending
+  does not know of a receipt that already waits in the mailbox. So a text
+  whose wait is over is sent again even when its receipt is there to be
+  read in the same round: the contact deleted the first copy when it
+  accepted it, so the relay stores the second one as new, the contact reads
+  it as a duplicate (nothing is shown twice) and answers with a second
+  receipt. That text has then put two texts and two receipts on the relay
+  where one of each would do
+  (`tests::resend_cost::a_delivered_text_is_sent_again_before_its_receipt_is_read`,
+  `a_text_costs_the_same_with_a_wait_shorter_than_the_pause`; a dialogue
+  whose every round finds the last text's wait over stores every message
+  twice, `a_dialogue_with_every_round_past_the_wait_stores_each_message_twice`).
+  A round that comes before the wait is over sends nothing again
+  (`a_round_sooner_than_the_wait_sends_nothing_again`). With the app's wait
+  of 5 s, a round that follows the 30 s pause of a quiet background is past
+  it; after a pause of 1.5 s or 4 s that depends on how long the rounds
+  themselves take (section 10, "When a round runs"; INFERRED from the
+  pacing, not measured on phones). This is
+  how the code behaves now, and the tests pin it; whether the first sending
+  should repeat at all, or come after the read, is not decided.
 
 | failure | result |
 |---|---|
@@ -1406,7 +1483,11 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   FULL), but plant only envelopes naming itself, so the count shows only
   whether the owner keeps that sender's own messages: whether it has pinned
   that sender and has no session with it yet, which a real handshake
-  shows as well. Counting fills the mailbox, so it is visible and stops
+  shows as well. (An envelope of a pinned sender also stays, for that
+  round, when a commit on the session has an unknown outcome and is
+  recovered first, and after any other error the round only reports, such
+  as a failed store read; an envelope of a sender not pinned never stays.)
+  Counting fills the mailbox, so it is visible and stops
   delivery to its owner until messages are fetched and deleted. Sending one
   stored envelope again no longer shows it through the answer's bytes,
   which are the same one byte either way, nor, as far as section 3
@@ -1463,8 +1544,10 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   after the relay accepted it is named again only when the sender sends
   the message again.
 - A bound on GONE messages sent again. A sender that does not act on a GONE
-  (a build before GONE, or a pending message that is not a text) keeps
-  sending the message, and each repeat draws a later GONE, at most one a
+  (a build before GONE, or a pending message that is neither a text nor a
+  rekey carrier, such as OPEN or one committed through the raw
+  `send_message`: a named text or carrier is abandoned, sections 4 and 4a)
+  keeps sending the message, and each repeat draws a later GONE, at most one a
   minute per set of ids, each leaving a send-id record: as a repeated text
   draws a receipt (section 5, tracker R-12).
 - Naming against a mailbox writer. Whoever can put envelopes in the
@@ -2069,6 +2152,29 @@ entry per logical message, never written by the ratchet.
   scan of the whole SQLite table on every call (`list_keys_with_prefix`), so
   a round keeps a cost that grows with the store's size; it no longer
   decrypts the history.
+- **When a round runs (the Android app).** The core runs a round only when
+  it is called. The app has one loop (`MessengerService.syncLoop`, shared by
+  the open app and the background service): it calls `sync_conversations`,
+  waits, and calls it again. After a round that reached the relay the wait
+  is one of three fixed values: 1.5 s when the round accepted a message,
+  read a receipt or accepted a session (`ACTIVE_DELAY_MS`), on screen and in
+  the background alike; otherwise 4 s while the app is on screen
+  (`VISIBLE_IDLE_DELAY_MS`) and 30 s while only the background service runs
+  the loop (`BACKGROUND_IDLE_DELAY_MS`). After a round with a `network:`
+  error the wait is 3 s and doubles with each further one, up to 30 s. A
+  signal ends a wait early: an action of the user (such as a text queued or
+  cancelled, a session reset, a contact added or deleted, the relay saved
+  or cleared), the app coming to the screen or leaving it, and the device's
+  default network appearing or going. No wait
+  has a random part. So whoever sees this device's connections (the relay,
+  an observer of the network) sees a quiet device in the background connect
+  with a period of 30 s plus the time its round takes; a shorter interval
+  follows a round that took something in, a signal, a failed round or the
+  app on screen (INFERRED from the source; not measured on phones, where
+  the device's sleep can pause the loop, `android/README.md`). The background
+  service also checks every 30 s that the app's notifications are still
+  allowed; that check reads the device's settings and makes no network
+  request.
 - **Not provided.** Push delivery: nothing wakes the application when a
   message reaches the relay (no FCM or other push service). Sync while the
   application is closed exists on Android only as an opt-in foreground
@@ -2127,5 +2233,6 @@ entry per logical message, never written by the ratchet.
 | the switch to version 3 (section 10): what it deletes and keeps, on fixtures written by the version-2 and version-1 builds' own code; sends and receives before its marker refused; a switch stopped before its marker run again with the same end; the first round publishing a version-3 bundle from a fresh prekey record; texts not delivered given up; one device starting one session after it, and the wait expiring a day after the contact is seen updated; a version-2 session record not loaded; a failed read of a card stopping it before any change | `tests::switch` | runtime, local relay over TCP; stores from real older builds' code, not from devices |
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |
+| what a text costs on the relay as the code stands (section 7, "A round sends before it reads"): a text whose wait is over is sent again before the round reads its waiting receipt, stored anew, read as a duplicate and answered with a second receipt (two texts and two receipts stored, read once); the same with a wait of 3 s and a pause of 3.1 s; a round sooner than the wait sends nothing again; a dialogue of 20 texts each way with every round past the wait stores every message twice | `tests::resend_cost` | runtime, local relay over TCP, test devices; the app's pace and phones not run |
 | process death while sending from or receiving into the history | `tests::network_crash` (`chat_*` points) | process crash |
 | cancelling a text: queued, pending and transmitted texts, a copy already on the relay that still arrives, a receipt taken before the cancel, refusals, a restart, sending again; process death between marking and abandoning | `tests::cancel_text`; `tests::network_crash` (`cancel_*` points) | runtime, local relay over TCP; process crash |

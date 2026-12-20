@@ -2868,3 +2868,8 @@ D-474 2026-12-20 OWNER + AGENT (Builder "Arcium 1.30", session `013Fd9w1Pjzvjf4A
 - Draft PR #390 opened from `claude/bold-mayer-8vwpds`, head `170f9223baceec5b2dda1d5c21663f68d2ba18f1`, base `main` `61eda44`. Body line `Rung 3: NETWORK, FFI, ANDROID_LIFECYCLE, DURABLE_STATE, IDENTITY, DOCS`. Arcium 2 not run (optional at rung 3, about $2–4). The session is subscribed to the PR's activity.
 - Android CI manual run 50659983043 at `170f922`: failed in "Run JVM unit tests" before any test, twice (attempts 1 and 2): Maven Central `429 Too Many Requests` resolving the Gradle classpath. Infrastructure, not a test result; run 50658236864 at `efade67` was green; the PR's own run is the next check.
 - Nothing merged. Merge only on the Owner's «Мерж 390».
+
+D-475 2026-12-20 OWNER + AGENT (Builder "Arcium 1.30", session `013Fd9w1Pjzvjf4AXph6Wqdn`) — «Мерж 390»: stopped at `repo-change-protocol` §7 step 2
+- Owner, in this chat: «Мерж 390».
+- Step 1: PR #390 head `170f9223baceec5b2dda1d5c21663f68d2ba18f1` (expected), draft, `mergeable_state` clean, base `main` `61eda44`.
+- Step 2: the PR's own 11 check runs on that SHA are success (required: core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test — all success). One more check run on the same SHA is failure: "build" of the Builder's manual `workflow_dispatch` Android CI run 50659983043 (attempt 2), Maven Central `429` before any test (D-474); the same job in the PR's run 50668408349 is success. §7 says stop unless every check run on the SHA is success; it was already re-run once. Not merged. Question to the Owner: «Да» = re-run that manual run once more and merge only if it is green; «Нет» = leave it.

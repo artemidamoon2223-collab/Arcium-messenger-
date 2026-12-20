@@ -36,7 +36,7 @@ internal fun offlineText(kind: RelayFailure, networkAvailable: Boolean): String 
         (if (networkAvailable) "Relay unreachable" else "No network") +
             ": messages wait on this device and are sent when it is back."
     RelayFailure.KEY_NOT_PROVEN ->
-        "Could not confirm the relay: what answered did not show the relay's key, so no messages " +
+        "Could not confirm the relay: what answered could not prove it holds the relay's key, so no messages " +
             "were sent to it. A Wi-Fi sign-in page or a changed relay can cause this. " +
             "Messages wait on this device."
     RelayFailure.BAD_ANSWER ->

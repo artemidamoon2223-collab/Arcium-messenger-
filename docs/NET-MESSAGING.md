@@ -1486,7 +1486,7 @@ and that messages wait on this device.
 | kind | what the app saw | who can cause it | banner |
 |---|---|---|---|
 | `Unreachable` | no connection; it broke or timed out at any point (the connect, the TLS handshake, a request); Tor not available for an onion relay; a TLS handshake that got an answer that is no TLS 1.3 server (an alert, another version, plain HTTP) | anyone on the path; no network at all | "Relay unreachable: messages wait on this device and are sent when it is back." ("No network: …" when Android sees no network), as before |
-| `KeyNotProven` | V2: a TLS 1.3 server answered and did not prove the pinned key: another raw public key, the pinned one without a valid signature, or a certificate instead of a raw key (`ClientError::key_not_proven`). No message was sent on that connection | anyone on the path (a Wi-Fi sign-in page that answers for every address, a network that intercepts TLS), as well as a relay whose key changed or a connection string of another relay | "Could not confirm the relay: what answered did not show the relay's key, so no messages were sent to it. A Wi-Fi sign-in page or a changed relay can cause this. Messages wait on this device." |
+| `KeyNotProven` | V2: a TLS 1.3 server answered and did not prove the pinned key: another raw public key, the pinned one without a valid signature, or a certificate instead of a raw key (`ClientError::key_not_proven`). No message was sent on that connection | anyone on the path (a Wi-Fi sign-in page that answers for every address, a network that intercepts TLS), as well as a relay whose key changed or a connection string of another relay | "Could not confirm the relay: what answered could not prove it holds the relay's key, so no messages were sent to it. A Wi-Fi sign-in page or a changed relay can cause this. Messages wait on this device." |
 | `BadAnswer` | an answer that the protocol does not allow: a malformed or oversized frame, a response of the wrong type, a refusal of a request this relay never refuses (anything but a SEND, whose refusal is not a failure, and an AUTH), more envelopes than asked for, sequence numbers out of order. The round stopped there | V2: only the holder of the relay's TLS key (a relay of another build included). V1: anyone on the path | "The reply on the relay connection was not in the expected form, so this sync stopped. Nothing is lost: messages wait on this device, and the app tries again." |
 | `AuthFailed` | V2: the relay refused this device's AUTH, or no AUTH could be made (the connection string's auth key is of low order). Nothing else was sent on that connection | the relay's operator; a connection string whose auth key is not that relay's (local configuration) | "This device could not sign in to the relay, so this sync stopped. Check the relay connection string in Settings. Nothing is lost: messages wait on this device." |
 | `BadAddress` | the relay address is not one the core tries (section 3, `check_v1`, `RelayAddress::parse`). Nothing was tried | local configuration only | "The relay address in Settings cannot be used, so nothing was tried. Messages wait on this device." |
@@ -1509,8 +1509,11 @@ the first line. Which kind a given real network produces is INFERRED from
 rustls's behaviour, not observed: a network that intercepts TLS with a
 certificate is `KeyNotProven` only if it answers the client's request for a
 raw key by ignoring it (rustls then reports the certificate type); one that
-answers with a TLS alert instead is `Unreachable`. The kinds tell nothing
-about who caused them, by design.
+answers with a TLS alert instead is `Unreachable`, and so is an answerer
+that presents the pinned key and then signs with another scheme than
+Ed25519, or presents no key at all (rustls reports a misbehaving peer). No
+message is sent in any of these cases. The kinds tell nothing about who
+caused them, by design.
 
 ## 8. Not provided
 

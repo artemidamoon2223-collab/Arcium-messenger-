@@ -160,8 +160,9 @@ pub enum CoreError {
     RepeatableOutcomeUnknown { session_id: u64 },
     /// The relay could not be reached, or the connection failed; whether the
     /// last request took effect is unknown. Nothing local was lost. `kind`
-    /// says which sort of failure it was, for the application's wording;
-    /// the text is `msg` alone, as before.
+    /// says which sort of failure it was, for the application's wording.
+    /// The Rust text (`Display`) is `network: {msg}`, as before; the
+    /// generated Kotlin exception's `message` names `kind` as well.
     #[error("network: {msg}")]
     Network { msg: String, kind: RelayFailure },
     /// Not a `CONTACT_CARD_V1`.

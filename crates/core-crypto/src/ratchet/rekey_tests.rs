@@ -717,6 +717,107 @@ fn an_answer_while_a_secret_is_held_is_ignored() {
     assert_eq!(*rekey_of(&a).pending.as_ref().unwrap().ss, held);
 }
 
+/// Rule B: a newer offer that arrives while an older one is still owed
+/// replaces it, with its id and with its key, and the answer then goes to
+/// the newer key (`apply_offer`).
+#[test]
+fn a_newer_offer_replaces_the_owed_one_with_its_id_and_key() {
+    let (mut a, mut b) = established();
+    let t1 = T0 + WEEK;
+    offer(&mut a, &mut b, t1);
+    let first = seed_ek(&a);
+    let (id, ek) = res(&b).owed.as_ref().unwrap();
+    assert_eq!((*id, ek.as_bytes()), (1, &first));
+
+    offer(&mut a, &mut b, t1 + DAY);
+    let second = seed_ek(&a);
+    assert_ne!(first, second);
+    let (id, ek) = res(&b).owed.as_ref().unwrap();
+    assert_eq!((*id, ek.as_bytes()), (2, &second), "the owed offer is the newer one, id and key");
+
+    answer(&mut a, &mut b);
+    let (pa, pb) = (rekey_of(&a).pending.clone().unwrap(), rekey_of(&b).pending.clone().unwrap());
+    assert_eq!((pa.offer_id, *pa.ss, pa.th), (2, *pb.ss, pb.th), "answered to the newer key");
+}
+
+/// An answer while a secret is held is ignored by the check of the held
+/// secret itself, not only because no seed is left. A seed beside a pending
+/// secret is a state no call makes (no offer is due while a secret is held,
+/// and accepting an answer drops the seed) and the record refuses
+/// (`rule_a_seed_and_a_pending_secret_are_never_both_present`); it is set
+/// here by hand, with the outstanding id and a genuine answer to it, so
+/// that the check of the held secret is the only one that stops the answer.
+/// `an_answer_while_a_secret_is_held_is_ignored` passes on the missing seed
+/// alone.
+#[test]
+fn an_answer_while_a_secret_is_held_is_ignored_even_beside_a_seed() {
+    let (mut a, mut b) = established();
+    offer(&mut a, &mut b, T0 + WEEK);
+    answer(&mut a, &mut b);
+    let held = rekey_of(&a).pending.clone().unwrap();
+    let seed = [0x5Cu8; PQ_SEED_LEN];
+    ini_mut(&mut a).seed = Some(Zeroizing::new(seed));
+    let unanswered = ini(&a).offers_unanswered;
+    let (ct, _) = PqPrekeySecret::from_seed(zeroize::Zeroizing::new(seed)).public_key().encapsulate();
+
+    let (h, c) = raw(&mut b, &[&answer_block(ini(&a).last_offer_id, &ct)[..], b"x"].concat(), &AD);
+    assert_eq!(&a.decrypt(&h, &c, &AD).unwrap()[..], b"x");
+    let now = rekey_of(&a).pending.as_ref().unwrap();
+    assert_eq!((now.offer_id, *now.ss, now.th), (held.offer_id, *held.ss, held.th), "the held secret stays");
+    assert_eq!(ini(&a).seed.as_ref().map(|s| **s), Some(seed), "the seed is not used");
+    assert_eq!(ini(&a).offers_unanswered, unanswered);
+}
+
+/// The responder's order of attempts (rule C, `decrypt_reaching_v3`): the
+/// mixing step first, the ordinary step second. A message opens under at
+/// most one of them, so the result is the same in either order; the order
+/// shows in the 64-byte blocks the root steps drop, the mixing step's input
+/// block `dh_out ‖ SS` and the ordinary step's output block.
+#[test]
+fn the_responder_tries_the_mixing_step_before_the_ordinary_one() {
+    let (mut a, mut b) = established();
+    offer(&mut a, &mut b, T0 + WEEK);
+    answer(&mut a, &mut b);
+    // The two blocks `r` would drop for a new chain with header `h`.
+    let blocks = |r: &DoubleRatchet, h: &Header| {
+        let dh_out = r.dhs.diffie_hellman(&PublicKey::from(h.dh));
+        let ss = rekey_of(r).pending.as_ref().expect("a pending secret").ss.clone();
+        let (rk, ck) = kdf_rk(&r.rk, dh_out.as_bytes());
+        let (mut mixing_in, mut ordinary_out) = ([0u8; 64], [0u8; 64]);
+        mixing_in[..32].copy_from_slice(dh_out.as_bytes());
+        mixing_in[32..].copy_from_slice(&ss[..]);
+        ordinary_out[..32].copy_from_slice(&rk[..]);
+        ordinary_out[32..].copy_from_slice(&ck[..]);
+        (mixing_in, ordinary_out)
+    };
+
+    // Alice's chain that began before she held the secret: the mixing
+    // attempt fails first, then the ordinary one succeeds.
+    let (h, c) = a.encrypt(b"1", &AD).unwrap();
+    let (mixing_in, ordinary_out) = blocks(&b, &h);
+    start_block_log();
+    assert_eq!(&b.decrypt(&h, &c, &AD).unwrap()[..], b"1");
+    let log = take_block_log();
+    let at = |block: [u8; 64]| log.iter().position(|x| *x == block);
+    match (at(mixing_in), at(ordinary_out)) {
+        (Some(m), Some(o)) => assert!(m < o, "the mixing step first"),
+        other => panic!("expected both steps on this message; (mixing, ordinary) positions: {other:?}"),
+    }
+    assert_eq!(b.pq_epoch(), Some(0));
+
+    // Alice's mixed chain: the mixing attempt succeeds and the ordinary
+    // step is not tried.
+    send(&mut b, &mut a, b"2");
+    let (h, c) = a.encrypt(b"3", &AD).unwrap();
+    let (mixing_in, ordinary_out) = blocks(&b, &h);
+    start_block_log();
+    assert_eq!(&b.decrypt(&h, &c, &AD).unwrap()[..], b"3");
+    let log = take_block_log();
+    assert!(log.contains(&mixing_in), "the mixing step runs");
+    assert!(!log.contains(&ordinary_out), "the ordinary step is not tried");
+    assert_eq!(b.pq_epoch(), Some(1));
+}
+
 fn forged_new_chain() -> Header {
     Header { dh: *PublicKey::from(&StaticSecret::random_from_rng(&mut os_rng())).as_bytes(), pn: 0, n: 0 }
 }

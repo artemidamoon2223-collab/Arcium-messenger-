@@ -244,3 +244,73 @@ epoch in the mixing step; every `RESULT` line is the same. See
   one session; and none of the network layer's parts (carriers and their
   receipts, the single pending carrier, GONE, the overdue rekey, a relay
   that drops by size).
+
+## Where the models differ from the code
+
+*(Added 2026-12-20, read against the code at `main` `39f3357`.)* The models
+are the draft's (top of this file). A `RESULT` line is about the model.
+Besides the differences named above (the switch in the answer's DH step,
+"What is modelled"; no chains or skips and the draft's `th`, "What this does
+not show"), the code differs from the models in these places, each named on
+both sides.
+
+1. **The epoch is not an input of the mixing step.** The models' step is
+   `kroot(rk, dh_out, ss, th)` (`gen.py:14`), with no `pq_epoch`. The code
+   puts `pq_epoch_new` into the step's `info`
+   (`crates/core-crypto/src/ratchet/rekey.rs:192-195`), as the design says
+   (`../PQ-REKEY-V3-DESIGN.md:358-359`).
+2. **One control key per root key.** The models encrypt every offer and
+   answer under `kctl` of the current root key (`gen.py:17`, `:40`, `:42`,
+   `:50`, `:52`, `:63`, `:68`, `:75`, `:79`), a key that can be used again;
+   that is why the runs with many responders stand in for replay ("What this
+   does not show"). In the code a control block is the first part of an
+   ordinary plaintext, sealed under that message's own message key
+   (`crates/core-crypto/src/ratchet.rs:305`; `rekey.rs:354-366`).
+3. **After `RPlain` the models stop; the code goes on.** The responder's
+   fallback branch ends with the event `RPlain` (`gen.py:86-91`). In the
+   code the fallback is the second attempt of the same decrypt
+   (`rekey.rs:518-539`): the message is accepted, the secret is kept, and
+   the conversation goes on to the switch (test
+   `offer_answer_and_switch_give_both_sides_one_root_key`,
+   `crates/core-crypto/src/ratchet/rekey_tests.rs:434-455`). There the
+   fallback is the ordinary path for the initiator's chain that began before
+   it held the secret. So "`RPlain` unreachable" in `a2` and `a3` holds for
+   the models only, in which the initiator always switches at its first
+   message after the answer ("What is modelled").
+4. **The responder's root key in `RSwitch` is one the code never keeps.**
+   In the models both sides' `rk1` is the output of the mixing step. In the
+   code that output is the initiator's root key after its switch. The
+   responder's mixing step makes its receiving chain, and the same DH step
+   then makes its sending chain by an ordinary step, so the root key it
+   keeps is one step further (`ratchet.rs:583-611`;
+   `rekey_tests.rs:452-455`). The responder's `rk1` of the models is a value
+   inside that step.
+5. **Not in the models:** when an offer is due (`offer_due`,
+   `rekey.rs:303-323`) and when the rekey is overdue (`rekey_overdue`,
+   `:346-349`); the limits of the counters (no offer once `offer_id` or
+   `pq_epoch` is 2^32 - 1, `:311-312`; no switch, and no offer stored by the
+   responder, once `pq_epoch` is, `:466`, `:475`, `:489`, `:590`); the reading of the control prefix
+   (`accept_v3`, `:553-577`); which offer is owed and which answer is applied
+   (`apply_offer`, `:585-600`; `apply_answer`, `:607-634`; the models have
+   two fixed ids, matched exactly); when the responder tries the mixing step
+   first (`tries_mixing_first`, `:461-469`; the models always try it, on the
+   first message after the answer); and the wiping of the seed and of `SS`.
+   The sketch has simplified versions of the schedule and of the two rules
+   of `apply_offer` and `apply_answer`, with thresholds far below the
+   design's.
+6. **`rk0` is given.** Every model starts from a given root key `rk0`
+   (line 21 of each `.pv`; secret in `a1`–`a4` and `t4`, published at the
+   start in `t1`, `t1c`, `t2`, `t3` and `t5`, `gen.py:111-116`). In the code the first mixing step comes after
+   ordinary ratchet steps from the handshake's root key: the initiator's
+   first sending chain is an ordinary step from it (`ratchet.rs:224`), the
+   responder holds it as its root key until its first DH step
+   (`ratchet.rs:251`), and no offer is due before the initiator has received
+   (`rekey.rs:309`). The sketch (`sim_v3.py:120`), the known-answer file
+   (`crates/core-crypto/tests/kat/pq_rekey_v3_kat.py:83-87`) and the unit
+   tests (`rekey_tests.rs:37-43`) start from a made-up root key as well. A
+   rekey on a session started from a real handshake runs in the tests of the
+   network layer (`crates/mobile-ffi/src/tests/rekey.rs`; the session is
+   started at `:41`), for example
+   `an_offer_an_answer_and_the_switch_run_by_rounds_alone` (`:152`; both
+   sides reach the same epoch at `:214`). They show that both sides switch
+   and go on talking; they prove no property of the models.

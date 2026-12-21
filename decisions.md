@@ -2922,3 +2922,8 @@ D-482 2026-12-21 OWNER + AGENT (Builder of task 1.33, session `013Fd9w3aFaDTmBUb
 - Fresh reviewer: subagent, model Opus: no defect; its own 13 mutations caught; notes (not changed): the state set repeats `cancellable()`, unused test tag, a constant could be private, "ждёт получателя" also on a Queued text. Gap stated in the PR: the `Bubble` wiring and the refresh have no automated test.
 - The rest of the chat screen is English; this line is Russian as the task asked. Proposals in the PR, on the Owner's word: texts to Android string resources with plurals (English default, Russian `values-ru`); stamp "now" at reload; show the date on old texts.
 - Arcium 2 not run; advised not needed (about $3–5 if wanted). Subscribed to the PR. Nothing merged. Merge only on «Мерж 393».
+
+D-483 2026-12-21 OWNER + AGENT (Builder of task 1.33, session `013Fd9w3aFaDTmBUbiGcGAky`) — «Мерж 393»: PR #393 merged
+- Owner, in this chat: «Мерж 393».
+- §7 step 1: head `79007ebb4d7ed977da5c1c7fafd248fb45de8e93` as expected, draft, `mergeable_state` clean, base `main` `2356521` (not behind). Step 2: all 10 check runs on that SHA success, including the 6 required (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `branches/main` `protection`; rulesets: none). Marked ready; merged with a merge commit pinned to that SHA.
+- `main` = `1818b5417114b49185d1f735198162c44faaff17` (parents `2356521`, `79007eb`); `git diff 79007eb origin/main` is empty. Branch kept. Unsubscribed from the PR. Task 1.33 (step 1 of «Р104 а») done; steps 2 and 3 and the PR's proposals only on the Owner's word.

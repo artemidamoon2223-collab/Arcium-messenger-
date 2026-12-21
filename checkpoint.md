@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-21 UTC (after D-482), by the Builder of task 1.33 (013Fd9w3aFaDTmBUbiGcGAky); open PRs: #393 (draft)
+Updated: 2026-12-21 UTC (after D-483), by the Builder of task 1.33 (013Fd9w3aFaDTmBUbiGcGAky); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-483.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-484.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `23565215091e09d30a39c253e42c17b1933358e2` (merge of PR #392, D-481; earlier merges: `decisions.md`)
+- `main` = `1818b5417114b49185d1f735198162c44faaff17` (merge of PR #393, D-483; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Task 1.33 (D-482, «Р104 а» step 1 of 3): draft #393, CI 10/10 green, waits for «Мерж 393». Steps 2 and 3 are later tasks. Proposals in #393 (string resources, date on old texts) only on the Owner's word.
+- Task 1.33 (D-482, D-483, «Р104 а» step 1 of 3): done, #393 merged. Steps 2 and 3 are later tasks, on the Owner's word. Proposals in #393 (string resources, date on old texts) only on the Owner's word.
 - Task 1.32 (D-480, D-481): done, #392 merged. Its proposals only on the Owner's word.
 - Tasks 1.31, 1.30 (D-473..D-479): done, #391, #390 merged; leftovers in #391 and D-476, on the Owner's word.
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).

@@ -171,7 +171,7 @@ const THIRTY_DAYS: u64 = 30 * 24 * 60 * 60;
 /// (its lifetime is the relay's own test, `relay::server`).
 #[test]
 fn a_first_message_that_waited_thirty_days_is_opened_in_the_first_round_back() {
-    assert!(THIRTY_DAYS > 4 * P, "longer than the previous pair would last if absence rotated");
+    const { assert!(THIRTY_DAYS > 2 * P, "past the second rotation, had absence rotated") };
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));

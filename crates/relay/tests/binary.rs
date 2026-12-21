@@ -154,9 +154,9 @@ fn with_keys_the_relay_serves_v2_and_refuses_the_insecure_flag_beside_them() {
 /// database dropping the envelopes older than its lifetime, by the time
 /// stored with each (`crate::disk`): of an envelope stored 30 days less an
 /// hour ago and one stored 30 days and an hour ago, a relay started with it
-/// serves the first and not the second, and one started without it (7 days)
-/// serves neither. A value that is not a number of seconds stops the relay
-/// before it starts.
+/// serves the first and not the second (dropping it from the file), and one
+/// started afterwards without the flag (7 days) drops the first too. A value
+/// that is not a number of seconds stops the relay before it starts.
 #[test]
 fn ttl_secs_2592000_keeps_envelopes_thirty_days() {
     const HOUR_MS: u64 = 3600 * 1000;
@@ -198,7 +198,7 @@ fn ttl_secs_2592000_keeps_envelopes_thirty_days() {
         items.into_iter().map(|(_, e)| e).collect::<Vec<_>>()
     };
     assert_eq!(served(&["--ttl-secs", "2592000"]), [b"younger".to_vec()]);
-    assert!(served(&[]).is_empty(), "past 7 days, the default: neither");
+    assert!(served(&[]).is_empty(), "past 7 days, the default: dropped");
 
     let (code, stderr) = exited(&["--listen", "127.0.0.1:0", INSECURE, "--ttl-secs", "30d"]);
     assert_eq!(code, Some(2), "{stderr}");

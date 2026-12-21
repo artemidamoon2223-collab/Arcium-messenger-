@@ -163,28 +163,37 @@ ExecStart=/usr/local/bin/arcium-relay --listen 0.0.0.0:7700 \
 
 then `sudo systemctl daemon-reload` and `sudo systemctl restart arcium-relay`.
 A value that is not a whole number of seconds stops the relay at start.
+Do not use 0: every envelope then expires before it is read, and nothing
+is delivered.
 
 What a longer lifetime means:
 
-- **A recipient away that long still gets what waited.** That includes a
-  first message (the one that opens a conversation). The phone replaces its
-  key pair for first messages only in a round it makes itself, at most once
-  a round, and keeps the replaced pair for one more period. So in its first
-  round back, after an absence of any length, it opens a first message made
-  for the pair it had published, provided nothing replaced the one-time key
-  of that bundle (another contact's first message, read in the phone's
-  last round before it went away, does). Tests:
-  `a_first_message_that_waited_thirty_days_is_opened_in_the_first_round_back`
+- **A recipient away that long still gets what waited**, with one limit
+  for first messages (the message that opens a conversation). The phone
+  replaces its key pair for first messages only in a round it makes
+  itself, at most once a round, and keeps the replaced pair as the
+  previous one. So in its first round back, after an absence of any
+  length, it opens a first message made from the bundle it had published.
+  Tests: `a_first_message_that_waited_thirty_days_is_opened_in_the_first_round_back`
   (`crates/mobile-ffi/src/tests/spk_rotation.rs`),
   `a_thirty_day_lifetime_serves_an_envelope_29_days_old_and_not_one_30_days_old`
   (`crates/relay/src/server.rs`), `ttl_secs_2592000_keeps_envelopes_thirty_days`
   (`crates/relay/tests/binary.rs`).
-- **A first message is not opened if the recipient's phone replaced its
+- **Only one first message per absence is opened.** That bundle carries
+  one one-time key, and opening a first message uses it up. Of the
+  contacts who wrote to the phone for the first time while it was away,
+  one gets through (none, if the phone used that key on a first message in
+  its last round before it went away); each other sender's phone is refused, shows its first
+  text as "not delivered", starts the conversation again by itself, and
+  its later texts arrive. The text given up is not sent again by itself.
+  Test: `two_first_contacts_to_an_offline_recipient_both_establish_in_either_key_order`
+  (`crates/mobile-ffi/src/tests/first_contact.rs`). The longer the
+  lifetime, the more such first contacts one absence can collect.
+- **A first message is also refused if the recipient's phone replaced its
   keys twice before the message reached it**, for example when it was held
-  back on the way. The sender's phone is told, gives that text up (it reads
-  "not delivered") and starts the conversation again from the new keys;
-  texts sent after that arrive. The text given up is not sent again by
-  itself. Test: `a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again`.
+  back on the way. The sender's phone then does the same: "not delivered",
+  and the conversation starts again from the new keys. Test:
+  `a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again`.
 - **The limits fill sooner.** Envelopes stay longer, so more of them wait at
   once: for phones that stay offline, and for keys nobody reads. A mailbox
   holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
@@ -192,6 +201,9 @@ What a longer lifetime means:
   new envelopes are refused (FULL); the sender's phone keeps the text and
   tries again after a wait that grows. Whoever fills the relay-wide cap on
   purpose (section 8) holds it for the whole lifetime, not 7 days.
+- **Metadata stays longer.** While an envelope waits, the server's disk
+  holds its recipient and sender keys, its size and the time it arrived
+  (section 1): with 30 days, up to 30 days instead of 7.
 - **A cancelled text can still arrive for the whole lifetime.** A text its
   sender cancels after the relay accepted it stays in the recipient's
   mailbox: only the recipient (and the server's operator) can delete it. If

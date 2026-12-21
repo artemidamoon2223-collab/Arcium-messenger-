@@ -412,6 +412,10 @@ private fun Bubble(entry: ChatEntry, onResend: () -> Unit, onCancel: () -> Unit)
                     if (entry.outgoing) " · $status" else "",
                 style = MaterialTheme.typography.labelSmall,
             )
+            // Read at each composition: a reload of the chat brings it up to date.
+            waitingText(entry, System.currentTimeMillis())?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("waiting"))
+            }
             if (resendable(entry)) {
                 TextButton(onClick = onResend) { Text("Send again") }
             }

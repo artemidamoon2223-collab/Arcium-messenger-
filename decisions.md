@@ -2895,3 +2895,8 @@ D-478 2026-12-21 OWNER + AGENT (Builder of task 1.31, session `013Fd9vycUQuxfqsq
 - Draft PR #391 opened from `claude/awesome-ptolemy-jegrwj`, head `627631d87a64785c6d2ec65f2e537aa8e991a290`, base `main` `8ef60dc`. Body line `Rung 2: CRYPTO, DURABLE_STATE, FFI, NETWORK, PROTOCOL` (by path only; tests only), the mutation table (40 breakages, 43 failing lines), the final `cargo test` lines (1278 passed, 0 failed) and clippy, the not-done items T9, T12, T13 with reasons, both reviews.
 - Arcium 2 not run. Not subscribed to the PR's activity (the Owner not yet asked); the Builder reads its checks with `gh api`.
 - Nothing merged. Merge only on the Owner's «Мерж 391».
+
+D-479 2026-12-21 OWNER + AGENT (Builder of task 1.31, session `013Fd9vycUQuxfqsqcHKi86G`) — «Мерж» 391: PR #391 merged
+- Owner, in this chat: «Мерж»: 391.
+- §7 step 1: head `627631d87a64785c6d2ec65f2e537aa8e991a290` as expected, draft, `mergeable_state` clean, base `main` `8ef60dc` (not behind). Step 2: all 9 check runs on that SHA success, including the 6 required (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `rules/branches/main`). The CI core-rust log: 18 `test result` lines, 1304 passed, 0 failed (the workspace run plus a separate `-p core-transport` run); the new tests are among them. Marked ready; merged with a merge commit pinned to that SHA.
+- `main` = `57aa80ffcbef5c318814546e13587fbff055c3f0` (parents `8ef60dc`, `627631d`); `git diff 627631d origin/main` is empty. Branch kept. Not subscribed to the PR. Task 1.31 done; not done by its rule 2: T9, T12, T13 (reasons in #391).

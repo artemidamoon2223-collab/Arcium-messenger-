@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-21 UTC (after D-478), by the Builder of task 1.31 (013Fd9vycUQuxfqsqcHKi86G); open PRs: #391 (draft)
+Updated: 2026-12-21 UTC (after D-479), by the Builder of task 1.31 (013Fd9vycUQuxfqsqcHKi86G); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-479.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-480.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `8ef60dc4b341556bca34199fa90a9ada32e1a74f` (merge of PR #390, D-476; before it #389 `61eda44`, #388 `7a5a04d`, #386 `cc5721a`; earlier: `decisions.md`)
+- `main` = `57aa80ffcbef5c318814546e13587fbff055c3f0` (merge of PR #391, D-479; before it #390 `8ef60dc`, #389 `61eda44`, #388 `7a5a04d`; earlier: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Task 1.31 (D-477, D-478): guard tests, draft PR #391 (`627631d`), rung 2 by the Owner's «Р103 а». Merge only on «Мерж 391».
+- Task 1.31 (D-477..D-479): done; #391 merged (guard tests). Not done by its rule 2: T9, T12, T13 (reasons in #391).
 - Arcium 1.30 (D-473..D-476): done, #390 merged; next steps on the Owner's word in D-476.
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).
 - Handshake model code alignment (D-459..D-465): done; #380–#385 and #387 merged (final ProVerif results of `v3-opk-id/`: 20 with the originals' lines, 7 no result in an hour as the originals). Not built, by the Owner's order: joint handshake+rekey model, rekey model going on after RPlain (estimates in #385).

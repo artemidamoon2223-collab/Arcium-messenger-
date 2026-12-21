@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-20 UTC (after D-477), by the Builder of task 1.31 (013Fd9vycUQuxfqsqcHKi86G); open PRs: none
+Updated: 2026-12-21 UTC (after D-478), by the Builder of task 1.31 (013Fd9vycUQuxfqsqcHKi86G); open PRs: #391 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-478.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-479.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,7 +27,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Task 1.31 (D-477): guard tests on `claude/awesome-ptolemy-jegrwj` (`627631d`), no PR yet: waiting for the Owner's Р103 (а = rung 2, б = rung 4) in the Builder chat.
+- Task 1.31 (D-477, D-478): guard tests, draft PR #391 (`627631d`), rung 2 by the Owner's «Р103 а». Merge only on «Мерж 391».
 - Arcium 1.30 (D-473..D-476): done, #390 merged; next steps on the Owner's word in D-476.
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).
 - Handshake model code alignment (D-459..D-465): done; #380–#385 and #387 merged (final ProVerif results of `v3-opk-id/`: 20 with the originals' lines, 7 no result in an hour as the originals). Not built, by the Owner's order: joint handshake+rekey model, rekey model going on after RPlain (estimates in #385).

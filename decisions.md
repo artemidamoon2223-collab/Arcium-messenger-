@@ -2889,3 +2889,9 @@ D-477 2026-12-20 OWNER + AGENT (Builder of task 1.31, session `013Fd9vycUQuxfqsq
 - Fresh-context review (subagent, model Opus, diff + skills): no blocking or security finding; its notes (a "task 1.31" tag in comments, overstated comments, a commit message, unchecked round reports in the withdrawal test, a 3 s timeout) were taken by rebuilding the unpushed commits; the two changed tests' breakages run again, still caught.
 - `python3 -B .claude/qc/qc.py classify origin/main`: CRYPTO, DURABLE_STATE, FFI, NETWORK, PROTOCOL, all by path (`content_classes` empty); `owner_gated` CRYPTO, PROTOCOL. Stopped before the PR, as the Owner said. Question Р103: а = rung 2 as the task says, open the PR, no Arcium 2; б = rung 4, open the PR, Arcium 2 only on the Owner's word in a review chat (paid).
 - PR body drafted, not published. No PR; nothing merged.
+
+D-478 2026-12-21 OWNER + AGENT (Builder of task 1.31, session `013Fd9vycUQuxfqsqcHKi86G`) — «Р103 а»: rung 2; draft PR #391 opened
+- Owner, in this chat, answering D-477's only open question Р103: «a» (taken as «Р103 а»: rung 2 as the task says, no Arcium 2).
+- Draft PR #391 opened from `claude/awesome-ptolemy-jegrwj`, head `627631d87a64785c6d2ec65f2e537aa8e991a290`, base `main` `8ef60dc`. Body line `Rung 2: CRYPTO, DURABLE_STATE, FFI, NETWORK, PROTOCOL` (by path only; tests only), the mutation table (40 breakages, 43 failing lines), the final `cargo test` lines (1278 passed, 0 failed) and clippy, the not-done items T9, T12, T13 with reasons, both reviews.
+- Arcium 2 not run. Not subscribed to the PR's activity (the Owner not yet asked); the Builder reads its checks with `gh api`.
+- Nothing merged. Merge only on the Owner's «Мерж 391».

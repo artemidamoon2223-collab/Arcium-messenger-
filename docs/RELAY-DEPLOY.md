@@ -146,3 +146,77 @@ nc -vz relay.example.org 7700
 - The relay operator (whoever controls the server) can withhold, delete or
   reorder envelopes and sees metadata. The phones detect forgery and replay;
   they cannot detect withholding.
+
+## 9. How long an envelope waits (`--ttl-secs`)
+
+The relay keeps an envelope until its recipient's phone deletes it after
+reading it, or until it is older than the envelope lifetime: 7 days by
+default (`RelayConfig::default` in `crates/relay/src/server.rs`). The
+"7 days" of section 8 are this lifetime. `--ttl-secs N` sets it in seconds.
+For 30 days, extend `ExecStart` in the unit of section 4:
+
+```ini
+ExecStart=/usr/local/bin/arcium-relay --listen 0.0.0.0:7700 \
+  --db /var/lib/arcium-relay/relay.db --keys /var/lib/arcium-relay/keys \
+  --ttl-secs 2592000
+```
+
+then `sudo systemctl daemon-reload` and `sudo systemctl restart arcium-relay`.
+A value that is not a whole number of seconds stops the relay at start.
+Do not use 0: every envelope then expires before it is read, and nothing
+is delivered.
+
+What a longer lifetime means:
+
+- **A recipient away that long still gets what waited**, with one limit
+  for first messages (the message that opens a conversation). The phone
+  replaces its key pair for first messages only in a round it makes
+  itself, at most once a round, and keeps the replaced pair as the
+  previous one. So in its first round back, after an absence of any
+  length, it opens a first message made from the bundle it had published.
+  Tests: `a_first_message_that_waited_thirty_days_is_opened_in_the_first_round_back`
+  (`crates/mobile-ffi/src/tests/spk_rotation.rs`),
+  `a_thirty_day_lifetime_serves_an_envelope_29_days_old_and_not_one_30_days_old`
+  (`crates/relay/src/server.rs`), `ttl_secs_2592000_keeps_envelopes_thirty_days`
+  (`crates/relay/tests/binary.rs`).
+- **Only one first message per absence is opened.** That bundle carries
+  one one-time key, and opening a first message uses it up. Of the
+  contacts who wrote to the phone for the first time while it was away,
+  one gets through (none, if the phone used that key on a first message in
+  its last round before it went away); each other sender's phone is refused, shows its first
+  text as "not delivered", starts the conversation again by itself, and
+  its later texts arrive. The text given up is not sent again by itself.
+  Test: `two_first_contacts_to_an_offline_recipient_both_establish_in_either_key_order`
+  (`crates/mobile-ffi/src/tests/first_contact.rs`). The longer the
+  lifetime, the more such first contacts one absence can collect.
+- **A first message is also refused if the recipient's phone replaced its
+  keys twice before the message reached it**, for example when it was held
+  back on the way. The sender's phone then does the same: "not delivered",
+  and the conversation starts again from the new keys. Test:
+  `a_handshake_past_its_grace_is_refused_and_the_initiator_starts_again`.
+- **The limits fill sooner.** Envelopes stay longer, so more of them wait at
+  once: for phones that stay offline, and for keys nobody reads. A mailbox
+  holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
+  at most `--max-total-bytes` (1 GiB by default). When either is reached,
+  new envelopes are refused (FULL); the sender's phone keeps the text and
+  tries again after a wait that grows. Whoever fills the relay-wide cap on
+  purpose (section 8) holds it for the whole lifetime, not 7 days.
+- **Metadata stays longer.** While an envelope waits, the server's disk
+  holds its recipient and sender keys, its size and the time it arrived
+  (section 1): with 30 days, up to 30 days instead of 7.
+- **A cancelled text can still arrive for the whole lifetime.** A text its
+  sender cancels after the relay accepted it stays in the recipient's
+  mailbox: only the recipient (and the server's operator) can delete it. If
+  the recipient comes online within the lifetime, the phone accepts it;
+  the sender's chat keeps showing it as cancelled. Test:
+  `a_cancelled_transmitted_text_may_still_arrive`.
+- **Changing the lifetime needs a restart, and raising it can bring
+  envelopes back.** With `--db`, an envelope past the lifetime is deleted
+  from the file when its mailbox is next sent to or read, when the
+  relay-wide cap makes the relay drop expired envelopes everywhere (at most
+  once a minute), or when the file is loaded at start. Loading keeps every
+  envelope younger than the new lifetime, counted from the time stored with
+  it (`Disk::load` in `crates/relay/src/disk.rs`). So after raising the
+  lifetime, envelopes that were already past the old one but not yet
+  deleted from the file are delivered after all. Lowering it deletes at the
+  restart every envelope older than the new lifetime.

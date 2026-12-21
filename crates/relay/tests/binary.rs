@@ -150,6 +150,62 @@ fn with_keys_the_relay_serves_v2_and_refuses_the_insecure_flag_beside_them() {
     }
 }
 
+/// `--ttl-secs 2592000` gives envelopes thirty days. A relay loads its
+/// database dropping the envelopes older than its lifetime, by the time
+/// stored with each (`crate::disk`): of an envelope stored 30 days less an
+/// hour ago and one stored 30 days and an hour ago, a relay started with it
+/// serves the first and not the second (dropping it from the file), and one
+/// started afterwards without the flag (7 days) drops the first too. A value
+/// that is not a number of seconds stops the relay before it starts.
+#[test]
+fn ttl_secs_2592000_keeps_envelopes_thirty_days() {
+    const HOUR_MS: u64 = 3600 * 1000;
+    const THIRTY_DAYS_MS: u64 = 30 * 24 * HOUR_MS;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("relay.db");
+    let base = ["--listen", "127.0.0.1:0", INSECURE, "--db", path(&db)];
+
+    let (relay, line) = listening(&base);
+    let mut c = Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+    c.send([2; 32], b"younger".to_vec()).unwrap();
+    c.send([2; 32], b"older".to_vec()).unwrap();
+    drop(c);
+    drop(relay);
+
+    // Their stored times, moved back.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for (bytes, age_ms) in [("younger", THIRTY_DAYS_MS - HOUR_MS), ("older", THIRTY_DAYS_MS + HOUR_MS)] {
+        let moved = conn
+            .execute(
+                "UPDATE envelopes SET stored_at_ms = ?1 WHERE bytes = ?2",
+                rusqlite::params![(now_ms - age_ms) as i64, bytes.as_bytes()],
+            )
+            .unwrap();
+        assert_eq!(moved, 1, "{bytes}");
+    }
+    drop(conn);
+
+    let served = |extra: &[&str]| {
+        let args: Vec<&str> = base.iter().chain(extra).copied().collect();
+        let (relay, line) = listening(&args);
+        let mut c = Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+        let items = c.fetch([2; 32], 10).unwrap();
+        drop(relay);
+        items.into_iter().map(|(_, e)| e).collect::<Vec<_>>()
+    };
+    assert_eq!(served(&["--ttl-secs", "2592000"]), [b"younger".to_vec()]);
+    assert!(served(&[]).is_empty(), "past 7 days, the default: dropped");
+
+    let (code, stderr) = exited(&["--listen", "127.0.0.1:0", INSECURE, "--ttl-secs", "30d"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("bad argument --ttl-secs"), "{stderr}");
+    assert!(!stderr.contains("listening on"), "{stderr}");
+}
+
 /// The refusal comes before the key file is read and before the port is
 /// bound: with a key file that does not exist, and on a port another
 /// listener already holds, the relay still answers with the refusal (exit

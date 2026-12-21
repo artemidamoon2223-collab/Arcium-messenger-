@@ -583,3 +583,30 @@ fn an_unreadable_chat_record_does_not_end_the_pass_when_a_conflict_is_found() {
 fn key_of(d: &Device) -> [u8; 32] {
     d.pk.as_slice().try_into().unwrap()
 }
+
+/// The bound by its number: after 7 failed first messages the next one is
+/// still tried, after 8 none is. The tests above count with
+/// `FAILED_FIRST_BOUND` itself, not with the number.
+#[test]
+fn the_bound_is_eight_failed_first_messages() {
+    assert_eq!(FAILED_FIRST_BOUND, 8);
+    let (bob, _) = peer_with_prekeys(66);
+    let alice = fresh_core(67);
+    alice.save_identity(Identity::generate()).unwrap();
+    recorded(&bob, &alice, 7);
+    let pair = record_of(&bob).current.id();
+    let alice_pk = alice.our_identity_pk().unwrap();
+
+    fail_first(&bob, 7, 7);
+    assert_eq!(counts(&bob, &alice_pk), [(pair, 7)]);
+    assert!(
+        matches!(bob.receive_message(7, forged_first()), Err(CoreError::Crypto { .. })),
+        "after 7 failures the eighth is still tried"
+    );
+    assert_eq!(counts(&bob, &alice_pk), [(pair, 8)]);
+    assert!(
+        matches!(bob.receive_message(7, forged_first()), Err(CoreError::StaleSignedPrekey)),
+        "after 8 failures nothing more is tried"
+    );
+    assert_eq!(counts(&bob, &alice_pk), [(pair, 8)]);
+}

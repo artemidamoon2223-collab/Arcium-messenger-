@@ -567,3 +567,59 @@ fn messages_of_forgotten_chains_are_noted_and_bounded() {
     assert_eq!(round(vec![forged(0)]), (1, 1), "now named");
     relay.stop();
 }
+
+/// A GONE names exactly the first 256 of the messages found beyond recall,
+/// in id order: of 300 such messages in one round, one message is
+/// published, the GONE naming the 256 least ids; none naming the first 255,
+/// 257 or 300 is committed.
+#[test]
+fn a_gone_message_names_the_first_256_ids_in_order() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = connected(&addr);
+    settle(&[&alice, &bob]);
+    let to_bob = crate::local_session_handle(bob.pk.clone()).unwrap();
+    let id = alice.send(&bob, "seen", "read by Bob");
+    let wire = alice
+        .core
+        .pending_outgoing(to_bob)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.message_id == id)
+        .expect("pending")
+        .wire;
+    let r = alice.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    // As `altered_copies`, keeping each copy's message id.
+    let sender = alice.core.our_identity_pk().unwrap();
+    let mut ids = Vec::new();
+    for i in 1..=300u32 {
+        let mut w = wire.clone();
+        let len = w.len();
+        let tail = u32::from_be_bytes(w[len - 4..].try_into().unwrap()) ^ i;
+        w[len - 4..].copy_from_slice(&tail.to_be_bytes());
+        ids.push(core_protocol::messaging::message_id(&w));
+        inject(&addr, &bob, Envelope::Message { sender, wire: w }.encode());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 300, "distinct copies");
+
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.dropped, r.published), (300, 1), "{r:?}");
+    let alice_key: [u8; 32] = alice.pk.as_slice().try_into().unwrap();
+    let committed = |named: &[[u8; 32]]| {
+        bob.core
+            .prior_send(&alice_key, &client_id::gone(named, 0))
+            .unwrap()
+            .is_some()
+    };
+    assert!(committed(&ids[..256]), "the GONE names the first 256 ids in order");
+    for n in [255, 257, 300] {
+        assert!(!committed(&ids[..n]), "no GONE names the first {n}");
+    }
+    relay.stop();
+}

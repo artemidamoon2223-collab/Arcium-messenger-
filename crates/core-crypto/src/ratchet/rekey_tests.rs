@@ -1981,3 +1981,21 @@ fn the_sketchs_network_on_the_real_ratchet() {
         assert!(epoch >= 2, "calm network, seed {seed}: {epoch} switches");
     }
 }
+
+/// Overdue at three unanswered offers and also past them: after a fourth
+/// offer without an answer, with the peer heard after it, the mark is set.
+/// Only the state after the fourth offer is checked; three offers are
+/// `the_rekey_is_overdue_after_three_unanswered_offers_once_the_peer_is_heard`.
+#[test]
+fn the_rekey_stays_overdue_after_a_fourth_unanswered_offer() {
+    let (mut a, mut b) = established();
+    let t = T0 + WEEK;
+    for i in 0..4 {
+        let _ = a.encrypt_offer(b"o", &AD, t + i * DAY).unwrap();
+    }
+    assert_eq!(ini(&a).offers_unanswered, 4);
+    let (h, c) = b.encrypt(b"here", &AD).unwrap();
+    a.decrypt(&h, &c, &AD).unwrap();
+    assert!(ini(&a).peer_heard);
+    assert!(a.rekey_overdue(), "four offers and the peer heard");
+}

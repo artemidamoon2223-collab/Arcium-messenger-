@@ -2451,3 +2451,58 @@ mod merge_tests {
         assert_eq!(into.errors.len(), 2);
     }
 }
+
+#[cfg(test)]
+mod meta_write_tests {
+    use super::*;
+    use crate::{ArciumCore, Identity};
+
+    type Row = (Vec<u8>, Vec<u8>, Vec<u8>);
+
+    /// Every row of the store's file: name hash, encrypted name, value.
+    fn rows(path: &str) -> Vec<Row> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn.prepare("SELECT k, ek, v FROM kv ORDER BY k").unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        rows
+    }
+
+    /// A chat record whose meta does not change is not written again:
+    /// neither alone nor beside a record written in the same
+    /// transaction (`write_meta_and` with `also`). Every write of a record
+    /// stores a new ciphertext, so a record written again shows in the file
+    /// even when its value is the same.
+    #[test]
+    fn an_unchanged_meta_is_not_written_again() {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let path = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        let core = ArciumCore::new(path("me"), vec![0x41; 32]).unwrap();
+        core.save_identity(Identity::generate()).unwrap();
+        let other = ArciumCore::new(path("peer"), vec![0x42; 32]).unwrap();
+        other.save_identity(Identity::generate()).unwrap();
+        let peer = peer_key(&core.add_contact(other.contact_card().unwrap()).unwrap()).unwrap();
+        let net = NetworkMessenger::new(core, "127.0.0.1:1".into(), 5_000, 1_000);
+        let same = |m: &mut Meta| m.name = "peer".into();
+        assert!(net.write_meta(&peer, same).unwrap());
+        let db = path("me");
+
+        let before = rows(&db);
+        assert!(net.write_meta(&peer, same).unwrap());
+        assert_eq!(rows(&db), before, "nothing written for an unchanged meta");
+
+        assert!(net
+            .write_meta_and(&peer, same, Some(("test/beside".into(), &b"x"[..])))
+            .unwrap());
+        let after = rows(&db);
+        assert_eq!(after.iter().filter(|r| !before.contains(r)).count(), 1, "one record written");
+        assert!(before.iter().all(|r| after.contains(r)), "the unchanged meta was not written again");
+
+        // Control: a changed meta is written.
+        assert!(net.write_meta(&peer, |m| m.name = "other".into()).unwrap());
+        assert_ne!(rows(&db), after);
+    }
+}

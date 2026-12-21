@@ -2491,4 +2491,117 @@ mod tests {
         assert_eq!(s.bundles[&[2u8; 32]], vec![4; MAX_BUNDLE]);
         assert!(!s.bundles.contains_key(&[3u8; 32]));
     }
+
+    /// The default limits by their numbers, and the default configuration,
+    /// which `arcium-relay` starts from, takes them.
+    #[test]
+    fn the_default_limits_by_their_numbers() {
+        assert_eq!(DEFAULT_MAX_CONNECTIONS, 1024);
+        assert_eq!(DEFAULT_MAX_CONNECTIONS_PER_ADDRESS, 32);
+        assert_eq!(DEFAULT_MAX_TOTAL_BYTES, 1_073_741_824);
+        assert_eq!(DEFAULT_MAX_MAILBOX, 4096);
+        assert_eq!(IDLE_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(SWEEP_INTERVAL, Duration::from_secs(60));
+        assert_eq!(ACCEPT_RETRY, Duration::from_millis(50));
+        assert_eq!(MAX_FRAME, 1_048_576);
+        assert_eq!(MAX_ENVELOPE, 65_536);
+        let c = RelayConfig::default();
+        assert_eq!(c.max_connections, DEFAULT_MAX_CONNECTIONS);
+        assert_eq!(c.max_connections_per_address, DEFAULT_MAX_CONNECTIONS_PER_ADDRESS);
+        assert_eq!(c.max_total_bytes, DEFAULT_MAX_TOTAL_BYTES);
+        assert_eq!(c.max_mailbox, DEFAULT_MAX_MAILBOX);
+        assert_eq!(c.ttl, Duration::from_secs(604_800));
+        assert_eq!(c.handshake_timeout, Duration::from_secs(10));
+    }
+
+    /// The relay-wide connection limit by itself: with a large
+    /// limit per address, connections from different addresses are
+    /// admitted up to the total and not one more.
+    #[test]
+    fn the_total_connection_limit_holds_across_addresses() {
+        let config = RelayConfig {
+            max_connections: 3,
+            max_connections_per_address: 100,
+            ..RelayConfig::default()
+        };
+        let ip = |i: u8| Some(IpAddr::from([10, 0, 0, i]));
+        let mut open = Open::default();
+        for i in 1..=3 {
+            assert!(open.admit(ip(i), &config), "connection {i}");
+        }
+        assert!(!open.admit(ip(4), &config), "a fourth, from a fourth address");
+        assert_eq!(open.total, 3);
+        open.release(ip(1));
+        assert!(open.admit(ip(4), &config), "a freed slot is usable again");
+    }
+
+    /// Once the last connection from an address is closed, the address has
+    /// no entry left in the table.
+    #[test]
+    fn an_address_whose_last_connection_closed_leaves_the_table() {
+        let config = RelayConfig::default();
+        let a = IpAddr::from([10, 0, 0, 1]);
+        let mut open = Open::default();
+        assert!(open.admit(Some(a), &config));
+        assert!(open.admit(Some(a), &config));
+        open.release(Some(a));
+        assert_eq!(open.per_address.get(&a), Some(&1));
+        open.release(Some(a));
+        assert!(open.per_address.is_empty(), "{:?}", open.per_address);
+        assert_eq!(open.total, 0);
+    }
+
+    /// The second relay-wide sweep waits the whole interval: it
+    /// does not run 59,999 ms after the first, and runs 60,000 ms after it.
+    #[test]
+    fn the_second_sweep_runs_60_s_after_the_first_and_not_before() {
+        let mut s = State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        };
+        let ttl = Duration::from_secs(5);
+        let t0 = Instant::now();
+        s.sweep_expired(t0, ttl, &|_| {});
+        assert_eq!(s.last_sweep, Some(t0));
+        s.sweep_expired(t0 + Duration::from_millis(59_999), ttl, &|_| {});
+        assert_eq!(s.last_sweep, Some(t0), "59,999 ms later: no second sweep");
+        let later = t0 + Duration::from_millis(60_000);
+        s.sweep_expired(later, ttl, &|_| {});
+        assert_eq!(s.last_sweep, Some(later), "60,000 ms later: the second sweep");
+    }
+
+    /// With the relay-wide byte cap reached, a SEND of bytes already stored
+    /// is still answered OK and adds nothing; a new envelope is
+    /// refused.
+    #[test]
+    fn a_duplicate_at_the_byte_cap_is_accepted_and_adds_nothing() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: 10,
+            ..RelayConfig::default()
+        };
+        let send = |to: u8, len: usize| {
+            handle(
+                Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![to; len],
+                },
+                &state,
+                &config,
+            )
+            .unwrap()
+        };
+        assert_eq!(send(1, 10), Response::Ok);
+        assert_eq!(state.lock().unwrap().total_bytes, 10, "at the cap");
+        assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "control: a new envelope is refused");
+        assert_eq!(send(1, 10), Response::Ok, "the same bytes again");
+        let s = state.lock().unwrap();
+        assert_eq!(s.total_bytes, 10);
+        assert_eq!(s.mailboxes[&[1u8; 32]].len(), 1);
+    }
 }

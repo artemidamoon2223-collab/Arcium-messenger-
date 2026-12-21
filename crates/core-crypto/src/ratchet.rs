@@ -2198,4 +2198,12 @@ mod tests {
         assert_eq!(log[0][..32], new_rk[..]);
         assert_eq!(log[0][32..], new_ck[..]);
     }
+
+    /// The far-skip limit by its number. The test above walks
+    /// `MAX_FAR_SKIP` positions counted with the constant itself, not with
+    /// the number.
+    #[test]
+    fn a_far_skip_reaches_at_most_100_000_positions() {
+        assert_eq!(MAX_FAR_SKIP, 100_000);
+    }
 }

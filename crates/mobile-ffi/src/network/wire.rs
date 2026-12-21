@@ -930,4 +930,28 @@ mod tests {
         );
         assert_eq!(*Payload::Rekey.encode().unwrap(), framed(9, 0, &[], 138));
     }
+
+    /// The limit by its number: a RECEIPT or a GONE of 256
+    /// distinct ids reads back, one of 257 does not.
+    #[test]
+    fn a_receipt_or_gone_names_at_most_256_ids() {
+        assert_eq!(MAX_RECEIPT_IDS, 256);
+        let ids = |n: u16| -> Vec<[u8; 32]> {
+            (0..n)
+                .map(|i| {
+                    let mut id = [0x5A; 32];
+                    id[..2].copy_from_slice(&i.to_be_bytes());
+                    id
+                })
+                .collect()
+        };
+        for p in [Payload::Receipt(ids(256)), Payload::Gone(ids(256))] {
+            let bytes = p.encode().unwrap();
+            assert_eq!(Payload::decode(&bytes), Some(p));
+        }
+        for p in [Payload::Receipt(ids(257)), Payload::Gone(ids(257))] {
+            let bytes = p.encode().unwrap();
+            assert_eq!(Payload::decode(&bytes), None, "{p:?}");
+        }
+    }
 }

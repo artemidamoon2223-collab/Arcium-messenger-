@@ -986,3 +986,36 @@ fn a_restart_on_a_refusal_raises_no_banner() {
     assert!(!c.identity_mismatch && !c.handshake_refused && !c.peer_reset, "{c:?}");
     relay.stop();
 }
+
+/// A refusal queued in a round whose budget is spent is not sent in that
+/// round, and is sent in the next: the refused writer's
+/// handshake comes again, as a retransmission does, in a round of Bob's
+/// with no budget left.
+#[test]
+fn a_refusal_past_the_rounds_budget_goes_out_in_the_next_round() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, writers) = offline_recipient(&addr, 2, true);
+    let carol = writers
+        .iter()
+        .find(|w| session(&bob, w) != ChatSessionState::Established)
+        .unwrap();
+    assert_eq!(refusals_for(&relay, carol), 0, "control: none sent yet");
+    let env = Envelope::Handshake {
+        sender: key(carol),
+        handshake: handshake_of(carol, &bob).unwrap(),
+    }
+    .encode();
+    inject(&addr, &bob, env);
+
+    bob.net.set_limits(Duration::from_secs(30), Duration::ZERO, Duration::from_secs(300));
+    let r = bob.net.sync();
+    assert!(r.errors.iter().any(|e| e.contains("handshake refused")), "a refusal is owed: {:?}", r.errors);
+    assert_eq!(refusals_for(&relay, carol), 0, "not sent past the budget");
+
+    bob.net.set_limits(Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(300));
+    let r = bob.net.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(refusals_for(&relay, carol), 1, "sent in the next round");
+    relay.stop();
+}

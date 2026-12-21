@@ -816,3 +816,34 @@ fn a_relay_that_breaks_paging_ends_the_round() {
         assert_eq!((r.accepted, r.dropped), (0, 0), "{want}: nothing deleted");
     }
 }
+
+/// The scan's bounds by their numbers: a pass considers at most 4096
+/// envelopes, in at most 274 pages, and a page of fewer than 15 ends it.
+/// The tests above count mostly with the constants themselves; some would
+/// still pass with other values (a changed `MIN_PAGE`, for one).
+#[test]
+fn a_pass_reads_at_most_4096_envelopes_in_274_pages_of_at_least_15() {
+    assert_eq!(MAX_SCAN_ENVELOPES, 4096);
+    assert_eq!(MAX_SCAN_PAGES, 274);
+    assert_eq!(MIN_PAGE, 15);
+    assert_eq!(relay::protocol::DEFAULT_MAX_MAILBOX, 4096);
+}
+
+/// A first page of 14 envelopes ends the handshake pass; one of 15 promises
+/// more, and the pass asks for the next page (empty here). The
+/// message pass then reads up to where the handshake pass reached: one
+/// page either way. So 2 requests a round with 14, 3 with 15.
+#[test]
+fn a_page_of_14_ends_a_pass_and_a_page_of_15_does_not() {
+    let w = big_world();
+    for (n, requests) in [(14u64, 2usize), (15, 3)] {
+        let (addr, fetches) = fake_relay(move |after| if after == 0 { junk(1, n) } else { Vec::new() });
+        let r = w.bob_on(&addr).sync();
+        assert!(r.errors.is_empty(), "{n}: {:?}", r.errors);
+        assert_eq!(
+            fetches.load(std::sync::atomic::Ordering::SeqCst),
+            requests,
+            "a first page of {n}"
+        );
+    }
+}

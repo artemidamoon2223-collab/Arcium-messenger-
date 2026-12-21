@@ -2514,6 +2514,60 @@ mod tests {
         assert_eq!(c.handshake_timeout, Duration::from_secs(10));
     }
 
+    const DAY: u64 = 24 * 3600;
+
+    /// A relay whose envelope lifetime is thirty days (`arcium-relay
+    /// --ttl-secs 2592000`, `docs/RELAY-DEPLOY.md`) serves an envelope 29
+    /// days old, and drops one 30 days old instead of serving it, with its
+    /// bytes. At the boundary, at times the test sets: an envelope expires
+    /// at exactly the lifetime, not a millisecond before.
+    #[test]
+    fn a_thirty_day_lifetime_serves_an_envelope_29_days_old_and_not_one_30_days_old() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            ttl: Duration::from_secs(2_592_000),
+            ..RelayConfig::default()
+        };
+        assert_eq!(config.ttl, Duration::from_secs(30 * DAY));
+        let run = |req: Request| handle(req, &state, &config).unwrap();
+        let send = |fill: u8| {
+            run(Request::Send {
+                recipient: [1; 32],
+                envelope: vec![fill; 4],
+            })
+        };
+        let fetch = || match run(Request::Fetch {
+            recipient: [1; 32],
+            max: MAX_FETCH,
+        }) {
+            Response::Items(items) => items.into_iter().map(|(_, e)| e[0]).collect::<Vec<u8>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(send(1), Response::Ok);
+        age_all(&state, DAY);
+        assert_eq!(send(2), Response::Ok);
+        age_all(&state, 28 * DAY);
+        assert_eq!(fetch(), [1, 2], "29 and 28 days old: both served");
+        age_all(&state, DAY);
+        assert_eq!(fetch(), [2], "30 days old: dropped, not served; 29 days old: served");
+        assert_eq!(state.lock().unwrap().total_bytes, 4, "the dropped envelope's bytes are free");
+
+        let mut s = state.lock().unwrap();
+        let m = s.mailboxes.get_mut(&[1u8; 32]).unwrap();
+        let at = m.entries.values().next().unwrap().at;
+        let lifetime = Duration::from_secs(30 * DAY);
+        assert!(
+            expire(m, at + lifetime - Duration::from_millis(1), config.ttl).is_empty(),
+            "a millisecond short of 30 days: kept"
+        );
+        assert_eq!(expire(m, at + lifetime, config.ttl).len(), 1, "30 days to the instant: expired");
+        assert_eq!(m.len(), 0);
+    }
+
     /// The relay-wide connection limit by itself: with a large
     /// limit per address, connections from different addresses are
     /// admitted up to the total and not one more.

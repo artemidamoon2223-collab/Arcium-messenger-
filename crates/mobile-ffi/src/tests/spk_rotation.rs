@@ -156,6 +156,55 @@ fn an_offline_device_rotates_first_and_answers_the_handshakes_waiting_for_it() {
     relay.stop();
 }
 
+/// Thirty days: the envelope lifetime a relay can be started with
+/// (`--ttl-secs 2592000`, `docs/RELAY-DEPLOY.md`), more than four periods.
+const THIRTY_DAYS: u64 = 30 * 24 * 60 * 60;
+
+/// Bob was offline for thirty days, and Alice's first message waited on the
+/// relay all that time, built from the bundle he published before he left.
+/// Her device kept making rounds meanwhile: they add nothing to his mailbox
+/// and do not give the text up. A
+/// device that makes no round does not rotate, and a round rotates once, so
+/// however long the absence, the pair of that bundle is the previous one in
+/// his first round back: that round opens the message, and Alice reads
+/// `Delivered`. Both clocks move; the relay here does not age its envelopes
+/// (its lifetime is the relay's own test, `relay::server`).
+#[test]
+fn a_first_message_that_waited_thirty_days_is_opened_in_the_first_round_back() {
+    assert!(THIRTY_DAYS > 4 * P, "longer than the previous pair would last if absence rotated");
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = (Device::new(&addr, 1), Device::new(&addr, 2));
+    alice.net.set_now(Some(T0));
+    bob.net.set_now(Some(T0));
+    meet(&alice, &bob);
+    round(&[&bob]);
+    let before = served_spk(&addr, &bob);
+    assert_eq!(current(&bob), before);
+    say(&alice, &bob, "a1", "thirty days ago");
+    round(&[&alice]);
+    let waited = relay.stored(&key(&bob));
+    assert_eq!(waiting(&relay, &bob).0, 1, "Alice's handshake waits");
+
+    for days in [10, 20, 30] {
+        alice.net.set_now(Some(T0 + days * 24 * 60 * 60));
+        round(&[&alice]);
+        assert!(chat(&alice, &bob).contains(&(true, S::Transmitted, "thirty days ago".into())), "day {days}");
+    }
+    assert_eq!(relay.stored(&key(&bob)), waited, "what waits is what she sent thirty days ago");
+    assert_eq!(served_spk(&addr, &bob), before, "an absent device rotated nothing");
+
+    bob.net.set_now(Some(T0 + THIRTY_DAYS));
+    round(&[&bob]);
+    assert_ne!(current(&bob), before, "rotated in that round");
+    assert_eq!(session(&bob, &alice), ChatSessionState::Established);
+    assert!(chat(&bob, &alice).contains(&(false, S::Received, "thirty days ago".into())));
+    assert_eq!(served_spk(&addr, &bob), current(&bob), "the relay serves the new key");
+    rounds(&[&alice, &bob, &alice], 2);
+    assert!(chat(&alice, &bob).contains(&(true, S::Delivered, "thirty days ago".into())));
+    relay.stop();
+}
+
 /// A rotation whose bundle the relay never accepted: the new key does not
 /// age, so after any absence the previous key, which the relay kept
 /// serving, still answers.

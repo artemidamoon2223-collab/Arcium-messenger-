@@ -138,10 +138,11 @@ internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt): Boolean =
  *
  * A text recorded after the window's newest page was read (by a sync round,
  * or by the window's own later page reads) makes the conversation's newest
- * entry differ from the window's: nothing is marked, and the next reload,
- * which shows it, marks. One recorded between the conversation read and
- * [markSeen] is still marked; only a mark bounded to a seq in Rust would
- * close that.
+ * entry differ from the window's: nothing is marked. The next reload (the
+ * round or send that recorded the text changes `MessengerService.revision`)
+ * shows it, and marks if these rules then hold. One recorded between the
+ * conversation read and [markSeen] is still marked; a mark bounded to a seq
+ * in Rust would close that.
  */
 internal fun readConversation(
     window: Int,

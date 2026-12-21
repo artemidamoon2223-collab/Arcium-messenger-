@@ -119,8 +119,8 @@ internal fun loadWindow(count: Int, fetch: (before: ULong?, limit: UInt) -> List
  * seen, so they are the newest [unread] incoming entries of the history, and
  * [entries] holds them all exactly when it holds at least [unread] incoming
  * entries. A window that reached the beginning of the history holds every
- * entry, so this is then true as well, unless an entry arrived after the
- * window was read.
+ * entry, so this is then true as well. This holds when [entries] and
+ * [unread] describe the same history: [readConversation] checks that too.
  */
 internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt): Boolean =
     entries.count { !it.outgoing }.toUInt() >= unread
@@ -128,25 +128,36 @@ internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt): Boolean =
 /**
  * Reads the newest [window] entries with [fetch] and the conversation with
  * [conversation], and marks the conversation seen with [markSeen] only when
- * [visible] (the app is on screen) and the window shows every unread
- * incoming entry ([showsAllUnread]). `mark_seen` marks everything up to the
- * newest entry: while some unread text is outside the window, nothing is
- * marked, and the contact list keeps counting it until "load earlier" brings
- * it into the window. Returns the conversation as it stands after the mark.
+ * the window shows every unread incoming entry ([showsAllUnread]), the
+ * conversation's newest entry is the window's newest, and [visible] (the app
+ * is on screen, read just before the mark). `mark_seen` marks everything up
+ * to the newest entry: while some unread text is outside the window, nothing
+ * is marked, and the contact list keeps counting it until "load earlier"
+ * brings it into the window. Returns the conversation as it stands after the
+ * mark.
+ *
+ * A text recorded after the window's newest page was read (by a sync round,
+ * or by the window's own later page reads) makes the conversation's newest
+ * entry differ from the window's: nothing is marked, and the next reload,
+ * which shows it, marks. One recorded between the conversation read and
+ * [markSeen] is still marked; only a mark bounded to a seq in Rust would
+ * close that.
  */
 internal fun readConversation(
     window: Int,
-    visible: Boolean,
+    visible: () -> Boolean,
     fetch: (before: ULong?, limit: UInt) -> List<ChatEntry>,
     conversation: () -> Conversation,
     markSeen: () -> Unit,
 ): Pair<Conversation, List<ChatEntry>> {
     val entries = loadWindow(window, fetch)
     val read = conversation()
+    if (read.last?.seq != entries.lastOrNull()?.seq) return read to entries
+    if (!showsAllUnread(entries, read.unread)) return read to entries
     // Only while the app is on screen: a chat left open in the background
     // must not mark texts seen that nobody saw. Returning to the app
     // reloads, and marks them then.
-    if (!visible || !showsAllUnread(entries, read.unread)) return read to entries
+    if (!visible()) return read to entries
     markSeen()
     return conversation() to entries
 }
@@ -214,7 +225,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
             val (conversation, entries) = service.call { m ->
                 readConversation(
                     window,
-                    service.visible.value,
+                    visible = { service.visible.value },
                     fetch = { before, limit -> m.chatEntriesPage(peer, before, limit) },
                     conversation = { m.conversation(peer) },
                     markSeen = { m.markSeen(peer) },

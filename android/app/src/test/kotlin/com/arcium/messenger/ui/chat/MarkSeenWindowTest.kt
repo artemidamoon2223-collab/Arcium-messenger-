@@ -14,7 +14,8 @@ import uniffi.arcium_core.Conversation
  * An open chat marked the whole history seen after showing only the newest
  * [PAGE] entries, so unread texts above the window lost their count in the
  * contact list. [readConversation] now marks only when the window holds
- * every unread incoming entry. The fake answers as `network/chat.rs` does:
+ * every unread incoming entry, nothing arrived after the window was read,
+ * and the app is still on screen. The fake answers as `network/chat.rs` does:
  * `chat_entries_page` as in [LoadWindowTest], `unread` counts the incoming
  * entries after the last one seen, `mark_seen` marks up to the newest entry.
  */
@@ -54,7 +55,7 @@ class MarkSeenWindowTest {
 
         /** One reload of the chat screen showing the newest [window] entries. */
         fun reload(window: Int, visible: Boolean = true): Pair<Conversation, List<ChatEntry>> =
-            readConversation(window, visible, this::page, this::conversation, this::markSeen)
+            readConversation(window, { visible }, this::page, this::conversation, this::markSeen)
     }
 
     @Test
@@ -130,7 +131,7 @@ class MarkSeenWindowTest {
         chat.add(10, outgoing = false)
         val (shown, entries) = readConversation(
             PAGE,
-            true,
+            { true },
             chat::page,
             conversation = {
                 if (chat.entries.size == 10) chat.add(1, outgoing = false)
@@ -142,6 +143,77 @@ class MarkSeenWindowTest {
         assertEquals(10, entries.size)
         assertEquals(0, chat.marks)
         assertEquals(11u, shown.unread)
+    }
+
+    @Test
+    fun aTextThatArrivesWhileTheWindowHasRoomToSpareIsNotMarkedUntilShown() {
+        val chat = FakeChat()
+        chat.add(99, outgoing = false)
+        chat.markSeen()
+        chat.marks = 0
+        chat.add(1, outgoing = false)
+        val (shown, entries) = readConversation(
+            PAGE,
+            { true },
+            chat::page,
+            conversation = {
+                if (chat.entries.size == 100) chat.add(1, outgoing = false)
+                chat.conversation()
+            },
+            markSeen = chat::markSeen,
+        )
+        assertEquals("the window holds 50 incoming, more than the 2 unread", 100uL, entries.last().seq)
+        assertEquals(0, chat.marks)
+        assertEquals(2u, shown.unread)
+
+        val (after, now) = chat.reload(PAGE)
+        assertEquals(101uL, now.last().seq)
+        assertEquals(1, chat.marks)
+        assertEquals(0u, after.unread)
+    }
+
+    @Test
+    fun aTextRecordedWhileAnOlderPageIsReadIsNotMarked() {
+        val chat = FakeChat()
+        chat.add(299, outgoing = false)
+        chat.markSeen()
+        chat.marks = 0
+        chat.add(1, outgoing = false)
+        var pages = 0
+        val (shown, entries) = readConversation(
+            250,
+            { true },
+            fetch = { before, limit ->
+                if (++pages == 2) chat.add(1, outgoing = false)
+                chat.page(before, limit)
+            },
+            conversation = chat::conversation,
+            markSeen = chat::markSeen,
+        )
+        assertEquals(2, pages)
+        assertEquals(250, entries.size)
+        assertEquals(300uL, entries.last().seq)
+        assertEquals(0, chat.marks)
+        assertEquals(2u, shown.unread)
+    }
+
+    @Test
+    fun leavingTheAppWhileTheWindowIsReadMarksNothing() {
+        val chat = FakeChat()
+        chat.add(10, outgoing = false)
+        var onScreen = true
+        val (shown, _) = readConversation(
+            PAGE,
+            { onScreen },
+            fetch = { before, limit ->
+                onScreen = false
+                chat.page(before, limit)
+            },
+            conversation = chat::conversation,
+            markSeen = chat::markSeen,
+        )
+        assertEquals(0, chat.marks)
+        assertEquals(10u, shown.unread)
     }
 
     @Test

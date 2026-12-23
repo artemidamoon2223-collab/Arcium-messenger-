@@ -1,8 +1,9 @@
 //! How the `arcium-relay` binary starts (tracker R-58): it serves
 //! `RELAY_PROTOCOL_V1` (no TLS, no authentication) only when told to with
 //! `--insecure-dev-only`, serves `RELAY_PROTOCOL_V2` with `--keys`, and
-//! refuses to start with neither or with both. And that it serves whether or
-//! not anyone reads its log. The binary itself is run, on loopback.
+//! refuses to start with neither or with both. And that it goes on serving
+//! when its log cannot be written and when the system refuses it a thread.
+//! The binary itself is run, on loopback.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;

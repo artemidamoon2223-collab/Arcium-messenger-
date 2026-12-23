@@ -90,13 +90,16 @@
 //! # Failures inside the relay
 //!
 //! A connection gives its place under both limits back however it ends, also
-//! when its thread panics ([`Place`]). A line that cannot be written to
-//! stderr (a full disk, a reader that is gone) is dropped: it never stops a
-//! request, a connection or the accept loop ([`say`]). A thread that panics
+//! when its thread panics (`Place`). A line that cannot be written to
+//! stderr (a full disk, a reader that is gone) is dropped, and stops no
+//! request, no connection and not the accept loop (`say`). A reader that
+//! holds the other end of a pipe and does not read it is another matter: once
+//! the pipe is full the write waits, and with [`RelayConfig::log`] the whole
+//! relay with it. A thread that panics
 //! while it holds the relay's state may leave that half changed, so nothing
 //! is served from it again: the accept loop ends at the next connection, and
-//! with it [`RelayHandle::wait`], after which the `arcium-relay` binary exits
-//! with code 1, so that a service manager starts it again. What was answered
+//! with it [`RelayHandle::wait`], whose exit code the `arcium-relay` binary
+//! ends with, so that a service manager starts it again. What was answered
 //! as stored is in the database by then, if there is one.
 
 // `eprintln!` panics when stderr cannot be written: `say` instead.
@@ -108,6 +111,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::ops::Bound;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -468,14 +472,15 @@ impl RelayHandle {
         self.state.lock().expect("relay state").canary_hits
     }
 
-    /// Blocks while the relay accepts connections. Returns when the accept
-    /// loop has ended, which without [`RelayHandle::stop`] it does only when
-    /// the relay can serve nothing more (the module documentation, "Failures
-    /// inside the relay"): the process should then exit.
-    pub fn wait(mut self) {
+    /// Blocks while the relay accepts connections. Returns only when the
+    /// relay can serve nothing more (the module documentation, "Failures
+    /// inside the relay"), with the code the process should then exit with: a
+    /// failure, which a service manager restarts on.
+    pub fn wait(mut self) -> ExitCode {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        ExitCode::FAILURE
     }
 
     /// Stops accepting, closes every open connection and waits for the
@@ -1024,8 +1029,8 @@ impl Session<'_> {
     }
 }
 
-/// One line on stderr, or none if it cannot be written: the relay does not
-/// depend on whoever reads its log.
+/// One line on stderr, or none if it cannot be written. A reader that holds
+/// a full pipe and does not read it still makes this wait.
 fn say(line: fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr(), "relay: {line}");
 }
@@ -2791,8 +2796,8 @@ mod tests {
     /// A thread panics holding the relay's state. The open connections'
     /// next requests panic in turn: each is closed, not left without an
     /// answer, and gives its place back. The next connection ends the accept
-    /// loop, so [`RelayHandle::wait`] returns (the binary then exits) and
-    /// nothing listens any more.
+    /// loop, so [`RelayHandle::wait`] returns a failure, which the binary
+    /// exits with, and nothing listens any more.
     #[test]
     fn after_a_panic_holding_the_state_connections_close_and_the_relay_ends() {
         let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
@@ -2824,10 +2829,10 @@ mod tests {
         let _ = TcpStream::connect(addr);
         let (ended, end) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            relay.wait();
-            let _ = ended.send(());
+            let _ = ended.send(relay.wait());
         });
-        end.recv_timeout(Duration::from_secs(10)).expect("the accept loop did not end");
+        let code = end.recv_timeout(Duration::from_secs(10)).expect("the accept loop did not end");
+        assert_eq!(code, ExitCode::FAILURE);
         assert!(TcpStream::connect(addr).is_err(), "nothing listens any more");
     }
 }

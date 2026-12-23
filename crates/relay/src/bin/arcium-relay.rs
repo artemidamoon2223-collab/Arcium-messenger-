@@ -33,6 +33,7 @@
 use std::io::Write;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use relay::address::RelayAddress;
@@ -44,7 +45,7 @@ use relay::server::{serve, serve_v2, RelayConfig};
 /// serve `RELAY_PROTOCOL_V1`.
 const INSECURE_FLAG: &str = "--insecure-dev-only";
 
-fn main() {
+fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("keygen") {
         args.next();
@@ -142,9 +143,9 @@ fn main() {
             handle.addr()
         ),
     };
-    handle.wait();
+    let code = handle.wait();
     let _ = writeln!(std::io::stderr(), "arcium-relay: no longer accepting connections, exiting");
-    std::process::exit(1);
+    code
 }
 
 /// `keygen --out FILE --address HOST:PORT`: writes new keys, prints the

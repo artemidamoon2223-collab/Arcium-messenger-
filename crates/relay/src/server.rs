@@ -80,17 +80,36 @@
 //! [`RelayConfig::max_connections_per_address`] from one IP address; one
 //! beyond either is closed at once. That bounds what one address can hold,
 //! not what many can. A closed connection releases both descriptors; when no
-//! descriptor is left, the accept loop waits instead of spinning. Log lines name keys by
+//! descriptor is left, the accept loop waits instead of spinning. A
+//! connection the system refuses a thread (a task limit of the service or
+//! its container below the connection limit, or no memory for a stack) is
+//! closed at once too, and the relay goes on accepting. Log lines name keys by
 //! their first four bytes, and never contain a challenge, an exported key or
 //! an AUTH tag.
+//!
+//! # Failures inside the relay
+//!
+//! A connection gives its place under both limits back however it ends, also
+//! when its thread panics ([`Place`]). A line that cannot be written to
+//! stderr (a full disk, a reader that is gone) is dropped: it never stops a
+//! request, a connection or the accept loop ([`say`]). A thread that panics
+//! while it holds the relay's state may leave that half changed, so nothing
+//! is served from it again: the accept loop ends at the next connection, and
+//! with it [`RelayHandle::wait`], after which the `arcium-relay` binary exits
+//! with code 1, so that a service manager starts it again. What was answered
+//! as stored is in the database by then, if there is one.
+
+// `eprintln!` panics when stderr cannot be written: `say` instead.
+#![deny(clippy::print_stderr)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -441,12 +460,22 @@ impl RelayHandle {
     /// Connections open now, as tracked for [`RelayHandle::stop`].
     #[cfg(test)]
     pub(crate) fn open_connections(&self) -> usize {
-        self.conns.lock().expect("conns").len()
+        lock(&self.conns).len()
     }
 
     /// How many stored envelopes contained [`RelayConfig::canary`].
     pub fn canary_hits(&self) -> u64 {
         self.state.lock().expect("relay state").canary_hits
+    }
+
+    /// Blocks while the relay accepts connections. Returns when the accept
+    /// loop has ended, which without [`RelayHandle::stop`] it does only when
+    /// the relay can serve nothing more (the module documentation, "Failures
+    /// inside the relay"): the process should then exit.
+    pub fn wait(mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 
     /// Stops accepting, closes every open connection and waits for the
@@ -455,7 +484,7 @@ impl RelayHandle {
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(self.addr); // unblock accept()
-        for (_, c) in self.conns.lock().expect("conns").drain() {
+        for (_, c) in lock(&self.conns).drain() {
             let _ = c.shutdown(Shutdown::Both);
         }
         if let Some(t) = self.thread.take() {
@@ -480,7 +509,7 @@ struct V2 {
 /// [`RelayConfig::db`], opens (or creates) that file and loads it first; an
 /// error there also starts nothing.
 pub fn serve(listener: TcpListener, config: RelayConfig) -> io::Result<RelayHandle> {
-    start(listener, config, None)
+    start(listener, config, None, spawn_thread)
 }
 
 /// Serves `RELAY_PROTOCOL_V2` on `listener` with `keys`: every connection is
@@ -499,10 +528,26 @@ pub fn serve_v2(listener: TcpListener, config: RelayConfig, keys: &RelayKeys) ->
         tls: crate::tls::server_config(key).map_err(io::Error::other)?,
         auth_sk: keys.auth_secret().clone(),
     };
-    start(listener, config, Some(Arc::new(v2)))
+    start(listener, config, Some(Arc::new(v2)), spawn_thread)
 }
 
-fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io::Result<RelayHandle> {
+/// What a connection's thread runs.
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Runs `work` on a thread of its own. An error, with `work` dropped, if the
+/// system refuses the thread; `std::thread::spawn` panics then.
+fn spawn_thread(work: Work) -> io::Result<()> {
+    std::thread::Builder::new().spawn(work).map(drop)
+}
+
+/// Starts the relay. `spawn` runs one connection's work: [`spawn_thread`],
+/// or in a test one that refuses.
+fn start(
+    listener: TcpListener,
+    config: RelayConfig,
+    v2: Option<Arc<V2>>,
+    spawn: impl Fn(Work) -> io::Result<()> + Send + 'static,
+) -> io::Result<RelayHandle> {
     if config.max_total_bytes < MAX_ENVELOPE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -578,10 +623,17 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
     let open: Arc<Mutex<Open>> = Arc::default();
     let thread = {
         let (stop, conns, state) = (stop.clone(), conns.clone(), state.clone());
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let mut next_id = 0u64;
+            let mut no_thread_said: Option<Instant> = None;
             for stream in listener.incoming() {
                 if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                // A thread panicked holding the state: every request would
+                // panic too. See "Failures inside the relay" above.
+                if state.is_poisoned() {
+                    say(format_args!("a request failed inside the relay: no longer accepting connections"));
                     break;
                 }
                 let stream = match stream {
@@ -596,35 +648,39 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
                 };
                 // Over a connection limit: closed at once, unanswered.
                 let ip = stream.peer_addr().map(|a| a.ip()).ok();
-                if !open.lock().expect("open").admit(ip, &config) {
+                if !lock(&open).admit(ip, &config) {
                     log(&config, || "connection refused: connection limit".to_string());
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;
                 }
-                let id = next_id;
+                let place = Place {
+                    id: next_id,
+                    ip,
+                    open: open.clone(),
+                    conns: conns.clone(),
+                };
                 next_id += 1;
                 // Untracked if no descriptor is left for the clone: it is
                 // still served, and ends on its own (close or read timeout).
                 if let Ok(c) = stream.try_clone() {
-                    conns.lock().expect("conns").insert(id, c);
+                    lock(&conns).insert(place.id, c);
                 }
-                let (state, config, stop, conns, v2, open) = (
-                    state.clone(),
-                    config.clone(),
-                    stop.clone(),
-                    conns.clone(),
-                    v2.clone(),
-                    open.clone(),
-                );
-                std::thread::spawn(move || {
+                let (state, config, stop, v2) = (state.clone(), config.clone(), stop.clone(), v2.clone());
+                let started = spawn(Box::new(move || {
+                    let _place = place;
                     connection(stream, &state, &config, &stop, v2.as_deref());
-                    // Release the clone with the connection, or every
-                    // connection would keep a descriptor until `stop`.
-                    conns.lock().expect("conns").remove(&id);
-                    open.lock().expect("open").release(ip);
-                });
+                }));
+                // The connection and its place went with the work. Said
+                // without `RelayConfig::log` too, but not for each one:
+                // whoever connects could fill the log.
+                if let Err(e) = started {
+                    if no_thread_said.is_none_or(|at| at.elapsed() >= NO_THREAD_INTERVAL) {
+                        no_thread_said = Some(Instant::now());
+                        say(format_args!("no thread for a connection, closing it: {e}"));
+                    }
+                }
             }
-        })
+        })?
     };
     Ok(RelayHandle {
         addr,
@@ -637,6 +693,9 @@ fn start(listener: TcpListener, config: RelayConfig, v2: Option<Arc<V2>>) -> io:
 
 /// How long the accept loop waits after a failed accept before the next.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+
+/// How often at most the relay says that it got no thread for a connection.
+const NO_THREAD_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How long a connection may wait on one read or one write.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -676,6 +735,33 @@ impl Open {
             }
         }
     }
+}
+
+/// The place of one admitted connection: its count in [`Open`] and the clone
+/// of its stream that [`RelayHandle::stop`] uses. Dropping it gives both
+/// back, or every connection would hold a descriptor and count against the
+/// limits until `stop`. It goes with the work of the connection's thread, so
+/// that is when the work returns, when it panics, and when it never got a
+/// thread.
+struct Place {
+    id: u64,
+    ip: Option<IpAddr>,
+    open: Arc<Mutex<Open>>,
+    conns: Arc<Mutex<HashMap<u64, TcpStream>>>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        lock(&self.conns).remove(&self.id);
+        lock(&self.open).release(self.ip);
+    }
+}
+
+/// Locks one of the two tables of connections, also after a thread panicked
+/// holding it: every holder makes one small change that is whole. Never for
+/// [`State`], which such a thread may leave half changed.
+fn lock<T>(table: &Mutex<T>) -> MutexGuard<'_, T> {
+    table.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn connection(
@@ -726,7 +812,7 @@ fn accept_v2(
     tls.sock.set_write_timeout(Some(IDLE_TIMEOUT)).ok()?;
     let mut challenge = [0u8; CHALLENGE_LEN];
     if let Err(e) = OsRng.try_fill_bytes(&mut challenge) {
-        eprintln!("relay: no randomness for a challenge, closing the connection: {e}");
+        say(format_args!("no randomness for a challenge, closing the connection: {e}"));
         return None;
     }
     let exporter = tls
@@ -849,7 +935,7 @@ fn requests(
                         // Not committed, so not answered: the client sees the
                         // connection close and retries, as after a lost answer.
                         Err(e) => {
-                            eprintln!("relay: request not stored, closing the connection: {e}");
+                            say(format_args!("request not stored, closing the connection: {e}"));
                             return;
                         }
                     },
@@ -938,10 +1024,16 @@ impl Session<'_> {
     }
 }
 
+/// One line on stderr, or none if it cannot be written: the relay does not
+/// depend on whoever reads its log.
+fn say(line: fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr(), "relay: {line}");
+}
+
 /// One log line, if [`RelayConfig::log`] is set.
 fn log(config: &RelayConfig, line: impl FnOnce() -> String) {
     if config.log {
-        eprintln!("relay: {}", line());
+        say(format_args!("{}", line()));
     }
 }
 
@@ -995,7 +1087,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
     let now = Instant::now();
     let log = |line: String| {
         if config.log {
-            eprintln!("relay: {line}");
+            say(format_args!("{line}"));
         }
     };
     Ok(match req {
@@ -1035,7 +1127,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             if let Some(canary) = &config.canary {
                 if !canary.is_empty() && envelope.windows(canary.len()).any(|w| w == canary) {
                     s.canary_hits += 1;
-                    eprintln!("relay: ALERT plaintext canary found in an envelope");
+                    say(format_args!("ALERT plaintext canary found in an envelope"));
                 }
             }
             // Hashed once on both paths: new bytes and stored ones.
@@ -2657,5 +2749,85 @@ mod tests {
         let s = state.lock().unwrap();
         assert_eq!(s.total_bytes, 10);
         assert_eq!(s.mailboxes[&[1u8; 32]].len(), 1);
+    }
+
+    /// The system refuses connections their threads (a task limit below the
+    /// connection limit): each is closed at once, also more of them than the
+    /// limits allow at a time, so each gave its place back; and the accept
+    /// loop goes on, so a connection that gets a thread again is served.
+    #[test]
+    fn a_connection_the_system_refuses_a_thread_is_closed_and_the_relay_goes_on() {
+        let refuse = Arc::new(AtomicBool::new(true));
+        let spawn = {
+            let refuse = refuse.clone();
+            move |work: Work| match refuse.load(Ordering::SeqCst) {
+                true => Err(io::ErrorKind::WouldBlock.into()),
+                false => spawn_thread(work),
+            }
+        };
+        let config = RelayConfig {
+            max_connections: 2,
+            max_connections_per_address: 2,
+            ..RelayConfig::default()
+        };
+        let relay = start(TcpListener::bind("127.0.0.1:0").unwrap(), config, None, spawn).unwrap();
+        for i in 0..5 {
+            let mut c = TcpStream::connect(relay.addr()).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            match c.read(&mut [0; 1]) {
+                Ok(0) => {}
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                other => panic!("connection {i} was not closed: {other:?}"),
+            }
+        }
+        assert_eq!(relay.open_connections(), 0);
+        refuse.store(false, Ordering::SeqCst);
+        let mut c = crate::client::Connection::connect(&relay.addr().to_string(), Duration::from_secs(10)).unwrap();
+        c.send([1; 32], vec![1]).unwrap();
+        assert_eq!(relay.stored(&[1; 32]).len(), 1);
+        relay.stop();
+    }
+
+    /// A thread panics holding the relay's state. The open connections'
+    /// next requests panic in turn: each is closed, not left without an
+    /// answer, and gives its place back. The next connection ends the accept
+    /// loop, so [`RelayHandle::wait`] returns (the binary then exits) and
+    /// nothing listens any more.
+    #[test]
+    fn after_a_panic_holding_the_state_connections_close_and_the_relay_ends() {
+        let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
+        let addr = relay.addr();
+        let connect = || crate::client::Connection::connect(&addr.to_string(), Duration::from_secs(10)).unwrap();
+        let mut held: Vec<_> = (0..3).map(|_| connect()).collect();
+        for c in &mut held {
+            c.get_bundle([1; 32]).unwrap();
+        }
+        assert_eq!(relay.open_connections(), 3);
+
+        let state = relay.state.clone();
+        std::thread::spawn(move || {
+            let _held = state.lock().unwrap();
+            panic!("a test panic holding the relay's state");
+        })
+        .join()
+        .unwrap_err();
+        let asked = Instant::now();
+        for c in &mut held {
+            assert!(c.get_bundle([1; 32]).is_err());
+        }
+        assert!(asked.elapsed() < Duration::from_secs(10), "closed, not timed out");
+        while relay.open_connections() > 0 {
+            assert!(asked.elapsed() < Duration::from_secs(10), "a place never came back");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let _ = TcpStream::connect(addr);
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            relay.wait();
+            let _ = ended.send(());
+        });
+        end.recv_timeout(Duration::from_secs(10)).expect("the accept loop did not end");
+        assert!(TcpStream::connect(addr).is_err(), "nothing listens any more");
     }
 }

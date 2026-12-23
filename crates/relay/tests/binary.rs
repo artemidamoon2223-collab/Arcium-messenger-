@@ -1,8 +1,8 @@
 //! How the `arcium-relay` binary starts (tracker R-58): it serves
 //! `RELAY_PROTOCOL_V1` (no TLS, no authentication) only when told to with
 //! `--insecure-dev-only`, serves `RELAY_PROTOCOL_V2` with `--keys`, and
-//! refuses to start with neither or with both. The binary itself is run, on
-//! loopback.
+//! refuses to start with neither or with both. And that it serves whether or
+//! not anyone reads its log. The binary itself is run, on loopback.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -75,6 +75,16 @@ fn listening(args: &[&str]) -> (Relay, String) {
             Err(_) => panic!("arcium-relay {args:?} did not start listening; it wrote: {seen:?}"),
         }
     }
+}
+
+/// Starts the binary with `args` as [`listening`] does, then closes the
+/// reading end of its stderr: every line it writes after that fails.
+fn listening_with_no_log_reader(args: &[&str]) -> (Relay, String) {
+    let mut relay = spawn(args);
+    let mut line = String::new();
+    BufReader::new(relay.0.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.contains("listening on "), "arcium-relay {args:?} wrote: {line}");
+    (relay, line)
 }
 
 /// The `HOST:PORT` of a "listening on HOST:PORT (...)" line.
@@ -227,4 +237,104 @@ fn the_refusal_comes_before_keys_are_read_and_the_port_is_bound() {
     assert!(stderr.contains("exclude each other"), "{stderr}");
     assert!(!stderr.contains("cannot read keys") && !stderr.contains("cannot listen"), "{stderr}");
     drop(held);
+}
+
+/// With `--log` and nobody left to read it, the relay serves as before: more
+/// connections, one after another, than one address may hold open at once,
+/// so each gave its place back; and one refused over a connection limit,
+/// whose log line the accept loop writes, does not end that loop. A log line
+/// that could not be written used to panic: the request got no answer, the
+/// place stayed taken, and no later request was answered.
+#[test]
+fn a_relay_whose_log_nobody_reads_goes_on_serving() {
+    let limit = ["--max-connections-per-address", "2"];
+    let args = [&["--listen", "127.0.0.1:0", INSECURE, "--log"][..], &limit[..]].concat();
+    let (relay, line) = listening_with_no_log_reader(&args);
+    let connect = || Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+    // Waits out a place that a closed connection has not given back yet.
+    let served = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while connect().get_bundle([1; 32]).is_err() {
+            assert!(Instant::now() < deadline, "not served: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for i in 0..5 {
+        served(&format!("connection {i}"));
+    }
+
+    let mut held = [connect(), connect()];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for c in &mut held {
+        while c.get_bundle([1; 32]).is_err() {
+            assert!(Instant::now() < deadline, "not served while a place was free");
+            std::thread::sleep(Duration::from_millis(20));
+            *c = connect();
+        }
+    }
+    assert!(connect().get_bundle([1; 32]).is_err(), "over the limit");
+    held[0].send([2; 32], b"one".to_vec()).unwrap();
+    assert_eq!(held[1].fetch([2; 32], 10).unwrap().len(), 1);
+    drop(held);
+    served("after the refused connection");
+    drop(relay);
+}
+
+/// A request the database refuses closes its connection, and with nobody
+/// reading the line about it that is all it does: more such requests, one
+/// after another, than one address may hold connections, and that address is
+/// still served.
+#[test]
+fn requests_not_stored_keep_no_place_when_nobody_reads_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("relay.db");
+    let limit = ["--max-connections-per-address", "2"];
+    let args = [&["--listen", "127.0.0.1:0", INSECURE, "--db", path(&db)][..], &limit[..]].concat();
+    let (relay, line) = listening_with_no_log_reader(&args);
+    let connect = || Connection::connect(&address(&line), Duration::from_secs(5)).unwrap();
+    connect().send([2; 32], b"stored".to_vec()).unwrap();
+    // From here on every SEND fails in the database.
+    rusqlite::Connection::open(&db).unwrap().execute_batch("DROP TABLE envelopes").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for i in 0..5 {
+        let asked = Instant::now();
+        assert!(connect().send([2; 32], vec![i]).is_err(), "request {i} was answered");
+        assert!(asked.elapsed() < Duration::from_secs(5), "request {i}: left open, not closed");
+    }
+    while connect().get_bundle([1; 32]).is_err() {
+        assert!(Instant::now() < deadline, "the address was not served again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(relay);
+}
+
+/// A relay whose stderr is a full disk from the start (`/dev/full`: every
+/// write fails) starts and serves.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relay_that_cannot_write_a_line_starts_and_serves() {
+    // Its "listening on" line cannot be read, so the port is chosen here;
+    // another process may take it in between, so a few are tried.
+    for _ in 0..5 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let child = Command::new(BIN)
+            .args(["--listen", &free, INSECURE, "--log"])
+            .stdin(Stdio::null())
+            .stderr(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+            .spawn()
+            .unwrap();
+        let mut relay = Relay(child);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while relay.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "started, but does not serve");
+            if let Ok(mut c) = Connection::connect(&free, Duration::from_secs(5)) {
+                c.send([2; 32], b"one".to_vec()).unwrap();
+                assert_eq!(c.fetch([2; 32], 10).unwrap().len(), 1);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    panic!("the relay ended by itself each time");
 }

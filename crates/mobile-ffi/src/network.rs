@@ -259,6 +259,10 @@ pub struct NetworkMessenger {
     /// budget. In memory only: a new process has sent nothing yet, and its
     /// first round sends everything pending first.
     repeats_owed: std::sync::atomic::AtomicBool,
+    /// The contact the next publishing starts with, after one that ended
+    /// early; `None`: the first contact (`outbox::publish_pending`). In
+    /// memory only.
+    turn: Mutex<Option<[u8; 32]>>,
     /// Handshake refusals to send, and which were sent. In memory only.
     refusals: Mutex<Refusals>,
     /// Per session, messages that arrived after their key was gone (R-21),
@@ -811,6 +815,7 @@ impl NetworkMessenger {
             limits: Mutex::new(Limits::default()),
             resume: Mutex::new(Resume::default()),
             repeats_owed: std::sync::atomic::AtomicBool::new(false),
+            turn: Mutex::new(None),
         })
     }
 

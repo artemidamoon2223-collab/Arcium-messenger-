@@ -1414,7 +1414,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   was stored again, read as a duplicate and answered with a second receipt,
   and the same dialogue stored every message twice.
   - What was never sent still goes before the read, so a round whose read
-    fails or is cut short by its budget has sent it
+    fails or is cut short by its budget has sent it (all of it, unless the
+    budget ran out in that first publishing: "The contacts take turns",
+    below)
     (`tests::round_order::a_repeat_goes_when_every_round_fails_at_its_read`,
     `a_handshake_and_its_open_go_together_before_and_after_the_read`).
     After a restart nothing counts as sent (the record is in memory), and
@@ -1436,6 +1438,33 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
     ends before its first publishing (no connection, the bundle's
     publication) sent nothing, as before this order, and changes nothing
     here.
+  - **The contacts take turns.** A publishing takes the contacts in one
+    order. One that ends early (its budget ran out, or an error ended it)
+    has the next one start at the contact it ended at; but if it had started
+    with that contact, at the one after it. One that reaches its end has the
+    next start at the first contact, as every publishing did before (`turn`,
+    in memory). So a contact that is away with more texts waiting than a
+    round's budget sends ends at most two publishings (reached late in one,
+    starting the next) before the contacts after it have their turn, several
+    such contacts two each; and a contact reached with little time left is
+    not passed over. Before this, a round after one cut short started at the
+    first contact again, repeats included: such a queue delayed new texts,
+    receipts and repeats for the contacts after it, and one that takes
+    longer to send than its repeats wait (at most 5 minutes) held them back
+    for as long as it lasted
+    (`tests::publish_turns::a_new_text_is_not_held_back_by_another_contacts_repeats`,
+    `a_receipt_is_not_held_back_by_another_contacts_repeats`,
+    `a_repeat_is_not_held_back_by_another_contacts_repeats`,
+    `what_was_never_sent_takes_turns_too`,
+    `a_cut_at_the_contact_that_started_passes_the_turn_on`,
+    `a_cut_at_a_contact_reached_later_gives_it_the_next_start`,
+    `an_error_among_one_contacts_messages_passes_the_turn_on`). What one
+    contact is sent, and in which order, is unchanged. Not changed either:
+    such a contact's texts are still sent again and again while it is away,
+    and a round they fill still sends no withdrawal and no refusal, reads
+    one page of the mailbox in each pass, and starts no session
+    (`sync_conversations`, "a first `sync` that uses the whole budget"
+    above).
   - The waits between repeats are unchanged, and so is when a text leaves
     the outbox. The bundle's publication stays first and fatal, and the
     withdrawals of D1 still go before the read.
@@ -2356,5 +2385,6 @@ entry per logical message, never written by the ratchet.
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |
 | what a text costs on the relay (section 7, "What a round sends before it reads"): a text whose receipt waits in the mailbox is not sent again before the round reads it, so one text and one receipt are stored and the contact sees no duplicate; the same with a wait of 3 s and a pause of 3.1 s; a round sooner than the wait sends nothing again; a dialogue of 20 texts each way with every round past the wait stores the least (84 envelopes: 40 texts, 2 rekey carriers, a receipt for each), no duplicate, one rekey completed on both sides | `tests::resend_cost` | runtime, local relay over TCP, test devices; the app's pace and phones not run |
 | what the order of a round's sends keeps (section 7): what was never sent goes before the read, also when the read fails or the budget cuts the round short; after a restart everything pending goes before the read; a repeat still goes when every round fails at its first send or at its read, or is cut short by its budget; a handshake and its OPEN go in the same publishing | `tests::round_order` | runtime, local relay over TCP, test devices; a mailbox kept full is stood in for by a read slowed past a scaled budget |
+| the contacts take turns in what a round sends (section 7): with more texts waiting for one contact than a round's budget sends, a new text, a receipt, a repeat and what was never sent still go to the contacts after it; the order after a cut at the contact that started, after a cut at one reached later, after an error, and after the contact whose turn it was is deleted | `tests::publish_turns` | runtime, local relay over TCP, test devices; a scaled budget (300 ms) and sends slowed by a proxy; real send times over Tor or on a phone not measured |
 | process death while sending from or receiving into the history | `tests::network_crash` (`chat_*` points) | process crash |
 | cancelling a text: queued, pending and transmitted texts, a copy already on the relay that still arrives, a receipt taken before the cancel, refusals, a restart, sending again; process death between marking and abandoning | `tests::cancel_text`; `tests::network_crash` (`cancel_*` points) | runtime, local relay over TCP; process crash |

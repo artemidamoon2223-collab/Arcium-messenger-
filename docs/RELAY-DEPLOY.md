@@ -144,8 +144,15 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 
 - One thread per connection; at most 1024 connections, 32 per IP address
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
-  mailbox and 1 GiB of envelopes in all (`--max-total-bytes`). No rate limit
-  on SENDs beyond those caps.
+  mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
+  envelope's bytes and 640 more, and 1792 for each mailbox that holds one,
+  about what they take in memory; so it holds fewer small envelopes than
+  their bytes alone suggest. No rate limit on SENDs beyond those caps.
+- A connection that has not logged in (AUTH) is closed 60 s after its TLS
+  handshake. One that has is closed when it sends nothing for 60 s, and when
+  a request is not finished 120 s after the one before it. That does not
+  stop a client that connects again and again, or one that logs in with a
+  key of its own and goes on asking.
 - When the system refuses the relay a thread for a connection, the relay
   closes that connection and goes on. It says "no thread for a connection"
   in the journal, at most once a minute: raise `TasksMax`, or lower
@@ -154,7 +161,9 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
   wrong, the relay ends with exit code 1 at the next connection, and
   `Restart=on-failure` starts it again from the database.
 - Anyone with the connection string can fill the 1 GiB with keys made for
-  the purpose. The relay then refuses every new envelope until those are 7
+  the purpose, and since the costs count, with far less traffic than 1 GiB:
+  about 430,000 of the smallest envelopes, each to a key of its own. The
+  relay then refuses every new envelope until those are 7
   days old; after that a refused SEND drops them (the relay looks at most
   once a minute). A restart does not clear them when `--db` is set. Denial
   of service is not prevented (tracker R-54).
@@ -221,8 +230,8 @@ What a longer lifetime means:
 - **The limits fill sooner.** Envelopes stay longer, so more of them wait at
   once: for phones that stay offline, and for keys nobody reads. A mailbox
   holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
-  at most `--max-total-bytes` (1 GiB by default). When either is reached,
-  new envelopes are refused (FULL); the sender's phone keeps the text and
+  at most `--max-total-bytes` (1 GiB by default, section 8). When either is
+  reached, new envelopes are refused (FULL); the sender's phone keeps the text and
   tries again after a wait that grows. Whoever fills the relay-wide cap on
   purpose (section 8) holds it for the whole lifetime, not 7 days.
 - **Metadata stays longer.** While an envelope waits, the server's disk

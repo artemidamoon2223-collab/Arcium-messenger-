@@ -3007,3 +3007,9 @@ D-496 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35
 - Owner, in this chat, on the plan of D-495: «Вообще нужно счетчики, чтобы сохранять вот эти журналы. Они, ну, они вообще нам нужны для проекта. Допустим, мне там какая сумма была, мне в принципе все равно.» Read by the Builder as: is the counter needed at all; the sum does not matter to the Owner.
 - Builder's answer: the counter does nothing for the messenger or for the quality of a review; it only guards the monthly cap. Nothing is started in reliability-system; the plan stays in D-495 for a later word («Р108 а» or «Р108 б»). The review reports and the ledger are separate and are saved by `./rs persist` as before.
 - Not changed by this: the caps in `audit/budget.json` ($10 per review, $40 per month), and the rule that each paid step starts only on the Owner's word in the review chat. Known and left as is: the monthly cap does not work across chats.
+
+D-497 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — PR #397 merged (C-1)
+- Owner, in this chat: «Мерж 397». Fresh read before it: head `0bdc9489ab7dfceda1c65162e7353907f9428f6f` (the head Arcium 2 approved, D-494), all 9 check runs success, including the 6 required, `mergeable_state` clean, no comments or threads, merge base = `main` `defd3ea`. Marked ready (`ccr/ready_for_review`), merged with a merge commit pinned to the head.
+- `main` = `8bd85fdb358b54531c4243ef6a496c81c073e6d9`, parents `defd3ea`, `0bdc948`; its tree `8b577194924fd44a8b70e9eb6cde38881b704ed5` equals the head's (empty diff); 4 files, 100 insertions, 9 deletions. Branch kept. Unsubscribed from the PR; the work tree removed.
+- Not established: a run on phones; the three rare ways of giving up a session named in D-494.
+- Of the whole-code analysis the Owner has ordered and merged FA-1, E-1, E-2, C-1. The other findings, and tracker rows for these four, only on the Owner's word.

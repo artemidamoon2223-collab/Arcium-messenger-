@@ -151,6 +151,10 @@ pub const MAX_FETCH: u16 = 256;
 /// the largest supported `RelayConfig::max_mailbox`. Readers size their paging
 /// budget from it.
 pub const DEFAULT_MAX_MAILBOX: usize = 4096;
+/// Most sequence numbers one DELETE may name; the relay refuses more with
+/// TOO_LARGE. A reader needs no more: one pass deletes at most the envelopes
+/// one mailbox holds.
+pub const MAX_DELETE: usize = DEFAULT_MAX_MAILBOX;
 
 /// A mailbox or bundle owner: an X25519 identity public key.
 pub type Key = [u8; 32];

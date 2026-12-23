@@ -20,7 +20,7 @@ mod v2_tests;
 mod tests {
     use super::client::Connection;
     use super::protocol::*;
-    use super::server::{serve, RelayConfig};
+    use super::server::{serve, RelayConfig, ENVELOPE_COST, MAILBOX_COST, MIN_TOTAL_BYTES};
     use std::net::TcpListener;
     use std::time::Duration;
 
@@ -68,7 +68,8 @@ mod tests {
 
     /// Tracker R-59 limits only what a V2 relay holds before AUTH. A V1
     /// relay has no AUTH: over TCP it stores the largest envelope and bundle
-    /// and answers the longest DELETE from a fresh connection, as before.
+    /// and answers the longest DELETE from a fresh connection, as before; a
+    /// frame of more numbers than one DELETE may name is refused.
     #[test]
     fn a_v1_relay_takes_long_frames_from_a_fresh_connection() {
         let relay = start(RelayConfig::default());
@@ -79,7 +80,12 @@ mod tests {
         let seq = seq_of(&relay, bob, &largest);
         let mut many: Vec<u64> = (0..u64::from(u16::MAX) - 1).collect();
         many.push(seq);
-        conn(&relay).delete(bob, many).unwrap();
+        assert!(matches!(
+            conn(&relay).delete(bob, many.clone()),
+            Err(super::client::ClientError::Refused(ErrorCode::TooLarge))
+        ));
+        assert_eq!(relay.stored(&bob).len(), 1, "nothing deleted");
+        conn(&relay).delete(bob, many.split_off(many.len() - MAX_DELETE)).unwrap();
         assert!(relay.stored(&bob).is_empty(), "the longest DELETE was handled");
         assert_eq!(conn(&relay).get_bundle(bob).unwrap(), Some(vec![1; MAX_BUNDLE]));
         relay.stop();
@@ -152,7 +158,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = RelayConfig {
             ttl: Duration::from_millis(100),
-            max_total_bytes: MAX_ENVELOPE,
+            max_total_bytes: MAX_ENVELOPE + 2 * ENVELOPE_COST + MAILBOX_COST,
             db: Some(dir.path().join("relay.db")),
             ..RelayConfig::default()
         };
@@ -268,13 +274,14 @@ mod tests {
         again.stop();
     }
 
-    /// A total-size cap smaller than one envelope is refused at start.
+    /// A total-size cap smaller than one envelope and its costs is refused at
+    /// start.
     #[test]
     fn a_total_size_cap_below_one_envelope_is_refused() {
         let err = serve(
             TcpListener::bind("127.0.0.1:0").unwrap(),
             RelayConfig {
-                max_total_bytes: MAX_ENVELOPE - 1,
+                max_total_bytes: MIN_TOTAL_BYTES - 1,
                 ..RelayConfig::default()
             },
         )
@@ -749,12 +756,13 @@ mod tests {
         relay.stop();
     }
 
-    /// A total-size cap of exactly one envelope is the smallest accepted, and
+    /// A total-size cap of exactly one envelope and its costs is the smallest
+    /// accepted, and
     /// an envelope of the largest size is stored under it.
     #[test]
     fn a_total_size_cap_of_one_envelope_is_accepted() {
         let relay = start(RelayConfig {
-            max_total_bytes: MAX_ENVELOPE,
+            max_total_bytes: MIN_TOTAL_BYTES,
             ..RelayConfig::default()
         });
         conn(&relay).send([2; 32], vec![1; MAX_ENVELOPE]).unwrap();
@@ -812,7 +820,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = RelayConfig {
             db: Some(dir.path().join("relay.db")),
-            max_total_bytes: MAX_ENVELOPE,
+            max_total_bytes: MIN_TOTAL_BYTES,
             ..RelayConfig::default()
         };
         let relay = start(config.clone());
@@ -826,5 +834,68 @@ mod tests {
         assert_eq!(again.stored(&[2; 32]).len(), 1);
         assert!(again.stored(&[3; 32]).is_empty());
         again.stop();
+    }
+
+    /// The costs of the envelopes loaded from the database, and of their
+    /// mailboxes, count too: as many one-byte envelopes as reach the cap by
+    /// their costs, and the next one is refused.
+    #[test]
+    fn a_restarted_relay_counts_the_costs_of_what_it_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = 50;
+        let config = RelayConfig {
+            db: Some(dir.path().join("relay.db")),
+            max_total_bytes: count * (1 + ENVELOPE_COST + MAILBOX_COST),
+            ..RelayConfig::default()
+        };
+        let relay = start(config.clone());
+        let mut c = conn(&relay);
+        for to in 0..count as u8 {
+            c.send([to; 32], vec![1]).unwrap();
+        }
+        relay.stop();
+        let again = start(config);
+        assert!(matches!(
+            conn(&again).send([200; 32], vec![1]),
+            Err(super::client::ClientError::Refused(ErrorCode::Full))
+        ));
+        conn(&again).delete([0; 32], again.stored(&[0; 32]).iter().map(|(s, _)| *s).collect()).unwrap();
+        conn(&again).send([200; 32], vec![1]).unwrap();
+        again.stop();
+    }
+
+    /// A client that sends a frame a byte at a time is closed once the
+    /// request has taken `request_timeout`, though each byte comes well
+    /// within the time one read may wait. Requests that arrive whole go on
+    /// for longer than that: each has the time anew.
+    #[test]
+    fn a_trickled_request_is_closed_at_its_deadline() {
+        use std::io::{Read, Write};
+        let relay = start(RelayConfig {
+            request_timeout: Duration::from_millis(400),
+            ..RelayConfig::default()
+        });
+        let mut honest = conn(&relay);
+        let mut slow = std::net::TcpStream::connect(relay.addr()).unwrap();
+        slow.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        slow.write_all(&1000u32.to_be_bytes()).unwrap();
+        let started = std::time::Instant::now();
+        let mut closed_after = None;
+        while started.elapsed() < Duration::from_millis(1500) {
+            honest.get_bundle([1; 32]).unwrap();
+            if closed_after.is_none() {
+                let _ = slow.write_all(&[2]);
+                // Nothing to read while it is open: a timeout.
+                match slow.read(&mut [0; 8]) {
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                    _ => closed_after = Some(started.elapsed()),
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let closed_after = closed_after.expect("the trickled request was never cut off");
+        assert!(closed_after >= Duration::from_millis(350), "{closed_after:?}: the whole time was given");
+        relay.stop();
     }
 }

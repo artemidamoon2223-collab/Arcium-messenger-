@@ -22,8 +22,9 @@
 //! SQLite file across restarts (created if missing); without it nothing is
 //! persisted. `--max-connections N` (default 1024) and
 //! `--max-connections-per-address N` (default 32) cap open connections; one
-//! beyond either is closed at once. `--max-total-bytes N` caps the envelope bytes of all mailboxes
-//! together (default 1 GiB, at least 65536).
+//! beyond either is closed at once. `--max-total-bytes N` caps what all mailboxes
+//! together take: each envelope's bytes and 512 more, and 1024 for each
+//! mailbox that holds one (default 1 GiB, at least 67072).
 //!
 //! Runs the untrusted store-and-forward relay until killed, or until it can
 //! no longer accept connections: then it exits with code 1, so that a service
@@ -39,7 +40,7 @@ use std::time::Duration;
 use relay::address::RelayAddress;
 use relay::auth::RelayKeys;
 use relay::protocol::DEFAULT_MAX_MAILBOX;
-use relay::server::{serve, serve_v2, RelayConfig};
+use relay::server::{serve, serve_v2, RelayConfig, ENVELOPE_COST, MAILBOX_COST, MIN_TOTAL_BYTES};
 
 /// Without this flag (or `--keys`) the relay does not start: the only way to
 /// serve `RELAY_PROTOCOL_V1`.
@@ -197,7 +198,7 @@ fn usage(bad: &str) -> ! {
          \x20                one of the two is required\n\
          --db FILE        keep mailboxes and bundles in this SQLite file across restarts\n\
          --max-mailbox N  envelopes per mailbox, 1 to {DEFAULT_MAX_MAILBOX} (default {DEFAULT_MAX_MAILBOX})\n\
-         --max-total-bytes N  envelope bytes in all mailboxes together (default 1 GiB)\n\
+         --max-total-bytes N  bytes of all mailboxes together: each envelope's and {ENVELOPE_COST} more, and {MAILBOX_COST} per mailbox in use (default 1 GiB, at least {MIN_TOTAL_BYTES})\n\
          --max-connections N, --max-connections-per-address N  open connections in all (default 1024) and per IP (default 32)"
     );
     std::process::exit(2);

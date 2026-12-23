@@ -16,7 +16,10 @@
 //! SEND to a full mailbox is refused with `FULL`, never by dropping an older
 //! envelope, and so is a SEND that would take the relay's stored envelopes
 //! past [`RelayConfig::max_total_bytes`] in all, so a flood of SENDs to many
-//! keys cannot exhaust its memory or disk. A mailbox exists in memory only
+//! keys cannot exhaust its memory or disk. That cap counts what an envelope
+//! and its mailbox cost beside the bytes ([`ENVELOPE_COST`],
+//! [`MAILBOX_COST`]): otherwise envelopes of a few bytes, each to a key of
+//! its own, would take many times the memory it names. A mailbox exists in memory only
 //! while it holds an envelope: a SEND that is refused adds none, and one
 //! whose last envelope is deleted or expires is removed (tracker R-60). An
 //! expired envelope is dropped when its mailbox is next sent to or fetched
@@ -67,8 +70,15 @@
 //! reorder, replay or drop messages. Stored envelopes are kept as received,
 //! not encrypted again at rest. Each open connection holds a thread and two
 //! descriptors until it closes, stays idle for 60 s, blocks a write for 60 s
-//! (a client that sends and does not read), or, in V2, has not finished its
-//! TLS handshake within [`RelayConfig::handshake_timeout`]. Until a V2
+//! (a client that sends and does not read), takes longer than
+//! [`RelayConfig::request_timeout`] over one request and its answer, or, in
+//! V2, has not finished its TLS handshake within
+//! [`RelayConfig::handshake_timeout`] or not made a valid AUTH within
+//! [`RelayConfig::auth_timeout`] after it. These bounds hold for the whole
+//! step, however the bytes are spread over it (`Timed`), so a client that
+//! trickles them holds its place no longer. A client that connects again, or
+//! that makes AUTH with a key of its own and goes on sending requests, can
+//! still hold places. Until a V2
 //! connection has made a valid AUTH, the relay keeps at most the first 65
 //! bytes of a request frame (`PRE_AUTH_FRAME`, the length of AUTH): the rest
 //! of a longer frame passes through a fixed buffer of 4 KiB and is dropped,
@@ -105,6 +115,7 @@
 // `eprintln!` panics when stderr cannot be written: `say` instead.
 #![deny(clippy::print_stderr)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -141,9 +152,10 @@ pub struct RelayConfig {
     /// SQLite file that keeps mailboxes and bundles across restarts; `None`
     /// keeps everything in memory only.
     pub db: Option<PathBuf>,
-    /// Most envelope bytes stored in all mailboxes together; a SEND beyond it
-    /// is refused with `FULL`. At least [`MAX_ENVELOPE`] ([`serve`] refuses
-    /// less).
+    /// Most bytes all mailboxes together may take; a SEND beyond it is
+    /// refused with `FULL`. Counted are each envelope's bytes and
+    /// [`ENVELOPE_COST`], and [`MAILBOX_COST`] for each mailbox that holds
+    /// one. At least [`MIN_TOTAL_BYTES`] ([`serve`] refuses less).
     pub max_total_bytes: usize,
     /// Most connections open at once; at least 1.
     pub max_connections: usize,
@@ -151,10 +163,30 @@ pub struct RelayConfig {
     pub max_connections_per_address: usize,
     /// V2: how long a connection may take to finish its TLS handshake.
     pub handshake_timeout: Duration,
+    /// V2: how long a connection may stay open after its TLS handshake
+    /// without a valid AUTH, whatever it sends or asks meanwhile (GET_BUNDLE
+    /// needs no AUTH and is answered within this time).
+    pub auth_timeout: Duration,
+    /// How long one request may take, from the answer before it until its own
+    /// answer is written: the wait for it included, on V1 and, once a valid
+    /// AUTH was made, on V2.
+    pub request_timeout: Duration,
 }
 
 /// The default [`RelayConfig::max_total_bytes`]: 1 GiB.
 pub const DEFAULT_MAX_TOTAL_BYTES: usize = 1 << 30;
+/// What one stored envelope counts under [`RelayConfig::max_total_bytes`]
+/// beside its bytes: its number, time and digest, its place in the two maps of
+/// its [`Mailbox`] and the allocator's overhead. Rounded up from the most they
+/// take (`tests/memory.rs` measures it).
+pub const ENVELOPE_COST: usize = 512;
+/// What one mailbox counts under [`RelayConfig::max_total_bytes`], however few
+/// envelopes it holds: its key, its place in the map of mailboxes and the
+/// smallest size of its own two maps. Rounded up as [`ENVELOPE_COST`] is.
+pub const MAILBOX_COST: usize = 1024;
+/// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
+/// size, in a mailbox of its own.
+pub const MIN_TOTAL_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST;
 /// The default [`RelayConfig::max_connections`].
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 /// The default [`RelayConfig::max_connections_per_address`].
@@ -172,6 +204,13 @@ impl Default for RelayConfig {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             max_connections_per_address: DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
             handshake_timeout: Duration::from_secs(10),
+            // As long as the app gives one request at most (60 s, for a relay
+            // at an onion address): it makes AUTH, or its one GET_BUNDLE,
+            // right after connecting.
+            auth_timeout: Duration::from_secs(60),
+            // The longest wait for a request ([`IDLE_TIMEOUT`]) and the
+            // app's 60 s for the request itself.
+            request_timeout: Duration::from_secs(120),
         }
     }
 }
@@ -210,6 +249,13 @@ impl Mailbox {
         if self.by_digest.get(&stored.digest) == Some(&seq) {
             self.by_digest.remove(&stored.digest);
         }
+        // A map keeps the room of the most it ever held: a mailbox filled
+        // and then emptied to one envelope would hold hundreds of KiB that
+        // [`ENVELOPE_COST`] does not count. Rarely enough that a removal
+        // stays cheap: after this the room is at most twice what is used.
+        if self.by_digest.capacity() > 4 * self.by_digest.len() {
+            self.by_digest.shrink_to_fit();
+        }
         Some(stored.bytes)
     }
 
@@ -221,6 +267,11 @@ impl Mailbox {
     fn len(&self) -> usize {
         self.entries.len()
     }
+}
+
+/// What an envelope of `len` bytes counts in [`State::total_bytes`].
+fn charge(len: usize) -> usize {
+    len + ENVELOPE_COST
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -325,14 +376,13 @@ struct State {
     /// Only mailboxes that hold an envelope: one is added when an envelope
     /// is stored in it and removed when its last envelope goes (deleted,
     /// expired), so there are at most as many as envelopes stored (tracker
-    /// R-60). On V2 every stored envelope holds its sender
-    /// (`ENVELOPE_SENDER`, 37 bytes at least), so
-    /// [`RelayConfig::max_total_bytes`] bounds that number; V1 stores an
-    /// empty envelope, which adds nothing to the cap.
+    /// R-60), and [`RelayConfig::max_total_bytes`] bounds both numbers: also
+    /// an empty envelope, which V1 stores, counts [`ENVELOPE_COST`].
     mailboxes: HashMap<Key, Mailbox>,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
-    /// Bytes of all stored envelopes, for [`RelayConfig::max_total_bytes`].
+    /// What all stored envelopes count ([`charge`]); [`State::used`] adds
+    /// their mailboxes.
     total_bytes: usize,
     /// Written through when [`RelayConfig::db`] is set.
     disk: Option<Disk>,
@@ -341,6 +391,11 @@ struct State {
 }
 
 impl State {
+    /// What counts against [`RelayConfig::max_total_bytes`] now.
+    fn used(&self) -> usize {
+        self.total_bytes + self.mailboxes.len() * MAILBOX_COST
+    }
+
     /// The number for a new envelope, and the `next_seq` that follows it;
     /// `None` once a number would have to pass `u64::MAX`. The number is the
     /// origin plus the monotonic microseconds since this run started, unless
@@ -360,7 +415,7 @@ impl State {
     /// when the file is next loaded.
     fn forget_expired(&mut self, recipient: &Key, expired: &[(u64, usize)], log: &dyn Fn(String)) {
         self.remove_if_empty(recipient);
-        self.total_bytes -= expired.iter().map(|(_, len)| len).sum::<usize>();
+        self.total_bytes -= expired.iter().map(|(_, counted)| counted).sum::<usize>();
         if let Some(disk) = self.disk.as_mut() {
             let seqs: Vec<u64> = expired.iter().map(|(seq, _)| *seq).collect();
             if let Err(e) = disk.delete_envelopes(recipient, &seqs) {
@@ -399,8 +454,8 @@ impl State {
         let mut rows = Vec::new();
         let mut freed = 0;
         self.mailboxes.retain(|recipient, mailbox| {
-            for (seq, len) in expire(mailbox, now, ttl) {
-                freed += len;
+            for (seq, counted) in expire(mailbox, now, ttl) {
+                freed += counted;
                 rows.push((*recipient, seq));
             }
             mailbox.len() > 0
@@ -422,7 +477,7 @@ impl State {
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Drops `mailbox`'s envelopes older than `ttl`; returns their numbers and
-/// sizes.
+/// what each counted ([`charge`]).
 fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<(u64, usize)> {
     let expired: Vec<u64> = mailbox
         .entries
@@ -432,7 +487,7 @@ fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<(u64, usize
         .collect();
     expired
         .into_iter()
-        .filter_map(|k| mailbox.remove(k).map(|v| (k, v.len())))
+        .filter_map(|k| mailbox.remove(k).map(|v| (k, charge(v.len()))))
         .collect()
 }
 
@@ -510,7 +565,7 @@ struct V2 {
 ///
 /// Refuses, with [`io::ErrorKind::InvalidInput`] and without starting
 /// anything, a `max_mailbox` outside 1 to [`DEFAULT_MAX_MAILBOX`] or a
-/// `max_total_bytes` below [`MAX_ENVELOPE`]. Nothing is clamped. With
+/// `max_total_bytes` below [`MIN_TOTAL_BYTES`]. Nothing is clamped. With
 /// [`RelayConfig::db`], opens (or creates) that file and loads it first; an
 /// error there also starts nothing.
 pub fn serve(listener: TcpListener, config: RelayConfig) -> io::Result<RelayHandle> {
@@ -553,11 +608,11 @@ fn start(
     v2: Option<Arc<V2>>,
     spawn: impl Fn(Work) -> io::Result<()> + Send + 'static,
 ) -> io::Result<RelayHandle> {
-    if config.max_total_bytes < MAX_ENVELOPE {
+    if config.max_total_bytes < MIN_TOTAL_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "max_total_bytes must be at least {MAX_ENVELOPE}, got {}",
+                "max_total_bytes must be at least {MIN_TOTAL_BYTES}, got {}",
                 config.max_total_bytes
             ),
         ));
@@ -611,7 +666,7 @@ fn start(
         initial.next_seq = loaded.next_seq;
         for (recipient, seq, age, bytes) in loaded.envelopes {
             let at = now.checked_sub(age).unwrap_or(now);
-            initial.total_bytes += bytes.len();
+            initial.total_bytes += charge(bytes.len());
             let d = digest(&bytes);
             initial.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d);
         }
@@ -769,6 +824,48 @@ fn lock<T>(table: &Mutex<T>) -> MutexGuard<'_, T> {
     table.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A connection's socket: each read and each write waits at most
+/// [`IDLE_TIMEOUT`], and none goes on past `until`, the end of what the
+/// connection is doing now (its handshake, its time without AUTH, one
+/// request). A timeout set on the socket bounds one read, so a client sending
+/// a byte at a time stays under it for as long as it likes, and rustls reads
+/// many times within one call; so the time left is looked at before each.
+/// A client that sends requests and never reads the answers would block a
+/// write forever, so writes are bounded as reads are.
+struct Timed<'a> {
+    stream: TcpStream,
+    until: &'a Cell<Instant>,
+}
+
+impl Timed<'_> {
+    /// How long the next read or write may wait.
+    fn wait(&self) -> io::Result<Duration> {
+        let left = self.until.get().saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(left.min(IDLE_TIMEOUT))
+    }
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.wait()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.wait()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 fn connection(
     stream: TcpStream,
     state: &Mutex<State>,
@@ -776,45 +873,34 @@ fn connection(
     stop: &AtomicBool,
     v2: Option<&V2>,
 ) {
-    let _ = stream.set_read_timeout(Some(IDLE_TIMEOUT));
-    // A client that sends requests and never reads the answers would block a
-    // write forever.
-    let _ = stream.set_write_timeout(Some(IDLE_TIMEOUT));
     // A response is written as length, then body; without this the body waits
     // for the client's delayed ACK of the length (tens of ms per request).
     let _ = stream.set_nodelay(true);
+    let until = Cell::new(Instant::now() + config.handshake_timeout);
+    let stream = Timed { stream, until: &until };
     match v2 {
-        None => requests(stream, state, config, stop, None),
+        None => requests(stream, &until, state, config, stop, None),
         Some(v2) => {
-            if let Some((tls, session)) = accept_v2(stream, v2, config.handshake_timeout) {
-                requests(tls, state, config, stop, Some(session));
+            if let Some((tls, session)) = accept_v2(stream, v2, config.auth_timeout) {
+                requests(tls, &until, state, config, stop, Some(session));
             }
         }
     }
 }
 
 /// The TLS handshake and the HELLO frame of a V2 connection; `None`, and the
-/// connection closes, if either fails.
-fn accept_v2(
-    stream: TcpStream,
-    v2: &V2,
-    timeout: Duration,
-) -> Option<(StreamOwned<ServerConnection, TcpStream>, Session<'_>)> {
+/// connection closes, if either fails. The whole handshake has the time
+/// `stream` was given; once it is done the connection has `auth_timeout`.
+fn accept_v2<'s, 'v>(
+    stream: Timed<'s>,
+    v2: &'v V2,
+    auth_timeout: Duration,
+) -> Option<(StreamOwned<ServerConnection, Timed<'s>>, Session<'v>)> {
     let mut tls = StreamOwned::new(ServerConnection::new(v2.tls.clone()).ok()?, stream);
-    // The whole handshake, not each read, has `timeout`: a client trickling
-    // its hello cannot hold the thread longer.
-    let deadline = Instant::now() + timeout;
     while tls.conn.is_handshaking() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
-        }
-        tls.sock.set_read_timeout(Some(left)).ok()?;
-        tls.sock.set_write_timeout(Some(left)).ok()?;
         tls.conn.complete_io(&mut tls.sock).ok()?;
     }
-    tls.sock.set_read_timeout(Some(IDLE_TIMEOUT)).ok()?;
-    tls.sock.set_write_timeout(Some(IDLE_TIMEOUT)).ok()?;
+    tls.sock.until.set(Instant::now() + auth_timeout);
     let mut challenge = [0u8; CHALLENGE_LEN];
     if let Err(e) = OsRng.try_fill_bytes(&mut challenge) {
         say(format_args!("no randomness for a challenge, closing the connection: {e}"));
@@ -918,9 +1004,12 @@ fn refuse_unread(head: &[u8; PRE_AUTH_FRAME], len: usize, config: &RelayConfig) 
 /// before [`handle`], and a longer one is answered by [`refuse_unread`]
 /// (the answer decoding and `screen` gave it). After a valid AUTH every
 /// request passes `screen` first. V1 reads every frame whole and has no
-/// `screen`.
+/// `screen`. `until` is when `stream` gives up ([`Timed`]): each request on V1
+/// or after a valid AUTH gets [`RelayConfig::request_timeout`]; before one,
+/// the time [`accept_v2`] gave the connection runs on, whatever is answered.
 fn requests(
     mut stream: impl Read + Write,
+    until: &Cell<Instant>,
     state: &Mutex<State>,
     config: &RelayConfig,
     stop: &AtomicBool,
@@ -929,7 +1018,10 @@ fn requests(
     while !stop.load(Ordering::SeqCst) {
         let frame = match &session {
             Some(s) if !matches!(s.auth, Auth::Owner(_)) => read_unauthenticated(&mut stream),
-            _ => read_frame(&mut stream).map(|body| body.map(Frame::Whole)),
+            _ => {
+                until.set(Instant::now() + config.request_timeout);
+                read_frame(&mut stream).map(|body| body.map(Frame::Whole))
+            }
         };
         let response = match frame {
             Ok(Some(Frame::Whole(body))) => match Request::decode(&body) {
@@ -1159,15 +1251,18 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 return Ok(Response::Ok);
             }
             let mailbox_len = s.mailboxes.get(&recipient).map_or(0, Mailbox::len);
+            // What storing it adds; a mailbox in the map is never empty.
+            let new_mailbox = if mailbox_len == 0 { MAILBOX_COST } else { 0 };
+            let added = charge(envelope.len()) + new_mailbox;
             // At the relay-wide cap, envelopes expired in other mailboxes may
             // still count against it: drop them first.
             if mailbox_len < config.max_mailbox
-                && s.total_bytes + envelope.len() > config.max_total_bytes
+                && s.used() + added > config.max_total_bytes
             {
                 s.sweep_expired(now, config.ttl, &log);
             }
             if mailbox_len >= config.max_mailbox
-                || s.total_bytes + envelope.len() > config.max_total_bytes
+                || s.used() + added > config.max_total_bytes
             {
                 return Ok(Response::Error(ErrorCode::Full));
             }
@@ -1186,7 +1281,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             if let Some(disk) = s.disk.as_mut() {
                 disk.store_envelope(seq, &recipient, stored_at_ms, &envelope, next)?;
             }
-            s.total_bytes += envelope.len();
+            s.total_bytes += charge(envelope.len());
             s.mailboxes
                 .entry(recipient)
                 .or_default()
@@ -1217,6 +1312,10 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             Response::Items(items)
         }
         Request::Delete { recipient, seqs } => {
+            // Every other request waits while the rows are deleted one by one.
+            if seqs.len() > MAX_DELETE {
+                return Ok(Response::Error(ErrorCode::TooLarge));
+            }
             // Committed before memory changes and the request is answered.
             if let Some(disk) = s.disk.as_mut() {
                 disk.delete_envelopes(&recipient, &seqs)?;
@@ -1225,7 +1324,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             if let Some(m) = s.mailboxes.get_mut(&recipient) {
                 for seq in &seqs {
                     if let Some(v) = m.remove(*seq) {
-                        freed += v.len();
+                        freed += charge(v.len());
                     }
                 }
             }
@@ -1890,6 +1989,12 @@ mod tests {
         assert_eq!(state.lock().unwrap().bundles[&[1u8; 32]], vec![1, 2, 3]);
     }
 
+    /// What `envelopes` envelopes of `bytes` bytes together, in `mailboxes`
+    /// mailboxes, count under `max_total_bytes`.
+    fn room(bytes: usize, envelopes: usize, mailboxes: usize) -> usize {
+        bytes + envelopes * ENVELOPE_COST + mailboxes * MAILBOX_COST
+    }
+
     /// The relay's stored envelopes in all mailboxes together never exceed
     /// `max_total_bytes`: a SEND beyond it is refused with FULL, and space
     /// freed by a DELETE can be used again.
@@ -1902,7 +2007,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 2, 2),
             ..RelayConfig::default()
         };
         let send = |to: u8, len: usize, fill: u8| {
@@ -1933,7 +2038,7 @@ mod tests {
             &config,
         )
         .unwrap();
-        assert_eq!(state.lock().unwrap().total_bytes, 4);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(4));
         assert_eq!(send(3, 6, 4), Response::Ok);
         assert_eq!(numbers(3), [3]);
     }
@@ -1949,7 +2054,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 2, 1),
             ttl: Duration::from_secs(5),
             ..RelayConfig::default()
         };
@@ -1972,7 +2077,7 @@ mod tests {
             e.at = e.at.checked_sub(Duration::from_secs(10)).expect("an older instant");
         }
         assert_eq!(send(3), Response::Ok, "the expired envelope's bytes are free again");
-        assert_eq!(state.lock().unwrap().total_bytes, 6);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(6));
     }
 
     /// Makes every envelope stored now `secs` seconds older.
@@ -2001,7 +2106,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 3, 3),
             max_mailbox: 1,
             ttl: Duration::from_secs(5),
             ..RelayConfig::default()
@@ -2031,7 +2136,7 @@ mod tests {
         assert_eq!(send(4, 6), Response::Ok, "the expired envelopes of 1 and 2 made room");
         assert!(swept());
         let s = state.lock().unwrap();
-        assert_eq!(s.total_bytes, 2 + 6);
+        assert_eq!(s.total_bytes, charge(2) + charge(6));
         assert!(!s.mailboxes.contains_key(&[1u8; 32]), "emptied by the sweep: removed");
         assert!(!s.mailboxes.contains_key(&[2u8; 32]), "emptied by the sweep: removed");
         assert_eq!(s.mailboxes.len(), 2, "the mailboxes of 3 and 4 hold an envelope each");
@@ -2069,7 +2174,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: MAX_ENVELOPE,
+            max_total_bytes: MIN_TOTAL_BYTES,
             ..RelayConfig::default()
         };
         let send = |to: Key, len: usize| {
@@ -2127,7 +2232,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 2, 2),
             max_mailbox: 2,
             ttl: Duration::from_secs(5),
             ..RelayConfig::default()
@@ -2195,7 +2300,7 @@ mod tests {
         state.lock().unwrap().last_sweep = Some(Instant::now());
         assert_eq!(send(4, 4, 2), Response::Error(ErrorCode::Full), "9 + 2 bytes pass the cap");
         assert_eq!(mailbox_keys(&state), [[5; 32]], "expired on a refused SEND: removed");
-        assert_eq!(state.lock().unwrap().total_bytes, 9);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(9));
 
         // The relay-wide sweep empties a mailbox: removed.
         age_all(&state, 10);
@@ -2209,7 +2314,7 @@ mod tests {
         assert_index_matches(&state.lock().unwrap().mailboxes[&[1u8; 32]]);
         assert_eq!(send(1, 9, 3), Response::Ok, "a duplicate");
         assert_eq!(stored(1).len(), 1);
-        assert_eq!(state.lock().unwrap().total_bytes, 2 + 3);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(2) + charge(3));
     }
 
     /// The sweep runs at most once per [`SWEEP_INTERVAL`]: within it, the cap
@@ -2223,7 +2328,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 2, 2),
             ttl: Duration::from_secs(5),
             ..RelayConfig::default()
         };
@@ -2242,13 +2347,13 @@ mod tests {
         age_all(&state, 10);
         state.lock().unwrap().last_sweep = Some(Instant::now());
         assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "swept just now: not again");
-        assert_eq!(state.lock().unwrap().total_bytes, 10);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(10));
         let earlier = Instant::now()
             .checked_sub(SWEEP_INTERVAL + Duration::from_secs(1))
             .expect("an older instant");
         state.lock().unwrap().last_sweep = Some(earlier);
         assert_eq!(send(2, 1), Response::Ok, "the interval has passed");
-        assert_eq!(state.lock().unwrap().total_bytes, 1);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(1));
     }
 
     /// A sweep that finds nothing expired still starts the interval: while a
@@ -2262,7 +2367,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 2, 2),
             ttl: Duration::from_secs(5),
             ..RelayConfig::default()
         };
@@ -2286,7 +2391,7 @@ mod tests {
             Response::Error(ErrorCode::Full),
             "within the interval: no second sweep"
         );
-        assert_eq!(state.lock().unwrap().total_bytes, 10);
+        assert_eq!(state.lock().unwrap().total_bytes, charge(10));
     }
 
     /// An in-memory connection for [`requests`]: it reads `input` and writes
@@ -2341,7 +2446,8 @@ mod tests {
             exporter: Zeroizing::new([8; AUTH_LEN]),
             auth,
         });
-        requests(&mut wire, state, &RelayConfig::default(), &AtomicBool::new(false), session);
+        let until = Cell::new(Instant::now());
+        requests(&mut wire, &until, state, &RelayConfig::default(), &AtomicBool::new(false), session);
         let mut output = wire.output.as_slice();
         let mut answers = Vec::new();
         while let Some(answer) = read_frame(&mut output).unwrap() {
@@ -2565,9 +2671,15 @@ mod tests {
                 bundle: vec![4; MAX_FRAME - 33],
             }
             .encode(),
+            // Refused by `handle` too: more numbers than one DELETE may name.
             Request::Delete {
                 recipient: [5; 32],
                 seqs: vec![5; usize::from(u16::MAX)],
+            }
+            .encode(),
+            Request::Delete {
+                recipient: [5; 32],
+                seqs: vec![5; MAX_DELETE],
             }
             .encode(),
         ];
@@ -2577,10 +2689,8 @@ mod tests {
         });
         let (answers, longest_read) = served(&state, None, &frames);
         let ok = Response::Ok.encode();
-        assert_eq!(
-            answers,
-            [ok.clone(), ok.clone(), Response::Error(ErrorCode::TooLarge).encode(), ok]
-        );
+        let too_large = Response::Error(ErrorCode::TooLarge).encode();
+        assert_eq!(answers, [ok.clone(), ok.clone(), too_large.clone(), too_large, ok]);
         assert_eq!(longest_read, MAX_FRAME, "read whole, at once");
         let s = state.lock().unwrap();
         let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
@@ -2609,6 +2719,10 @@ mod tests {
         assert_eq!(c.max_mailbox, DEFAULT_MAX_MAILBOX);
         assert_eq!(c.ttl, Duration::from_secs(604_800));
         assert_eq!(c.handshake_timeout, Duration::from_secs(10));
+        assert_eq!(c.auth_timeout, Duration::from_secs(60));
+        assert_eq!(c.request_timeout, Duration::from_secs(120));
+        assert_eq!((ENVELOPE_COST, MAILBOX_COST), (512, 1024));
+        assert_eq!(MAX_DELETE, 4096);
     }
 
     const DAY: u64 = 24 * 3600;
@@ -2651,7 +2765,7 @@ mod tests {
         assert_eq!(fetch(), [1, 2], "29 and 28 days old: both served");
         age_all(&state, DAY);
         assert_eq!(fetch(), [2], "30 days old: dropped, not served; 29 days old: served");
-        assert_eq!(state.lock().unwrap().total_bytes, 4, "the dropped envelope's bytes are free");
+        assert_eq!(state.lock().unwrap().total_bytes, charge(4), "the dropped envelope's bytes are free");
 
         let mut s = state.lock().unwrap();
         let m = s.mailboxes.get_mut(&[1u8; 32]).unwrap();
@@ -2733,7 +2847,7 @@ mod tests {
             ..State::default()
         });
         let config = RelayConfig {
-            max_total_bytes: 10,
+            max_total_bytes: room(10, 1, 1),
             ..RelayConfig::default()
         };
         let send = |to: u8, len: usize| {
@@ -2748,11 +2862,11 @@ mod tests {
             .unwrap()
         };
         assert_eq!(send(1, 10), Response::Ok);
-        assert_eq!(state.lock().unwrap().total_bytes, 10, "at the cap");
+        assert_eq!(state.lock().unwrap().total_bytes, charge(10), "at the cap");
         assert_eq!(send(2, 1), Response::Error(ErrorCode::Full), "control: a new envelope is refused");
         assert_eq!(send(1, 10), Response::Ok, "the same bytes again");
         let s = state.lock().unwrap();
-        assert_eq!(s.total_bytes, 10);
+        assert_eq!(s.total_bytes, charge(10));
         assert_eq!(s.mailboxes[&[1u8; 32]].len(), 1);
     }
 
@@ -2834,5 +2948,161 @@ mod tests {
         let code = end.recv_timeout(Duration::from_secs(10)).expect("the accept loop did not end");
         assert_eq!(code, ExitCode::FAILURE);
         assert!(TcpStream::connect(addr).is_err(), "nothing listens any more");
+    }
+
+    /// The cap counts what an envelope and its mailbox cost beside the bytes:
+    /// envelopes of a few bytes, or of none, each to a key of its own, are
+    /// refused once their costs reach it, and a DELETE gives them back.
+    #[test]
+    fn the_cap_counts_the_cost_of_small_envelopes_and_of_their_mailboxes() {
+        for len in [0, 1, 37] {
+            let state = Mutex::new(State {
+                next_seq: 1,
+                time: fake(0),
+                ..State::default()
+            });
+            let config = RelayConfig {
+                max_total_bytes: room(3 * len, 3, 3),
+                ..RelayConfig::default()
+            };
+            let request = |req: Request| handle(req, &state, &config).unwrap();
+            let send = |to: u8, fill: u8| {
+                request(Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![fill; len],
+                })
+            };
+            for to in 1..=3 {
+                assert_eq!(send(to, 1), Response::Ok);
+            }
+            assert_eq!(state.lock().unwrap().used(), config.max_total_bytes);
+            assert_eq!(send(4, 1), Response::Error(ErrorCode::Full), "{len} bytes, a new mailbox");
+            if len > 0 {
+                assert_eq!(send(3, 2), Response::Error(ErrorCode::Full), "{len} bytes, the same mailbox");
+            }
+            let seqs = state.lock().unwrap().mailboxes[&[1u8; 32]].entries.keys().copied().collect();
+            assert_eq!(
+                request(Request::Delete {
+                    recipient: [1; 32],
+                    seqs
+                }),
+                Response::Ok
+            );
+            assert_eq!(state.lock().unwrap().used(), room(2 * len, 2, 2));
+            assert_eq!(send(4, 1), Response::Ok, "the deleted envelope's room is free, its mailbox's too");
+        }
+    }
+
+    /// A second envelope in a mailbox adds no second mailbox to what counts.
+    #[test]
+    fn a_mailbox_counts_once_however_many_envelopes_it_holds() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_total_bytes: room(20, 2, 1),
+            ..RelayConfig::default()
+        };
+        for (fill, expected) in [(1, Response::Ok), (2, Response::Ok), (3, Response::Error(ErrorCode::Full))] {
+            let answer = handle(
+                Request::Send {
+                    recipient: [1; 32],
+                    envelope: vec![fill; 10],
+                },
+                &state,
+                &config,
+            );
+            assert_eq!(answer.unwrap(), expected);
+        }
+    }
+
+    /// A DELETE names at most [`MAX_DELETE`] numbers, as many as a mailbox
+    /// holds: one more is refused, and deletes nothing, neither from memory
+    /// nor from the database.
+    #[test]
+    fn a_delete_names_at_most_as_many_envelopes_as_a_mailbox_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            disk: Some(Disk::open(&dir.path().join("relay.db")).unwrap()),
+            ..State::default()
+        });
+        let config = RelayConfig::default();
+        let request = |req: Request| handle(req, &state, &config).unwrap();
+        assert_eq!(
+            request(Request::Send {
+                recipient: [1; 32],
+                envelope: vec![7; 40],
+            }),
+            Response::Ok
+        );
+        let on_disk = || {
+            let s = state.lock().unwrap();
+            s.disk.as_ref().unwrap().load(Duration::from_secs(60)).unwrap().envelopes.len()
+        };
+        let delete = |count: u64| {
+            request(Request::Delete {
+                recipient: [1; 32],
+                seqs: (1..=count).collect(),
+            })
+        };
+        let most = MAX_DELETE as u64;
+        assert_eq!(delete(most + 1), Response::Error(ErrorCode::TooLarge));
+        assert_eq!(state.lock().unwrap().mailboxes[&[1u8; 32]].len(), 1);
+        assert_eq!(on_disk(), 1);
+        assert_eq!(delete(most), Response::Ok);
+        assert!(state.lock().unwrap().mailboxes.is_empty());
+        assert_eq!(on_disk(), 0);
+    }
+
+    /// A mailbox filled and then emptied to one envelope gives the room of
+    /// its digest index back, which its costs under the cap do not include;
+    /// and the index still finds what is left.
+    #[test]
+    fn a_mailbox_emptied_to_one_envelope_keeps_no_room_for_the_rest() {
+        let mut m = Mailbox::default();
+        let now = Instant::now();
+        let bytes = |i: u64| i.to_be_bytes().to_vec();
+        for i in 0..DEFAULT_MAX_MAILBOX as u64 {
+            m.insert(i, now, bytes(i), digest(&bytes(i)));
+        }
+        assert!(m.by_digest.capacity() >= DEFAULT_MAX_MAILBOX);
+        for i in 1..DEFAULT_MAX_MAILBOX as u64 {
+            m.remove(i);
+            let (room, used) = (m.by_digest.capacity(), m.by_digest.len());
+            assert!(room <= 4 * used, "room for {room} digests, {used} used");
+        }
+        assert_index_matches(&m);
+        assert_eq!(m.find(&digest(&bytes(0))), Some(0));
+    }
+
+    /// A read and a write on a connection end at `until`, not after the time
+    /// one read or write may wait, whatever arrives meanwhile.
+    #[test]
+    fn a_connection_reads_and_writes_only_until_its_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let until = Cell::new(Instant::now() + Duration::from_millis(200));
+        let mut timed = Timed { stream, until: &until };
+
+        peer.write_all(&[1; 8]).unwrap();
+        let started = Instant::now();
+        let mut buf = [0; 16];
+        assert_eq!(timed.read(&mut buf).unwrap(), 8);
+        assert!(timed.read(&mut buf).is_err(), "nothing more arrives");
+        // What arrives after the deadline is not read.
+        std::thread::sleep(Duration::from_millis(10));
+        peer.write_all(&[1; 8]).unwrap();
+        assert_eq!(timed.read(&mut buf).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(timed.write(&buf).unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        // The peer reads nothing: the writes fill the socket, then wait.
+        until.set(Instant::now() + Duration::from_millis(200));
+        while timed.write(&[0; 65536]).is_ok() {}
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     }
 }

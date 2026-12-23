@@ -134,8 +134,14 @@ nc -vz relay.example.org 7700
 
 - One thread per connection; at most 1024 connections, 32 per IP address
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
-  mailbox and 1 GiB of envelopes in all (`--max-total-bytes`). No rate limit
-  on SENDs beyond those caps.
+  mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
+  envelope's bytes and 512 more, and 1024 for each mailbox that holds one,
+  about what they take in memory; so it holds fewer small envelopes than
+  their bytes alone suggest. No rate limit on SENDs beyond those caps.
+- A connection that has not logged in (AUTH) is closed 60 s after its TLS
+  handshake, and one that has, when a request is not finished 120 s after
+  the one before it. That does not stop a client that connects again and
+  again, or one that logs in with a key of its own and goes on asking.
 - When the system refuses the relay a thread for a connection, the relay
   closes that connection and goes on. It says "no thread for a connection"
   in the journal, at most once a minute: raise `TasksMax`, or lower
@@ -211,8 +217,8 @@ What a longer lifetime means:
 - **The limits fill sooner.** Envelopes stay longer, so more of them wait at
   once: for phones that stay offline, and for keys nobody reads. A mailbox
   holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
-  at most `--max-total-bytes` (1 GiB by default). When either is reached,
-  new envelopes are refused (FULL); the sender's phone keeps the text and
+  at most `--max-total-bytes` (1 GiB by default, section 8). When either is
+  reached, new envelopes are refused (FULL); the sender's phone keeps the text and
   tries again after a wait that grows. Whoever fills the relay-wide cap on
   purpose (section 8) holds it for the whole lifetime, not 7 days.
 - **Metadata stays longer.** While an envelope waits, the server's disk

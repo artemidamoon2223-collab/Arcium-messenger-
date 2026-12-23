@@ -2965,3 +2965,7 @@ D-489 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35
 - Fresh agent (Opus) on `11f0054`: both causes closed, no wire or PROTOCOL behaviour change; asked for narrower wording and a test of the exit code, done in `da1f36f` (not reviewed again). Still open, as before: a log reader that holds a full pipe and does not read it blocks the relay under `--log`.
 - `qc.py classify origin/main`: DOCS, NETWORK, PROTOCOL by path (`content_classes` empty), `owner_gated` PROTOCOL. Question Р106: а = rung 3, no Arcium 2 (as the Owner set for #358–#360, #367, #368 in the same directory); б = rung 4, Arcium 2 on the Owner's word in a review chat (paid). Draft until answered. Nothing merged; merge only on «Мерж 396».
 - The Owner switched this session's model during the work (session data: Fable, then Opus, then Fable again); subagents stayed on Opus.
+
+D-490 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — «Р106 а»: rung 3 for PR #396; CI green
+- Owner, in this chat: «Р106a» (taken as «Р106 а»): rung 3, no Arcium 2 (PROTOCOL named by `qc.py classify` by path only). The PR body's rung line says so.
+- CI on `da1f36f`: all 9 check runs success, including the 6 required. `core-rust`: 18 result lines, 1313 passed, 0 failed, the six new tests by name; `INSTRUMENTATION tests=55 failures=0 errors=0 skipped=0`; `E2E steps=35 passed=35 failed=0`. `mergeable_state` clean. The PR is still a draft (marked ready at the merge). Nothing merged; merge only on «Мерж 396».

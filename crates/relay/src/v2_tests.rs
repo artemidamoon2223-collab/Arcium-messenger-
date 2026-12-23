@@ -507,6 +507,99 @@ fn an_unfinished_handshake_is_closed_at_the_deadline() {
     relay.stop();
 }
 
+/// A client that keeps sending its TLS hello a byte at a time is closed at
+/// the same deadline: rustls goes on reading within one call for as long as
+/// bytes come, so the deadline must hold inside that call.
+#[test]
+fn a_trickled_handshake_is_closed_at_the_deadline() {
+    use std::io::Write;
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(
+        RelayConfig {
+            handshake_timeout: Duration::from_millis(300),
+            ..RelayConfig::default()
+        },
+        &keys,
+    );
+    let mut raw = TcpStream::connect(("127.0.0.1", addr.port())).unwrap();
+    // A handshake record of 16,384 bytes holding a ClientHello of 16,380.
+    raw.write_all(&[0x16, 3, 1, 0x40, 0, 1, 0, 0x3f, 0xfc]).unwrap();
+    let started = std::time::Instant::now();
+    while relay.open_connections() > 0 || started.elapsed() < Duration::from_millis(100) {
+        assert!(started.elapsed() < Duration::from_secs(3), "still open: {:?}", started.elapsed());
+        let _ = raw.write_all(&[3]);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(started.elapsed() >= Duration::from_millis(250), "{:?}", started.elapsed());
+    relay.stop();
+}
+
+/// A connection that makes no valid AUTH is closed `auth_timeout` after its
+/// handshake, whether it asks for bundles all along (each answered), sends
+/// nothing, or had its AUTH refused. One that made AUTH stays open past it.
+#[test]
+fn a_connection_without_auth_is_closed_at_its_deadline() {
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(
+        RelayConfig {
+            auth_timeout: Duration::from_millis(600),
+            ..RelayConfig::default()
+        },
+        &keys,
+    );
+    let (alice, mallory) = (identity(1), identity(3));
+    let mut owner = authed(&addr, &alice);
+    let started = std::time::Instant::now();
+    let _idle = conn(&addr);
+    let mut refused = conn(&addr);
+    assert!(unauthorized(refused.authenticate(alice.pk, dh(&mallory.sk))));
+    let mut asking = conn(&addr);
+    let mut answered = 0;
+    while asking.get_bundle(alice.pk).is_ok() {
+        answered += 1;
+        assert!(started.elapsed() < Duration::from_secs(5), "still answered: {:?}", started.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(answered > 1, "GET_BUNDLE needs no AUTH");
+    assert!(started.elapsed() >= Duration::from_millis(500), "{:?}", started.elapsed());
+    while relay.open_connections() > 1 {
+        assert!(started.elapsed() < Duration::from_secs(5), "one without AUTH is still open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(owner.fetch(alice.pk, 1).unwrap().is_empty(), "the authenticated one is served");
+    assert!(refused.get_bundle(alice.pk).is_err());
+    relay.stop();
+}
+
+/// After a valid AUTH each request has `request_timeout`: a connection that
+/// makes requests stays open for longer than that, and one that stops making
+/// them is closed.
+#[test]
+fn an_authenticated_connection_is_closed_when_a_request_takes_too_long() {
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(
+        RelayConfig {
+            request_timeout: Duration::from_millis(400),
+            ..RelayConfig::default()
+        },
+        &keys,
+    );
+    let alice = identity(1);
+    let mut c = authed(&addr, &alice);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(1000) {
+        assert!(c.fetch(alice.pk, 1).unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stopped = std::time::Instant::now();
+    while relay.open_connections() > 0 {
+        assert!(stopped.elapsed() < Duration::from_secs(5), "still open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(c.fetch(alice.pk, 1).is_err());
+    relay.stop();
+}
+
 /// One IP address may hold at most `max_connections_per_address`
 /// connections; the next is closed at once, and a freed slot is usable again.
 #[test]

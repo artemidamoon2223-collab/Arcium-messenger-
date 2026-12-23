@@ -988,19 +988,14 @@ fn a_text_found_beyond_recall_before_a_restart_is_not_named_on_the_new_session()
         }
         .encode()
     };
-    let empty = |of: &Device| {
-        let seqs = relay.stored(&key(of)).into_iter().map(|(seq, _)| seq).collect();
-        let mut c = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
-        c.delete(key(of), seqs).unwrap();
-    };
-
     // Alice starts again and writes. The relay keeps her envelopes from Bob.
     alice.net.reset_session(bob.pk.clone()).unwrap();
     round(&[&alice]);
     say(&alice, &bob, "a2", "under the new session");
     round(&[&alice]);
-    let sent: Vec<Vec<u8>> = relay.stored(&key(&bob)).into_iter().map(|(_, e)| e).collect();
-    empty(&bob);
+    let (seqs, sent): (Vec<u64>, Vec<Vec<u8>>) = relay.stored(&key(&bob)).into_iter().unzip();
+    let mut c = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
+    c.delete(key(&bob), seqs).unwrap();
     let of_kind = |message: bool| -> Vec<Vec<u8>> {
         let is = |e: &Vec<u8>| matches!(Envelope::decode(e), Some(Envelope::Message { .. })) == message;
         sent.iter().filter(|e| is(e)).cloned().collect()
@@ -1014,8 +1009,9 @@ fn a_text_found_beyond_recall_before_a_restart_is_not_named_on_the_new_session()
     inject(&addr, &bob, from_carol.clone());
     round(&[&bob]);
     assert!(!peer_reset(&bob, &alice));
-    empty(&alice);
-    empty(&carol);
+    for d in [&alice, &carol] {
+        assert!(stored_messages(&relay, d).is_empty(), "named at its first arrival");
+    }
 
     // The text again, then what it needed.
     for envelope in [&from_carol, text, &handshake[0], open] {

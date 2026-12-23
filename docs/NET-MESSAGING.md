@@ -814,7 +814,8 @@ next chain decrypts, so a genuine one belongs to a chain left more than
 32 exchanges ago, to a time before the session kept a history
 (`RATCHET_STATE_V1`), or to another session of the peer (a restart this
 device refused, a session given up, one whose first message is still on
-its way), and this session cannot read it. A forged header looks the same and is named as well; the peer
+its way), and this session cannot read it. A forged header looks the same
+and is named as well; the peer
 changes nothing for an id it has not pending, and a session it gave up
 cannot read the GONE. A first arrival is only noted, in memory, up to 256
 per session (the least recently seen dropped first; a restart forgets
@@ -1012,7 +1013,8 @@ Repeating `send_text` with the same app id never encrypts again (S2-B2).
 
 Incoming envelope: fetched → `accepted (inbox committed, receipt committed)` →
 deleted from the relay → shown → `mark_read (seen)`. A message whose session
-does not exist yet stays on the relay until its handshake arrives; it is not
+does not exist yet, from a contact this device holds no session with, stays
+on the relay until its handshake arrives; it is not
 copied, acknowledged or counted as delivered meanwhile, and it does not hide
 the envelopes behind it (section 3, reading a mailbox). A message
 that does not decrypt, is malformed or comes from an unknown sender is
@@ -1425,7 +1427,11 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
     reads its mailbox in the relay's order, as it reads any reordering: a
     message that arrives before what it needs (a text before the OPEN of
     its session, whose handshake and OPEN the relay lost) is kept and read
-    in its next round (INFERRED from the code; not run).
+    in its next round (INFERRED from the code; not run) if the contact
+    holds no session with the sender. If it still holds the one the sender
+    gave up, the message does not decrypt there: it is deleted, and read
+    when the sender sends it again after the OPEN (section 4;
+    `tests::restart::a_text_found_beyond_recall_before_a_restart_is_not_named_on_the_new_session`).
   - The initiator of a session counts every ratchet message it sends or
     receives towards its rekey (an offer after 50,
     docs/PQ-REKEY-V3-DESIGN.md section 6). A second receipt is such a

@@ -109,6 +109,16 @@ needs the app or the relay's own client):
 nc -vz relay.example.org 7700
 ```
 
+If the relay's name has an IPv6 (AAAA) record too, the unit above does not
+answer on it: `0.0.0.0` is IPv4 only. The app tries the addresses of the name
+in turn within its 10 s for connecting and stops at the first that accepts a
+connection, so it still reaches the relay over IPv4 as long as nothing else
+accepts on the IPv6 address. Where the IPv6 packets are dropped instead of
+refused, a phone that tries IPv6 first then starts every connection later: by
+up to 5 s with one address of each kind, longer with more IPv6 records.
+Publish no AAAA record for the name unless the relay answers on IPv6 as well
+(listening on IPv6 is not tested).
+
 ## 7. Backups and updates
 
 - The database (`relay.db`, with its `-wal` and `-shm` files) holds only

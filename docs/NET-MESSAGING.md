@@ -76,9 +76,10 @@ Ed25519 (signs its prekeys; the signed object binds the X25519 key, F-2).
   (or renaming the contact that way) is refused.
 - **One session handle per contact.** A session is stored under a handle,
   8 bytes of SHA-256 of the contact's X25519 key (`local_session_handle`),
-  and the record under a handle names one key. Two keys share a handle
-  about once in 2^32 pairs by chance; a pair made on purpose costs about
-  2^32 hashes, and a key made to match a given contact's handle about 2^64.
+  and the record under a handle names one key. Two given keys share a
+  handle by chance with probability 2^-64; a pair made on purpose costs
+  about 2^32 tries, and a key made to match a given contact's handle about
+  2^64.
   `add_contact` refuses a card whose handle a pinned contact has
   (`SessionIdCollision`), and pins nothing. For two such contacts pinned by
   a build before that check, the session under the handle is the one the
@@ -86,13 +87,17 @@ Ed25519 (signs its prekeys; the signed object binds the X25519 key, F-2).
   key before it acts on a session (`NetworkMessenger::handle_for`,
   `has_session_with`), so for the other contact there is no session:
   nothing is sent, read, marked or given up on the first one's session in
-  its name, its texts stay queued, a round reports that no session can be
-  started for it, its handshake is refused and its messages wait on the
-  relay. Deleting either contact works; deleting the one that holds the
+  its name, its texts stay queued, a round with a text queued for it reports
+  that no session can be started, its handshake is dropped (reported here;
+  the contact is not told) and its messages wait on the relay. Deleting either contact works; deleting the one that holds the
   handle frees it. Not covered: the comparison is made before the call it
-  guards, not in that call's transaction, and the raw session calls of the
-  core take the handle alone, as before. Sessions stored by the whole key
-  would close both; that changes the stored records, and is not done here.
+  guards, not in that call's transaction; two processes on one database can
+  each pin one of two such cards at the same moment; the raw session calls
+  of the core take the handle alone, as before; and while no session holds
+  the handle, the handshake recorded under it is the last one received from
+  either contact, so one can displace the other's first contact (only the
+  contact whose key a first message authenticates under gets the session).
+  Sessions stored by the whole key would close these; that changes the stored records, and is not done here.
 - **Initiator.** `start_session(peer)` fetches the peer's bundle from the relay
   and refuses it (`PeerIdentityMismatch`) unless both keys equal the pinned
   card. X3DH then checks the prekey signature under that pinned Ed25519 key.
@@ -2347,7 +2352,7 @@ entry per logical message, never written by the ratchet.
 | Android app ↔ host peer through a relay | `NetworkMessagingInstrumentationTest` on the emulator | Android runtime (emulator + host) |
 | plaintext never reaches the relay | relay canary in every test | runtime |
 | conversation history, states, repeats, replays, forged bundle, conflict | `tests::chat` | runtime |
-| two contacts with one session handle (the tests cut the handle to no bits): a card that shares a pinned contact's handle is refused and nothing pinned; with two such contacts pinned by an earlier build, `send_text`, `received_texts`, `mark_read` and `undelivered` for the one without the session answer `NoSession` and commit or mark nothing on the other's session, `start_session` answers `SessionIdCollision` without asking the relay, a chat text stays queued and the round reports why, nothing of the other's session reaches its mailbox, the other's texts enter the other's conversation only; a reset, a resolved conflict, a refusal and a withdrawal notice in its name leave the other's session; a withdrawal owed to it is sent; its handshake is refused and its first message waits on the relay, not read under the other's session; deleting it removes its card and history and leaves the other's session and what is stored under the handle; deleting the contact that holds the handle frees it | `tests::shared_handle`; `core-protocol` `messaging::tests::lifecycle::forgetting_a_peer_leaves_a_handle_that_belongs_to_another_peer` | runtime, local relay over TCP; unit |
+| two contacts with one session handle (the tests cut the handle to no bits): a card that shares a pinned contact's handle is refused and nothing pinned; with two such contacts pinned by an earlier build, `send_text`, `received_texts`, `mark_read` and `undelivered` for the one without the session answer `NoSession` and commit or mark nothing on the other's session, `start_session` answers `SessionIdCollision` without asking the relay, a chat text stays queued and the round reports why, nothing of the other's session reaches its mailbox, the other's texts enter the other's conversation only; a reset, a resolved conflict, a refusal and a withdrawal notice in its name leave the other's session; a withdrawal owed to it is sent; its handshake is dropped and its first message waits on the relay, not read under the other's session; deleting it removes its card and history and leaves the other's session, what is stored under the handle and what this process notes for it; a contact whose handle record cannot be read can be deleted, which ends the errors the record causes in every round; deleting the contact that holds the handle frees it | `tests::shared_handle`, `tests::delete_contact`; `core-protocol` `messaging::tests::lifecycle::forgetting_a_peer_leaves_a_handle_that_belongs_to_another_peer` | runtime, local relay over TCP; unit |
 | a conflict raised only by an authenticated first message (R-13 option A): a forged handshake and first message beside an own session raise nothing, in both key orders; a genuine simultaneous start is flagged only once its first message authenticates and resolves as before, in both key orders; an unanswerable handshake beside an own session is refused; the record beside goes on confirmation, removal and deletion; stores from earlier builds (the old conflict flag, a stale record beside an established session); process death after recording and after flagging; the dead end of a resolved false conflict where the contact drops the withdrawal (as a build without it does), and its way out | `tests::false_conflict`, `tests::delete_contact` | runtime, local relay over TCP; process crash |
 | the withdrawal notice of D1 (section 6, reason 5): the dead end of seed 2729 scripted, both established after it with a text each way; five of the ten dead-end seeds of the long test with their shortest event lists; a notice the relay lost sent again; a notice before the session it names (seed 3103) dropped and sent again; a replayed notice, also after a later reset, changes nothing; forged notices (another handshake, another key's tag, a third contact's, a stranger's) change nothing; a notice and a refusal do not open as each other (reason byte flipped either way, returned to its sender), a notice naming the receiver's own session and refusals naming a responder session's handshake give nothing up; a receiver that drops notices (a build without them) stays in the dead end until a reset on either device; a late copy of the contact's given-up session, accepted after the resolve, does not stop the notice; a reset on the waiting device stops it, with no conflict; two given-up sessions held crosswise (the notice withheld) still need a reset; the record goes with the contact; process death after recording, at each step of giving the session up on both devices, and after sending | `tests::dead_end`, `tests::needs_update` (`refusal_reasons_4_and_5_open_and_0_and_6_do_not`); `docs/withdrawal-notice-proverif/` | runtime, local relay over TCP; process crash; symbolic model |
 | first contact to an offline recipient: 2, 3 and 5 contenders, both key orders, a conflict after a refusal; refusal limits; a refusal lost on the relay, sent again after the interval; forged, foreign, mismatched, swapped-role, replayed and late refusals; an elicited refusal the initiator can make alone and a third party cannot check; a refusal the relay refuses or whose connection breaks, sent later; process death at each restart step | `tests::first_contact` | runtime, local relay over TCP; process crash |

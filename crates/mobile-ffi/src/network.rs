@@ -993,7 +993,7 @@ impl NetworkMessenger {
     /// transaction of the call that follows: a session of the other contact
     /// made in between is not seen. `add_contact` refuses a card that would
     /// share a handle, so that needs two such contacts pinned by an earlier
-    /// build, and that timing.)
+    /// build or by two processes at once, and that timing.)
     pub(super) fn handle_for(&self, peer: &[u8; 32]) -> Result<u64, CoreError> {
         let handle = handle_of(peer);
         match self.core.session_peer(handle)? {
@@ -1243,8 +1243,8 @@ fn transient(e: &CoreError) -> bool {
 }
 
 /// Test hook: the bits of a handle that [`handle_of`] keeps, on this thread.
-/// With fewer than all of them, contacts share handles, which real keys do
-/// only once in about 2^32 pairs.
+/// With fewer than all of them, contacts share handles, which two real keys
+/// do with probability 2^-64.
 #[cfg(test)]
 pub(crate) mod handle_hook {
     use std::cell::Cell;

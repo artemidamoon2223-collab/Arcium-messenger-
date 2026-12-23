@@ -28,6 +28,7 @@ use super::wire::client_id;
 use super::{crash_point, handle_of, peer_key, Budget, NetworkMessenger, SyncReport, TextState, BUDGET_EXHAUSTED};
 use crate::messaging_api::SendResult;
 use core_protocol::durable::SideWrite;
+use core_protocol::messaging::MessagingError;
 use crate::contacts::{contact_card_fingerprint, contact_key};
 use crate::accepted_handshake_key;
 use crate::{CoreError, PlaintextText};
@@ -1127,6 +1128,8 @@ impl NetworkMessenger {
         }
         let mut now = self.core.prior_send(&key, &client)?;
         if let Some(SendResult::AlreadyPending { message }) = now {
+            // By the handle alone: under another contact's session the core
+            // finds no such message, and nothing is given up.
             self.core.abandon_outgoing(handle_of(&key), message.message_id)?;
             crash_point("cancel_after_abandon");
             now = self.core.prior_send(&key, &client)?;
@@ -1295,11 +1298,14 @@ impl NetworkMessenger {
         let shared = {
             let (mut store, mut messenger) = self.core.lock()?;
             // Whether another contact's session holds the handle: read under
-            // the lock the delete is made under.
-            let shared = messenger
-                .peer_of(&store, handle)
-                .map_err(|e| CoreError::messaging(handle, e))?
-                .is_some_and(|owner| owner != key);
+            // the lock the delete is made under. A handle record that cannot
+            // be read names nobody and goes with the contact, as in
+            // `forget_peer`: it fails every round, and this is the way out.
+            let shared = match messenger.peer_of(&store, handle) {
+                Ok(owner) => owner.is_some_and(|owner| owner != key),
+                Err(MessagingError::InvalidRecord(_) | MessagingError::Store(StorageError::Decryption)) => false,
+                Err(e) => return Err(CoreError::messaging(handle, e)),
+            };
             let mut also = vec![
                 contact_key(&key),
                 meta_key(&key),

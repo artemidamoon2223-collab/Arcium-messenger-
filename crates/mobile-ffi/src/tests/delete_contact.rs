@@ -428,3 +428,28 @@ fn deleting_a_contact_clears_the_notes_of_forgotten_chains() {
     assert_eq!((r.dropped, r.published), (1, 0), "noted afresh under the new session: {r:?}");
     relay.stop();
 }
+
+/// A handle record that cannot be read, undecodable or not decryptable,
+/// fails every round; deleting the contact still works, removes the record
+/// and ends that.
+#[test]
+fn a_contact_whose_handle_record_cannot_be_read_can_be_deleted() {
+    for undecryptable in [false, true] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (alice, bob) = talking(&addr);
+        let handle = core_crypto::session_handle::local_session_handle(&key(&bob));
+        let record = format!("handle:v1/{handle:016x}");
+        if undecryptable {
+            super::restart::corrupt_record(&alice, &record);
+        } else {
+            alice.core.store.lock().unwrap().put(&record, b"garbage").unwrap();
+        }
+        assert!(!alice.net.sync_conversations().errors.is_empty(), "control: the record is read");
+        alice.net.delete_contact(bob.pk.clone()).unwrap();
+        assert_forgotten(&alice, &bob);
+        let r = alice.net.sync_conversations();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        relay.stop();
+    }
+}

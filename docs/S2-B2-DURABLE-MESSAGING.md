@@ -516,7 +516,7 @@ unreadable record (section 4). The rules of
 | state | forgetting | why |
 |---|---|---|
 | commit with unknown outcome on this handle | refused, `Unresolved`, nothing changed | an ambiguous commit is not a rollback; `recover_session` first (`delete_contact` does) |
-| handle registered to another peer | refused, `HandleCollision`, nothing changed | the records under it are not this peer's |
+| handle registered to another peer | that handle record stays; everything else listed above deleted in one transaction | the session under it is the other peer's; the contact must still be deletable |
 | anything else: established, unconfirmed, unreadable or missing records, nothing stored | everything listed above deleted in one transaction | the user's explicit decision |
 
 Tests: `messaging/tests/lifecycle.rs` (`forgetting_*`,

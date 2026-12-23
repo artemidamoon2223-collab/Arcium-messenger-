@@ -2,7 +2,7 @@
 //! (`local_session_handle`: 8 bytes of a hash of the key), between
 //! independent devices over a real relay.
 //!
-//! Real keys share a handle about once in 2^32 pairs, so the tests cut the
+//! Two real keys with one handle cost about 2^32 tries, so the tests cut the
 //! handle to no bits at all (`handle_hook`): on the test's thread every
 //! contact of every device has handle 0. `add_contact` refuses the second
 //! such card; a store that holds two (pinned by a build before that check)
@@ -396,6 +396,33 @@ fn deleting_a_contact_sharing_a_handle_leaves_the_other_contacts_session() {
     alice.send(&bob, "a1", "still here");
     settle(&[&alice, &bob]);
     assert_eq!(bob.texts(&alice), ["still here"]);
+    relay.stop();
+}
+
+/// What this process notes under the handle is the other contact's session's
+/// too: a message of a chain that session no longer knows, seen once before
+/// the contact that shares the handle is deleted, is named on its second
+/// arrival after it.
+#[test]
+fn deleting_a_contact_sharing_a_handle_keeps_the_notes_of_the_other_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, carol) = talking(&addr);
+    let forged = || {
+        let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n: 0 };
+        Envelope::Message {
+            sender: key(&bob),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
+        }
+        .encode()
+    };
+    inject(&addr, &alice, forged());
+    let r = alice.sync();
+    assert_eq!((r.dropped, r.published), (1, 0), "noted: {r:?}");
+    alice.net.delete_contact(carol.pk.clone()).unwrap();
+    inject(&addr, &alice, forged());
+    let r = alice.sync();
+    assert_eq!((r.dropped, r.published), (1, 1), "named to Bob: {r:?}");
     relay.stop();
 }
 

@@ -158,7 +158,7 @@ impl ArciumCore {
         })?;
         let key = contact_key(&parsed.dh_pk);
         // Listed before the transaction, which cannot list; the store's
-        // lock is held from here to the commit. (A card for this very key,
+        // lock is held from here to the commit, in this process. (A card for this very key,
         // if one is pinned, is answered below before this is looked at.)
         let handle = handle_of(&parsed.dh_pk);
         let shared = store

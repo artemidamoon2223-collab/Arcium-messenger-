@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import com.arcium.messenger.ffi.ArciumCoreWrapper
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,13 +100,27 @@ internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: (
  * Runs [block] on [dispatcher] as a coroutine of [owner] and waits for its
  * result. Cancelling the caller ends only the wait: [block] still runs, also
  * when it had not started yet (it was queued behind other work of
- * [dispatcher]). Its result or exception then reaches nobody.
+ * [dispatcher]). Its result or exception then reaches nobody, and
+ * [whenCallerGone] runs once [block] has ended, in place of whatever the
+ * caller would have done next. A caller that stays gets the result or the
+ * exception, and [whenCallerGone] does not run.
  */
 internal suspend fun <T> runOutlivingCaller(
     owner: CoroutineScope,
     dispatcher: CoroutineDispatcher,
+    whenCallerGone: () -> Unit,
     block: () -> T,
-): T = owner.async(dispatcher) { block() }.await()
+): T {
+    val call = owner.async(dispatcher) { block() }
+    try {
+        return call.await()
+    } catch (e: CancellationException) {
+        // [owner] is never cancelled and [block] does not suspend, so this
+        // is the caller's own cancellation. At once if the call has ended.
+        call.invokeOnCompletion { whenCallerGone() }
+        throw e
+    }
+}
 
 /**
  * The one [NetworkMessenger] of this process and the loop that syncs it.
@@ -207,25 +222,19 @@ class MessengerService(
      * after they were deleted. For cancelling a text: a round in flight could
      * otherwise send it once more after the cancel returned.
      *
-     * The call belongs to this service, not to its caller: while a round
-     * holds the sync thread it waits, and it still runs if the caller is
-     * cancelled meanwhile (the user confirmed the action and left the
-     * screen; [runOutlivingCaller]). Afterwards, whether [block] returned or
-     * threw, screens read again and the loop wakes ([changed]), so the
-     * caller need not, and a caller that is gone cannot.
+     * The call belongs to this service, not to its caller
+     * ([runOutlivingCaller]): while a round holds the sync thread it waits,
+     * and it still runs if the caller is cancelled meanwhile (the user
+     * confirmed the action and left the screen), for as long as the process
+     * lives. A caller that is gone cannot call [changed] afterwards, so this
+     * service then does; one that stays does it itself, as before.
      */
     suspend fun <T> callBetweenRounds(block: (NetworkMessenger) -> T): T =
-        runOutlivingCaller(actions, syncDispatcher) {
-            try {
-                block(messenger())
-            } finally {
-                changed()
-            }
-        }
+        runOutlivingCaller(actions, syncDispatcher, whenCallerGone = ::changed) { block(messenger()) }
 
     /** Local state changed (a text queued, a contact added): read again and sync soon. */
     fun changed() {
-        // Atomic: [callBetweenRounds] calls this from the sync thread.
+        // Atomic: after [callBetweenRounds] this can run on the sync thread.
         _revision.update { it + 1 }
         wake.trySend(Unit)
     }

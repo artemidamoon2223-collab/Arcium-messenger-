@@ -298,8 +298,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * more after this returns; later rounds never send it (Rust
      * `publish_pending` abandons a cancelled text instead). The call is the
      * service's (`callBetweenRounds`): leaving this screen while a round
-     * still holds the sync thread does not drop it, and the service tells
-     * screens to read again when it is done.
+     * still holds the sync thread does not drop it.
      */
     fun cancel(entry: ChatEntry) {
         val peer = peer ?: return
@@ -313,6 +312,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
                     error = "Cancel failed: ${e.message}. If the message shows Cancelled, it is not sent again.",
                 )
             }
+            service.changed()
         }
     }
 
@@ -330,6 +330,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
             } catch (e: CoreException) {
                 _state.value = _state.value.copy(error = "Not reset: ${e.message}")
             }
+            service.changed()
         }
     }
 
@@ -352,7 +353,8 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * runs, on the main thread, to leave the screen; on failure the error
      * is shown and the user can try again. If this screen is left before
      * the delete ran (a round held the sync thread), the contact is still
-     * deleted; [onDeleted] and the error then reach nobody.
+     * deleted, as long as the process lives; [onDeleted] and the error then
+     * reach nobody.
      */
     fun deleteContact(onDeleted: () -> Unit) {
         // Called on the main thread: a second tap while one delete is in
@@ -371,6 +373,7 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
             } finally {
                 deleting = false
             }
+            service.changed()
             if (deleted) onDeleted()
         }
     }

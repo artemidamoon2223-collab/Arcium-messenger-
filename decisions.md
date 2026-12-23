@@ -2951,3 +2951,9 @@ D-487 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35
 - Rung 3: ANDROID_LIFECYCLE, NETWORK (`classify`, `owner_gated` empty). Seven mutations, each caught by a named test, run in a scratch harness against stubs (no Android SDK in the sandbox). Two fresh reviews (Opus): the first found a false read error after a successful delete, the second a missing test; both fixed. The last commit was not reviewed again by a fresh agent.
 - CI on that head: all 10 check runs success; `INSTRUMENTATION tests=55 failures=0 errors=0 skipped=0`, both new emulator tests in the list; `E2E steps=35 passed=35 failed=0`. Not run on a phone.
 - Limits stated in the PR: an action still waiting is lost if the process dies; a failure after the screen was left is not shown; a contact re-added while its delete waits is deleted too. Arcium 2 not run (optional at rung 3). Nothing merged; merge only on «Мерж 395».
+
+D-488 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — «Мерж 395»: PR #395 merged
+- Owner, in this chat: «Мерж 395».
+- §7 step 1: head `5bd1fae8cf54d69a7b553c872e10a1b2b31df9e1` as expected, not a draft, `mergeable_state` clean, base `main` `2cd8db5` (not behind). Step 2: all 10 check runs on that SHA success, including the 6 required (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `branches/main` `protection`; rulesets: none). Merged with a merge commit pinned to that SHA.
+- `main` = `98b3d8ff7a83e3fd6c1265957b6169c1abb4b964` (parents `2cd8db5`, `5bd1fae`); `git diff 5bd1fae origin/main` is empty. Branch kept.
+- Clarification of D-487: "in that chat" there means this session's chat (Arcium 1.35), where the Owner has the report and gave «Исправь FA-1», not the advisor chat. FA-1 has no tracker row; adding one, and every other finding of the report, only on the Owner's word.

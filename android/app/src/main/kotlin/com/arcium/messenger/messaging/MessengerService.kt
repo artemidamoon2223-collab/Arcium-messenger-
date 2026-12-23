@@ -104,6 +104,10 @@ internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: (
  * [whenCallerGone] runs once [block] has ended, in place of whatever the
  * caller would have done next. A caller that stays gets the result or the
  * exception, and [whenCallerGone] does not run.
+ *
+ * [owner] must never be cancelled and must hold a `SupervisorJob`: with an
+ * ordinary job, the first [block] that throws would cancel [owner], and
+ * every later call would end at once without running.
  */
 internal suspend fun <T> runOutlivingCaller(
     owner: CoroutineScope,
@@ -353,7 +357,7 @@ class MessengerService(
         _link.value = linkAfterRound(report, System.currentTimeMillis()) { networkAvailable() }
         // In the background, screens read again only when the round changed
         // something, so an idle round decrypts no history.
-        if (visibleCount.get() > 0 || report.busy() || report.published > 0u) _revision.value++
+        if (visibleCount.get() > 0 || report.busy() || report.published > 0u) _revision.update { it + 1 }
         return report
     }
 

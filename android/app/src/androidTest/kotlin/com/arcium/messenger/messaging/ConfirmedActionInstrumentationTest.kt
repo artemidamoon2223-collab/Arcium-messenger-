@@ -11,8 +11,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -56,7 +59,7 @@ class ConfirmedActionInstrumentationTest {
             val screen = CoroutineScope(Job() + Dispatchers.Unconfined)
             screen.launch { service.callBetweenRounds { ran.countDown() } }
             // It waits for the sync thread: nothing ran yet.
-            assertFalse(ran.await(500, TimeUnit.MILLISECONDS))
+            assertFalse("the call ran while the sync thread was held", ran.await(500, TimeUnit.MILLISECONDS))
 
             screen.cancel()
             val before = service.revision.value
@@ -67,7 +70,28 @@ class ConfirmedActionInstrumentationTest {
             waitUntil("the revision to change") { service.revision.value > before }
         } finally {
             release.countDown()
-            runBlocking { holder.join() }
+            runBlocking { withTimeout(60_000) { holder.join() } }
+        }
+    }
+
+    /**
+     * The calls share one owner. A call whose block throws (Rust refused the
+     * action) must not end that owner: the next confirmed action still runs.
+     */
+    @Test
+    fun aCallThatFailsDoesNotStopLaterCalls() {
+        waitUntil("start-up") { ArciumApp.startup.state.value == StartupState.Ready }
+        val service = ArciumApp.messenger
+        runBlocking {
+            withTimeout(240_000) {
+                try {
+                    service.callBetweenRounds<Unit> { throw IllegalStateException("refused") }
+                    fail("the exception did not reach the caller")
+                } catch (e: IllegalStateException) {
+                    assertEquals("refused", e.message)
+                }
+                assertEquals(7, service.callBetweenRounds { 7 })
+            }
         }
     }
 }

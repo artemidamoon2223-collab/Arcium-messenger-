@@ -296,7 +296,9 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * not sent again and reads Cancelled, or Delivered if the receipt was
      * already here. On the sync thread, so no round in flight sends it once
      * more after this returns; later rounds never send it (Rust
-     * `publish_pending` abandons a cancelled text instead).
+     * `publish_pending` abandons a cancelled text instead). The call is the
+     * service's (`callBetweenRounds`): leaving this screen while a round
+     * still holds the sync thread does not drop it.
      */
     fun cancel(entry: ChatEntry) {
         val peer = peer ?: return
@@ -317,7 +319,8 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
     /**
      * Starts the secure session again (Rust `reset_session`), on the sync
      * thread so that a round in flight does not use the old session after
-     * it is given up. The next round starts the new one.
+     * it is given up. The next round starts the new one. Like [cancel], it
+     * is not dropped when this screen is left first.
      */
     fun resetSession() {
         val peer = peer ?: return
@@ -348,7 +351,10 @@ class ChatViewModel(savedState: SavedStateHandle) : ViewModel() {
      * card, the conversation, the session in any state and every text not
      * yet delivered. The contact is told nothing. On success [onDeleted]
      * runs, on the main thread, to leave the screen; on failure the error
-     * is shown and the user can try again.
+     * is shown and the user can try again. If this screen is left before
+     * the delete ran (a round held the sync thread), the contact is still
+     * deleted, as long as the process lives; [onDeleted] and the error then
+     * reach nobody.
      */
     fun deleteContact(onDeleted: () -> Unit) {
         // Called on the main thread: a second tap while one delete is in

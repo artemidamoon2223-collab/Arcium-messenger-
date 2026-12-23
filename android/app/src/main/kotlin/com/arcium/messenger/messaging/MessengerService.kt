@@ -6,11 +6,17 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import com.arcium.messenger.ffi.ArciumCoreWrapper
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -91,6 +97,36 @@ internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: (
 }
 
 /**
+ * Runs [block] on [dispatcher] as a coroutine of [owner] and waits for its
+ * result. Cancelling the caller ends only the wait: [block] still runs, also
+ * when it had not started yet (it was queued behind other work of
+ * [dispatcher]). Its result or exception then reaches nobody, and
+ * [whenCallerGone] runs once [block] has ended, in place of whatever the
+ * caller would have done next. A caller that stays gets the result or the
+ * exception, and [whenCallerGone] does not run.
+ *
+ * [owner] must never be cancelled and must hold a `SupervisorJob`: with an
+ * ordinary job, the first [block] that throws would cancel [owner], and
+ * every later call would end at once without running.
+ */
+internal suspend fun <T> runOutlivingCaller(
+    owner: CoroutineScope,
+    dispatcher: CoroutineDispatcher,
+    whenCallerGone: () -> Unit,
+    block: () -> T,
+): T {
+    val call = owner.async(dispatcher) { block() }
+    try {
+        return call.await()
+    } catch (e: CancellationException) {
+        // [owner] is never cancelled and [block] does not suspend, so this
+        // is the caller's own cancellation. At once if the call has ended.
+        call.invokeOnCompletion { whenCallerGone() }
+        throw e
+    }
+}
+
+/**
  * The one [NetworkMessenger] of this process and the loop that syncs it.
  *
  * All messaging state lives in Rust (docs/NET-MESSAGING.md, sections 5 and
@@ -138,6 +174,13 @@ class MessengerService(
      */
     private val loopLock = Mutex()
 
+    /**
+     * Owns the calls of [callBetweenRounds]. Never cancelled: this object
+     * lives as long as the process, and an action the user confirmed must
+     * not end with the screen that started it.
+     */
+    private val actions = CoroutineScope(SupervisorJob())
+
     /** Callers of [syncWhileVisible] running or waiting for [loopLock]. */
     private val visibleCount = AtomicInteger()
 
@@ -182,13 +225,21 @@ class MessengerService(
      * otherwise write that contact's records (its flags, its history) again
      * after they were deleted. For cancelling a text: a round in flight could
      * otherwise send it once more after the cancel returned.
+     *
+     * The call belongs to this service, not to its caller
+     * ([runOutlivingCaller]): while a round holds the sync thread it waits,
+     * and it still runs if the caller is cancelled meanwhile (the user
+     * confirmed the action and left the screen), for as long as the process
+     * lives. A caller that is gone cannot call [changed] afterwards, so this
+     * service then does; one that stays does it itself, as before.
      */
     suspend fun <T> callBetweenRounds(block: (NetworkMessenger) -> T): T =
-        withContext(syncDispatcher) { block(messenger()) }
+        runOutlivingCaller(actions, syncDispatcher, whenCallerGone = ::changed) { block(messenger()) }
 
     /** Local state changed (a text queued, a contact added): read again and sync soon. */
     fun changed() {
-        _revision.value++
+        // Atomic: after [callBetweenRounds] this can run on the sync thread.
+        _revision.update { it + 1 }
         wake.trySend(Unit)
     }
 
@@ -306,7 +357,7 @@ class MessengerService(
         _link.value = linkAfterRound(report, System.currentTimeMillis()) { networkAvailable() }
         // In the background, screens read again only when the round changed
         // something, so an idle round decrypts no history.
-        if (visibleCount.get() > 0 || report.busy() || report.published > 0u) _revision.value++
+        if (visibleCount.get() > 0 || report.busy() || report.published > 0u) _revision.update { it + 1 }
         return report
     }
 

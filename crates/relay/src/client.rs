@@ -10,7 +10,7 @@
 //! are the same whichever opened it.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, StreamOwned};
@@ -224,24 +224,59 @@ pub trait Connector {
 
 /// Plain TCP, the connector of [`Connection::connect`] and
 /// [`Connection::connect_v2`]: resolves `addr` on this device, connects to
-/// its first address within `timeout`, bounds every read and write by
-/// `timeout` (a TCP stream's flush returns at once: it holds no bytes back),
-/// and turns off Nagle's algorithm. It hands the host name to this device's
-/// resolver, so it is not for an onion address.
+/// the first of its addresses that accepts, trying them in the resolver's
+/// order within `timeout` for all of them together (`dial_each`), bounds
+/// every read and write by `timeout` (a TCP stream's flush returns at once:
+/// it holds no bytes back), and turns off Nagle's algorithm. It hands the
+/// host name to this device's resolver, so it is not for an onion address.
 pub struct TcpConnector;
 
 impl Connector for TcpConnector {
     fn connect(&self, addr: &str, timeout: Duration) -> io::Result<Box<dyn RelayStream>> {
-        let target = addr
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
-        let tcp = TcpStream::connect_timeout(&target, timeout)?;
+        let tcp = connect_tcp(addr, timeout)?;
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(timeout))?;
         tcp.set_nodelay(true)?;
         Ok(Box::new(tcp))
     }
+}
+
+/// A TCP connection to the first address of `addrs` that accepts one, within
+/// `timeout` after the addresses are known.
+fn connect_tcp(addrs: impl ToSocketAddrs, timeout: Duration) -> io::Result<TcpStream> {
+    let targets: Vec<SocketAddr> = addrs.to_socket_addrs()?.collect();
+    dial_each(&targets, timeout, TcpStream::connect_timeout)
+}
+
+/// Dials `targets` in order until one connects, within `timeout` for all of
+/// them together. An attempt gets the time left divided by the number of
+/// addresses not yet tried, so an address that answers nothing (a name with
+/// an IPv6 record for a relay that listens on IPv4 only, behind a firewall
+/// that drops the packets) cannot use up the time of those after it, and a
+/// single address has all of `timeout`, as before. The price: of several
+/// addresses, one that needs longer than its share to connect is given up,
+/// though alone it would have had all of `timeout`. Once the time is spent
+/// no further address is tried. The error is the last attempt's.
+fn dial_each<T>(
+    targets: &[SocketAddr],
+    timeout: Duration,
+    mut dial: impl FnMut(&SocketAddr, Duration) -> io::Result<T>,
+) -> io::Result<T> {
+    let start = Instant::now();
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for (tried, target) in targets.iter().enumerate() {
+        let share = timeout.saturating_sub(start.elapsed()) / (targets.len() - tried) as u32;
+        // A first attempt with no time is left to `dial` to refuse, as a
+        // zero `timeout` always was.
+        if tried > 0 && share.is_zero() {
+            break;
+        }
+        match dial(target, share) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// The stream `connector` opens to `addr`, with every read, write and flush
@@ -495,6 +530,99 @@ mod tests {
             }
         });
         addr
+    }
+
+    /// An address of this machine where nothing listens: a connection to it
+    /// is refused at once. Its own loopback address, so that no test's
+    /// listener can be on it.
+    fn nothing_listens() -> SocketAddr {
+        "127.0.0.78:1".parse().unwrap()
+    }
+
+    /// A relay whose name has several addresses is reached on the first that
+    /// accepts, not only tried on the first.
+    #[test]
+    fn a_relay_that_listens_on_a_later_address_is_reached() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = listener.local_addr().unwrap();
+        let tcp = connect_tcp(&[nothing_listens(), live][..], Duration::from_secs(10)).unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), live);
+    }
+
+    /// The addresses are dialled in the order given, each once, and when
+    /// none accepts the error is the last attempt's.
+    #[test]
+    fn every_address_is_tried_in_order_and_the_last_error_is_reported() {
+        let targets: Vec<SocketAddr> = ["192.0.2.1:7700", "192.0.2.2:7700", "192.0.2.3:7700"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        let mut dialled = Vec::new();
+        let result: io::Result<()> = dial_each(&targets, Duration::from_secs(10), |target, _| {
+            dialled.push(*target);
+            Err(io::Error::other(target.to_string()))
+        });
+        assert_eq!(dialled, targets);
+        assert_eq!(result.unwrap_err().to_string(), "192.0.2.3:7700");
+    }
+
+    /// An address that never answers has only its share of the time: half
+    /// with two addresses, so the second is still tried. The addresses left
+    /// share what the failed ones did not use, and a single address has all
+    /// of it.
+    #[test]
+    fn each_attempt_has_an_equal_share_of_the_time_left() {
+        let timeout = Duration::from_secs(10);
+        let shares = |count: usize| {
+            let targets = vec![nothing_listens(); count];
+            let mut shares = Vec::new();
+            let _: io::Result<()> = dial_each(&targets, timeout, |_, share| {
+                shares.push(share);
+                Err(io::Error::other("no answer"))
+            });
+            shares
+        };
+        // These attempts fail at once, so nearly all of the time is left.
+        let near = |share: Duration, expected: Duration| share <= expected && share + Duration::from_secs(1) > expected;
+
+        let one = shares(1);
+        assert!(one.len() == 1 && near(one[0], timeout), "{one:?}");
+        let two = shares(2);
+        assert!(near(two[0], timeout / 2) && near(two[1], timeout), "{two:?}");
+        let three = shares(3);
+        assert!(
+            near(three[0], timeout / 3) && near(three[1], timeout / 2) && near(three[2], timeout),
+            "{three:?}"
+        );
+    }
+
+    /// Once the time for all the addresses is spent, no further address is
+    /// dialled, and the error is that of the attempt that spent it.
+    #[test]
+    fn no_address_is_tried_after_the_time_is_spent() {
+        let timeout = Duration::from_millis(50);
+        let mut dialled = 0;
+        let result: io::Result<()> = dial_each(&[nothing_listens(); 3], timeout, |_, _| {
+            dialled += 1;
+            std::thread::sleep(timeout + Duration::from_millis(10));
+            Err(io::Error::new(io::ErrorKind::TimedOut, "no answer"))
+        });
+        assert_eq!(dialled, 1);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// As before the change: a name with no address is "not found" and
+    /// nothing is dialled, and a zero timeout reaches the first dial, which
+    /// `TcpStream::connect_timeout` refuses.
+    #[test]
+    fn no_address_and_a_zero_timeout_fail_as_before() {
+        let none: io::Result<()> = dial_each(&[], Duration::from_secs(10), |_, _| panic!("nothing to dial"));
+        assert_eq!(none.unwrap_err().kind(), io::ErrorKind::NotFound);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = listener.local_addr().unwrap();
+        let zero = connect_tcp(&[live, live][..], Duration::ZERO).unwrap_err();
+        assert_eq!(zero.kind(), io::ErrorKind::InvalidInput);
     }
 
     /// The TCP stream's write timeout is the one the connection sets through

@@ -199,6 +199,19 @@ fn send_result(outcome: SendOutcome) -> SendResult {
 /// the messenger's own types, so a plaintext stays in its wiping owner instead
 /// of being copied into, or out of, an ordinary `Vec<u8>`.
 impl ArciumCore {
+    /// The identity the session under `session_id` is registered to, if one
+    /// is stored there (`Messenger::peer_of`). A handle is 8 bytes of a hash
+    /// of a peer's key (`local_session_handle`), so two keys can share one:
+    /// the network layer, which derives the handle from a contact's key,
+    /// compares this with that key before it acts on the session
+    /// (`NetworkMessenger::handle_for`).
+    pub(crate) fn session_peer(&self, session_id: u64) -> Result<Option<[u8; 32]>, CoreError> {
+        let (store, messenger) = self.lock()?;
+        messenger
+            .peer_of(&store, session_id)
+            .map_err(|e| CoreError::messaging(session_id, e))
+    }
+
     /// The ids of every pending outgoing message, to every peer, from the
     /// store's key names alone (`Messenger::pending_outgoing_ids`). Read by
     /// the network layer's prune of `last_sent` (tracker R-22).

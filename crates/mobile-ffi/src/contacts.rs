@@ -13,6 +13,7 @@ use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 use x25519_dalek::PublicKey;
 
+use crate::network::handle_of;
 use crate::{ArciumCore, CoreError};
 use core_storage::{EncryptedStore, StorageError};
 
@@ -64,9 +65,24 @@ impl Card {
     }
 }
 
+const CONTACT_PREFIX: &str = "contact:v1/";
+
 pub(crate) fn contact_key(dh_pk: &[u8; 32]) -> String {
     let hex: String = dh_pk.iter().map(|b| format!("{b:02x}")).collect();
-    format!("contact:v1/{hex}")
+    format!("{CONTACT_PREFIX}{hex}")
+}
+
+/// The identity key a [`contact_key`] names; `None` for any other key.
+fn pinned_key(key: &str) -> Option<[u8; 32]> {
+    let hex = key.strip_prefix(CONTACT_PREFIX)?;
+    let mut dh_pk = [0u8; 32];
+    if hex.len() != 64 {
+        return None;
+    }
+    for (i, b) in dh_pk.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(dh_pk)
 }
 
 /// The pinned card for `dh_pk`, if this device has one.
@@ -115,6 +131,10 @@ impl ArciumCore {
     /// identity already pinned is refused with `ContactIdentityChanged` and
     /// changes nothing: a peer identity is never replaced silently. A card
     /// whose identity key has low order is refused with `InvalidContactCard`.
+    /// A card whose session handle (`local_session_handle`, 8 bytes of a hash
+    /// of its identity key) is that of a contact already pinned is refused
+    /// with `SessionIdCollision` and changes nothing: the two would share
+    /// one session, so only one of them could ever have one.
     /// Held back, like every call that sends or receives, until the store
     /// has been switched to version 3 (`switch.rs`).
     pub fn add_contact(&self, card: Vec<u8>) -> Result<Vec<u8>, CoreError> {
@@ -137,12 +157,23 @@ impl ArciumCore {
             msg: "mutex poisoned".into(),
         })?;
         let key = contact_key(&parsed.dh_pk);
+        // Listed before the transaction, which cannot list; the store's
+        // lock is held from here to the commit.
+        let handle = handle_of(&parsed.dh_pk);
+        let shared = store
+            .list_keys_with_prefix("contact:")?
+            .iter()
+            .filter_map(|k| pinned_key(k))
+            .any(|other| other != parsed.dh_pk && handle_of(&other) == handle);
         let tx = store.transaction()?;
         match tx.get(&key) {
             Ok(existing) if existing == card => return Ok(parsed.dh_pk.to_vec()),
             Ok(_) => return Err(CoreError::ContactIdentityChanged),
             Err(StorageError::NotFound) => {}
             Err(e) => return Err(e.into()),
+        }
+        if shared {
+            return Err(CoreError::SessionIdCollision { session_id: handle });
         }
         tx.put(&key, &card)?;
         tx.commit()?;
@@ -156,7 +187,7 @@ impl ArciumCore {
         })?;
         let mut out = Vec::new();
         for key in store.list_keys_with_prefix("contact:")? {
-            if !key.starts_with("contact:v1/") {
+            if !key.starts_with(CONTACT_PREFIX) {
                 continue;
             }
             let card = Card::decode(&store.get(&key)?)?;

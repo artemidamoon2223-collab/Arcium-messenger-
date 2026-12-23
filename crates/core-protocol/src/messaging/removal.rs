@@ -229,11 +229,14 @@ impl Messenger {
     /// there (the network layer's option B) or both have forgotten each
     /// other.
     ///
-    /// Refused, with nothing changed:
-    /// - [`MessagingError::Unresolved`] while a commit on `handle` has an
-    ///   unknown outcome;
-    /// - [`MessagingError::HandleCollision`] if `handle` belongs to another
-    ///   peer.
+    /// A `handle` registered to another peer is that peer's: its handle
+    /// record stays, as a provisional handshake naming another peer does,
+    /// and everything of `peer` goes all the same. (A handle is the caller's
+    /// short name for a peer, and two peers can share one; a session under
+    /// it is then the other peer's, and `peer` has none.)
+    ///
+    /// Refused, with nothing changed, with [`MessagingError::Unresolved`]
+    /// while a commit on `handle` has an unknown outcome.
     ///
     /// A store transaction cannot list keys, so the pending messages are
     /// listed before it. A send or receive another connection commits in
@@ -291,8 +294,8 @@ pub(super) fn id_in_key(key: &str, prefix: &str) -> Option<MessageId> {
 /// One transaction of [`Messenger::forget_peer`]: deletes `peer`'s session,
 /// handle and handshake records, `pending` (listed before it) and
 /// `also_delete`; marks each outgoing message in `pending` abandoned and
-/// leaves a `seen:` record for each incoming one. Nothing is written if
-/// `handle` belongs to another peer.
+/// leaves a `seen:` record for each incoming one. A handle record that
+/// names another peer is left.
 fn forget_listed(
     store: &mut EncryptedStore,
     handle: u64,
@@ -319,21 +322,15 @@ fn forget_listed(
         }
     }
     let tx = store.transaction().map_err(MessagingError::NotCommitted)?;
+    let mut delete = vec![session_storage_key(peer), handshake_key(peer)];
     match tx.get(&handle_key(handle)) {
-        Ok(bytes) => {
-            if decode_handle(&bytes).is_ok_and(|owner| owner != *peer) {
-                return Err(MessagingError::HandleCollision { handle });
-            }
-        }
-        // Absent, or unreadable: deleted with the rest.
-        Err(StorageError::NotFound | StorageError::Decryption) => {}
+        // Another peer's session under a colliding handle is not this
+        // peer's to delete.
+        Ok(bytes) if decode_handle(&bytes).is_ok_and(|owner| owner != *peer) => {}
+        // This peer's, absent, or unreadable: deleted with the rest.
+        Ok(_) | Err(StorageError::NotFound | StorageError::Decryption) => delete.push(handle_key(handle)),
         Err(e) => return Err(MessagingError::Store(e)),
     }
-    let mut delete = vec![
-        session_storage_key(peer),
-        handle_key(handle),
-        handshake_key(peer),
-    ];
     match tx.get(&provisional_key(handle)) {
         // Another peer's handshake under a colliding handle is not this
         // peer's to delete.

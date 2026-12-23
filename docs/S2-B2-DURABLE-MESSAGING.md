@@ -482,7 +482,9 @@ unreadable record (section 4). The rules of
 
 - One transaction deletes, whatever state the session is in (established,
   unconfirmed, unreadable or absent): the session record, the handle record
-  (also an unreadable one), the stored initiator handshake, the provisional
+  (also an unreadable one; not one that names another peer, whose session
+  holds a handle the two share: that session stays as it is), the stored
+  initiator handshake, the provisional
   handshake under the handle (unless it names another peer), every
   `outbox:` and `inbox:` record of the peer, and the caller's own records
   for the peer (`also_delete`).

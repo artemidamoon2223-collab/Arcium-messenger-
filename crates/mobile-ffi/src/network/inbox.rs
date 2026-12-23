@@ -28,7 +28,10 @@ impl NetworkMessenger {
                     report.dropped += 1;
                     return Ok(Fate::Delete);
                 }
-                let has_session = self.core.has_session(handle)?;
+                // A session of another contact under the same handle is not
+                // the sender's: the handshake then goes the way of a first
+                // one, and the core refuses it (`SessionIdCollision`).
+                let has_session = self.has_session_with(&sender)?;
                 // A responder session an older build stored on receipt of a
                 // handshake, untouched since, does not stop the handshake
                 // here: `establish_session_responder` alone decides whether
@@ -129,7 +132,14 @@ impl NetworkMessenger {
         // Without a session, the message is either the first one of a
         // recorded handshake — which creates the session if it
         // authenticates — or waits for its handshake (`NoSession`).
-        let first = !self.core.has_session(handle)?;
+        let first = !self.has_session_with(&sender)?;
+        // Another contact's session holds the sender's handle: the core,
+        // which takes the handle alone, would read the message under that
+        // session. There is none with the sender, and none can be made
+        // while that one stands; the message waits, as without a handshake.
+        if first && self.core.session_peer(handle)?.is_some() {
+            return Ok(Fate::Keep);
+        }
         let received = self.core.receive_committed(handle, wire);
         // Not a message of our established session: it may be the contact's
         // first message under a handshake recorded beside it, that is, the
@@ -456,7 +466,7 @@ impl NetworkMessenger {
     /// to the application, before the copy that leaves Rust ownership.
     pub(crate) fn pending_texts(&self, peer: &[u8; 32]) -> Result<Vec<PendingText>, CoreError> {
         let mut texts = Vec::new();
-        for m in self.core.pending_committed(handle_of(peer))? {
+        for m in self.core.pending_committed(self.handle_for(peer)?)? {
             if let Some(Payload::Text(text)) = Payload::decode(&m.plaintext) {
                 texts.push((m.message_id, text));
             }

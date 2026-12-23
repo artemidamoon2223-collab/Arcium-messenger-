@@ -265,7 +265,8 @@ pub struct NetworkMessenger {
     /// collected during a round and named to the peer in GONE messages at
     /// its end ([`Self::commit_gone`]). In memory only, and emptied after
     /// every round: a message not named (a crash, a round that failed) is
-    /// sent again by the peer and found again.
+    /// sent again by the peer and found again. A session given up in the
+    /// round names none ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]

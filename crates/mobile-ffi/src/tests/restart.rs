@@ -961,6 +961,86 @@ fn a_reset_clears_the_notes_of_forgotten_chains() {
     relay.stop();
 }
 
+/// R-21 across a contact's restart: the relay loses the first message of
+/// the session Alice started again, and a text of that session reaches Bob
+/// before it, twice. The second time is in the round that also brings the
+/// restart, so Bob finds the text beyond recall under the old session and
+/// then replaces that session. He must not name the text to Alice on the new
+/// one: she would give it up, though he can read it there when she sends it
+/// again. A message of another contact found in the same round is named all
+/// the same.
+#[test]
+fn a_text_found_beyond_recall_before_a_restart_is_not_named_on_the_new_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let carol = Device::new(&addr, 3);
+    meet(&bob, &carol);
+    round(&[&bob, &carol]);
+    say(&carol, &bob, "c1", "hello bob");
+    rounds(&[&carol, &bob], 3);
+    // Looks like a message of a chain Bob's session with Carol forgot.
+    let from_carol = {
+        let header = core_crypto::ratchet::Header { dh: [7; 32], pn: 0, n: 0 };
+        Envelope::Message {
+            sender: key(&carol),
+            wire: [&header.to_bytes()[..], &[0u8; FORGED_BODY][..]].concat(),
+        }
+        .encode()
+    };
+    let empty = |of: &Device| {
+        let seqs = relay.stored(&key(of)).into_iter().map(|(seq, _)| seq).collect();
+        let mut c = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
+        c.delete(key(of), seqs).unwrap();
+    };
+
+    // Alice starts again and writes. The relay keeps her envelopes from Bob.
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    round(&[&alice]);
+    say(&alice, &bob, "a2", "under the new session");
+    round(&[&alice]);
+    let sent: Vec<Vec<u8>> = relay.stored(&key(&bob)).into_iter().map(|(_, e)| e).collect();
+    empty(&bob);
+    let of_kind = |message: bool| -> Vec<Vec<u8>> {
+        let is = |e: &Vec<u8>| matches!(Envelope::decode(e), Some(Envelope::Message { .. })) == message;
+        sent.iter().filter(|e| is(e)).cloned().collect()
+    };
+    let (handshake, messages) = (of_kind(false), of_kind(true));
+    assert_eq!((handshake.len(), messages.len()), (1, 2), "the handshake; OPEN and the text");
+    let (open, text) = (&messages[0], &messages[1]);
+
+    // The text alone: noted, not named.
+    inject(&addr, &bob, text.clone());
+    inject(&addr, &bob, from_carol.clone());
+    round(&[&bob]);
+    assert!(!peer_reset(&bob, &alice));
+    empty(&alice);
+    empty(&carol);
+
+    // The text again, then what it needed.
+    for envelope in [&from_carol, text, &handshake[0], open] {
+        inject(&addr, &bob, envelope.clone());
+    }
+    round(&[&bob]);
+    assert!(peer_reset(&bob, &alice), "Bob's session is the new one");
+    assert_eq!(stored_messages(&relay, &carol).len(), 1, "Carol's message is named to her");
+
+    round(&[&alice]);
+    assert_ne!(
+        chat(&alice, &bob).last().unwrap(),
+        &(true, S::NotDelivered, "under the new session".into()),
+        "given up, though Bob can read it"
+    );
+    rounds(&[&bob, &alice], 2);
+    assert_eq!(
+        chat(&alice, &bob).last().unwrap(),
+        &(true, S::Delivered, "under the new session".into())
+    );
+    let received = chat(&bob, &alice).into_iter().filter(|e| e.2 == "under the new session").count();
+    assert_eq!(received, 1);
+    relay.stop();
+}
+
 /// Starting again clears the notice that the contact started again: Bob,
 /// told that Alice did, starts again himself, and the notice goes at once,
 /// before any round.

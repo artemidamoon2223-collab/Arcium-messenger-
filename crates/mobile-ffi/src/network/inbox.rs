@@ -425,10 +425,15 @@ impl NetworkMessenger {
     }
 
     /// Forgets the notes of messages of chains the session `handle` no
-    /// longer knows (R-21, `forgotten_seen`): it is gone, and a new session
-    /// with the contact has the same handle.
+    /// longer knows (R-21, `forgotten_seen`), and the messages this round
+    /// found beyond recall under it and has not named yet (`gone`): it is
+    /// gone, and a new session with the contact has the same handle. One of
+    /// those messages may be of that new session, read before the first
+    /// message that creates it here: named there, the contact would give up
+    /// a text that this device can read when it is sent again.
     pub(crate) fn forget_forgotten_notes(&self, handle: u64) {
         self.forgotten_seen.lock().expect("forgotten_seen").remove(&handle);
+        self.gone.lock().expect("gone").remove(&handle);
     }
 
     /// Test aid: how many messages found beyond recall wait to be named.

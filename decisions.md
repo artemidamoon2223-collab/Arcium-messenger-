@@ -2969,3 +2969,8 @@ D-489 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35
 D-490 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — «Р106 а»: rung 3 for PR #396; CI green
 - Owner, in this chat: «Р106a» (taken as «Р106 а»): rung 3, no Arcium 2 (PROTOCOL named by `qc.py classify` by path only). The PR body's rung line says so.
 - CI on `da1f36f`: all 9 check runs success, including the 6 required. `core-rust`: 18 result lines, 1313 passed, 0 failed, the six new tests by name; `INSTRUMENTATION tests=55 failures=0 errors=0 skipped=0`; `E2E steps=35 passed=35 failed=0`. `mergeable_state` clean. The PR is still a draft (marked ready at the merge). Nothing merged; merge only on «Мерж 396».
+
+D-491 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — «Мерж 396»: PR #396 merged
+- Owner, in this chat: «Мерж 396».
+- §7 step 1: head `da1f36f241b89ae273f0c7815b9dbe1257420f50` as expected, draft, `mergeable_state` clean, base `main` `98b3d8f` (not behind). Step 2: all 9 check runs on that SHA success, including the 6 required (core-rust, ts-crypto, action-pins, qc-unit, arcium-build, arcium-test, read from `branches/main` `protection`; rulesets: none). Marked ready; merged with a merge commit pinned to that SHA.
+- `main` = `defd3eac56577fd12bf9f1617deaceaa13d2d5d3` (parents `98b3d8f`, `da1f36f`); `git diff da1f36f origin/main` is empty. Branch kept. E-1 and E-2 have no tracker row; adding one, and the other findings of the report, only on the Owner's word. Residual named in #396: a log reader that holds a full pipe and does not read it blocks the relay under `--log`.

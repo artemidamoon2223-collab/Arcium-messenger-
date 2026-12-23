@@ -178,13 +178,14 @@ pub const DEFAULT_MAX_TOTAL_BYTES: usize = 1 << 30;
 /// What one stored envelope counts under [`RelayConfig::max_total_bytes`]
 /// beside its bytes: its number, time and digest, its place in the two maps of
 /// its [`Mailbox`] and the allocator's overhead. Rounded up from the most they
-/// take (`tests/memory.rs` measures it).
-pub const ENVELOPE_COST: usize = 512;
+/// take (`tests/memory.rs` measures it), which is when the mailbox's index
+/// holds about nine places for each envelope ([`give_back_room`]).
+pub const ENVELOPE_COST: usize = 640;
 /// What one mailbox counts under [`RelayConfig::max_total_bytes`], however few
-/// envelopes it holds: its key, its place in the map of mailboxes (up to
-/// about five places, just before that map gives room back) and the smallest
-/// size of its own two maps. Rounded up as [`ENVELOPE_COST`] is.
-pub const MAILBOX_COST: usize = 1536;
+/// envelopes it holds: its key, its place in the map of mailboxes (about nine
+/// places at most, [`give_back_room`]) and the smallest size of its own two
+/// maps. Rounded up as [`ENVELOPE_COST`] is.
+pub const MAILBOX_COST: usize = 1792;
 /// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
 /// size, in a mailbox of its own.
 pub const MIN_TOTAL_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST;
@@ -236,7 +237,7 @@ struct Stored {
 struct Mailbox {
     entries: BTreeMap<u64, Stored>,
     by_digest: HashMap<[u8; 32], u64>,
-    /// The most envelopes held since `by_digest` last gave room back
+    /// The most digests held since `by_digest` last gave room back
     /// ([`give_back_room`]).
     most: usize,
 }
@@ -249,6 +250,11 @@ struct Mailbox {
 /// average. `most` is counted here because `capacity` does not tell the
 /// room: it leaves out places freed by a removal that cannot be used again
 /// before the map is rebuilt.
+///
+/// Until then a map holds at most about nine places for each entry. It
+/// doubles only when more than half of the places it may fill (7/8 of all)
+/// hold entries, the rest being such lost places, so it has at most 32/7
+/// places for each of `most`, and down to half of those are left.
 fn give_back_room<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: &mut usize) {
     if 2 * map.len() < *most {
         map.shrink_to_fit();
@@ -456,7 +462,7 @@ impl State {
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
     /// grows with the envelopes stored and with the mailboxes (the map's
-    /// room, at most about five places for each mailbox held),
+    /// room, at most about nine places for each mailbox held),
     /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
     /// nothing expired. A mailbox it empties is removed, and the map gives
@@ -2743,7 +2749,7 @@ mod tests {
         assert_eq!(c.handshake_timeout, Duration::from_secs(10));
         assert_eq!(c.auth_timeout, Duration::from_secs(60));
         assert_eq!(c.request_timeout, Duration::from_secs(120));
-        assert_eq!((ENVELOPE_COST, MAILBOX_COST), (512, 1536));
+        assert_eq!((ENVELOPE_COST, MAILBOX_COST), (640, 1792));
         assert_eq!(MAX_DELETE, 4096);
     }
 

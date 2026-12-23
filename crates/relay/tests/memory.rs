@@ -85,6 +85,42 @@ fn taken_and_counted(mailboxes: usize, sent: usize, kept: usize, left: usize) ->
     (taken, left * (MAILBOX_COST + kept * (SMALLEST + ENVELOPE_COST)))
 }
 
+/// As [`taken_and_counted`], for `live` envelopes, in one mailbox or
+/// (`each`) in one of their own each, of which the oldest is deleted and a
+/// new one sent `churn` times, and then the older half deleted: removals
+/// leave places in a hash map that cannot be used again, and it doubles for
+/// them once although it holds no more than before.
+fn taken_and_counted_after_churn(each: bool, live: usize, churn: usize) -> (usize, usize) {
+    let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
+    let connect = || Connection::connect(&relay.addr().to_string(), Duration::from_secs(10)).unwrap();
+    connect().get_bundle([0xff; 32]).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let before = IN_USE.load(Ordering::Relaxed);
+    let mut c = connect();
+    let to = |i: usize| key(if each { i } else { 0 });
+    let delete = |c: &mut Connection, i: usize| {
+        let oldest = relay.stored(&to(i))[0].0;
+        c.delete(to(i), vec![oldest]).unwrap();
+    };
+    for i in 0..live {
+        c.send(to(i), envelope(i)).unwrap();
+    }
+    for i in 0..churn {
+        delete(&mut c, i);
+        c.send(to(live + i), envelope(live + i)).unwrap();
+    }
+    let kept = live.div_ceil(2);
+    for i in churn..churn + live - kept {
+        delete(&mut c, i);
+    }
+    drop(c);
+    std::thread::sleep(Duration::from_millis(100));
+    let taken = (IN_USE.load(Ordering::Relaxed) - before).max(0) as usize;
+    relay.stop();
+    let mailboxes = if each { kept } else { 1 };
+    (taken, mailboxes * MAILBOX_COST + kept * (SMALLEST + ENVELOPE_COST))
+}
+
 /// One test, so that nothing else runs in the process while it counts. The
 /// numbers are the worst for a hash map, which doubles when it is 7/8 full:
 /// one more than fits before it does.
@@ -108,5 +144,12 @@ fn stored_envelopes_take_no_more_memory_than_the_cap_counts() {
         assert!(taken <= counted, "{what}: {taken} bytes taken, {counted} counted");
         // And not far more than is taken, or the cap would refuse too early.
         assert!(counted <= 8 * taken, "{what}: {taken} bytes taken, {counted} counted");
+    }
+    // The number of live envelopes is the worst here too: just over half of
+    // what a map of 512 places may fill.
+    for (what, each) in [("one mailbox, churned", false), ("a mailbox each, churned", true)] {
+        let (taken, counted) = taken_and_counted_after_churn(each, 230, 12_000);
+        println!("{what}: {taken} bytes taken, {counted} counted");
+        assert!(taken <= counted, "{what}: {taken} bytes taken, {counted} counted");
     }
 }

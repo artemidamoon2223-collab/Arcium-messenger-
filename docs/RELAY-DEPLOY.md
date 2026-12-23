@@ -135,7 +135,7 @@ nc -vz relay.example.org 7700
 - One thread per connection; at most 1024 connections, 32 per IP address
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
   mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
-  envelope's bytes and 512 more, and 1536 for each mailbox that holds one,
+  envelope's bytes and 640 more, and 1792 for each mailbox that holds one,
   about what they take in memory; so it holds fewer small envelopes than
   their bytes alone suggest. No rate limit on SENDs beyond those caps.
 - A connection that has not logged in (AUTH) is closed 60 s after its TLS
@@ -152,7 +152,7 @@ nc -vz relay.example.org 7700
   `Restart=on-failure` starts it again from the database.
 - Anyone with the connection string can fill the 1 GiB with keys made for
   the purpose, and since the costs count, with far less traffic than 1 GiB:
-  about 500,000 of the smallest envelopes, each to a key of its own. The
+  about 430,000 of the smallest envelopes, each to a key of its own. The
   relay then refuses every new envelope until those are 7
   days old; after that a refused SEND drops them (the relay looks at most
   once a minute). A restart does not clear them when `--db` is set. Denial

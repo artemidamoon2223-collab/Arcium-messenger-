@@ -3079,3 +3079,9 @@ D-507 2026-12-23 AGENT (session `013Fd9vybZMSfwh1eNGhyBfg`, "Arcium 1.36") — A
 - The Owner had merged #401 meanwhile (D-506). #400 updated by GitHub's merge of `main` and nothing else: head `005fe6b6b7fa352407d1899e7096544f7b59461b`, base `1af9480`; its changed lines are the same as those reviewed. CI: 9 of 9 success, `core-rust` 19 result lines, 1353 passed, 0 failed, 9 ignored; `mergeable_state` clean; draft.
 - Cost: about $4.25 (the phase records give 4.16 and 4.25 for one session; the counter reads 8.41, the known double count).
 - Nothing merged; merge only on «Мерж 400».
+
+D-508 2026-12-23 OWNER + AGENT (session `013Fd9vybZMSfwh1eNGhyBfg`, "Arcium 1.36") — PR #400 merged (session handle)
+- Owner, in this chat: «Мерж 400», after the Builder had given the Arcium 2 result (NEEDS_DISCUSSION, D-507) and its four remarks. Fresh read before it: head `005fe6b6b7fa352407d1899e7096544f7b59461b`, all 9 check runs success, including the 6 required, `mergeable_state` clean, no comments, reviews or threads, merge base = `main` `1af9480`. Marked ready (`ccr/ready_for_review`), merged with a merge commit pinned to the head.
+- `main` = `139de637cde075ad84eab51726a55f55d8ca4cc6`, parents `1af9480`, `005fe6b`; its tree equals the head's; 13 files, 715 insertions, 65 deletions. Branch kept.
+- Both fixes of the task («Р110 а») are merged: #399 (D-505) and #400. Not established: a phone, a deployed relay, real keys with one handle, two processes on one database.
+- Left, only on the Owner's word: a tracker PR for both (R-60's remaining item, R-28, R-54, the relay's connection bounds; a new row for the session handle); sessions stored by the whole key (changes stored records; a design task of its own, rung 4); the other findings of the scan (the report is with the Owner); archiving the review chat `session_013Fd9w3itEmrQKrj1dn2j99`; deleting the branches `claude/relay-connection-delete-memory-limits` and `claude/session-handle-owner-check` on github.com.

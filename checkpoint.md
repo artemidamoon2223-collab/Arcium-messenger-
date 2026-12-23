@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-23 UTC (after D-499), by session 1.35 (013Fd9w1mYRy1mMNhtYZSfSm); open PRs: #398 (draft, E-3, green, rung 3 by «Р109 а», waits for «Мерж 398»)
+Updated: 2026-12-23 UTC (after D-500), by session 1.35 (013Fd9w1mYRy1mMNhtYZSfSm); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-500.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-501.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `8bd85fdb358b54531c4243ef6a496c81c073e6d9` (merge of PR #397, D-497; earlier merges: `decisions.md`)
+- `main` = `c97a489421c8ba29f1f9a13560de9ceabc5bf1d1` (merge of PR #398, D-500; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.35 (D-487..D-499): whole-code analysis done; the report is with the Owner, not in this repository. FA-1 (#395), E-1 and E-2 (#396), C-1 (#397) fixed and merged. E-3: draft #398, green, rung 3 («Р109 а»), waits for «Мерж 398». Other findings, and tracker rows, only on the Owner's word.
+- Session 1.35 (D-487..D-500): whole-code analysis done; the report is with the Owner, not in this repository. FA-1 (#395), E-1 and E-2 (#396), C-1 (#397), E-3 (#398) fixed and merged. Other findings, and tracker rows, only on the Owner's word.
 - Arcium 2 spend counter (D-495, D-496): not being fixed, the sum does not matter to the Owner; the plan is in D-495. It restarts at $0 in each review chat, so the monthly cap does not work across chats (December: about $68).
 - Task 1.34 (D-484..D-486, «Р104 а» step 2 of 3): done, #394 merged. Step 3 on the Owner's word. Stale 7-day wording in `prekeys.rs` and NET-MESSAGING Retention: fix only on the Owner's word.
 - Tasks 1.30–1.33 (D-473..D-483): done, #390–#393 merged; proposals and leftovers in those PRs and D-476, on the Owner's word.

@@ -3024,3 +3024,9 @@ D-499 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35
 - Owner, in this chat: «Р109 а»: rung 3, without the Arcium 2 review. PR body updated ("Rung 3: DOCS, NETWORK, PROTOCOL").
 - CI on `1e06d446473b4771404397affde450ab7d8641f9`: all 9 check runs success, including the 6 required. `core-rust`: 18 result lines ok, 1319 passed, 0 failed, 9 ignored; the five new tests in its log by name.
 - PR #398 open, draft, `mergeable_state` clean, no comments. Nothing merged; merge only on «Мерж 398».
+
+D-500 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — PR #398 merged (E-3)
+- Owner, in this chat: «Мерж 398» (the Owner had switched the session back to Opus before it). Fresh read before it: head `1e06d446473b4771404397affde450ab7d8641f9`, all 9 check runs success, including the 6 required, `mergeable_state` clean, no comments, reviews or threads, merge base = `main` `8bd85fd`. Marked ready (`ccr/ready_for_review`), merged with a merge commit pinned to the head.
+- `main` = `c97a489421c8ba29f1f9a13560de9ceabc5bf1d1`, parents `8bd85fd`, `1e06d44`; its tree `6f6afac939dc48c4114cb6f163ab5fbce2368e2c` equals the head's (empty diff); 3 files, 152 insertions, 12 deletions. Branch kept. Unsubscribed from the PR; the work tree removed.
+- Not established: IPv6 itself, Android's resolver order, a phone, a deployed relay.
+- Of the whole-code analysis FA-1, E-1, E-2, C-1 and E-3 are fixed and merged. The other findings, and tracker rows for these five, only on the Owner's word.

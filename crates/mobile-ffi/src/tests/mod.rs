@@ -1754,6 +1754,7 @@ mod round_order;
 mod publish_turns;
 mod rekey;
 mod dead_end;
+mod shared_handle;
 // Kills child processes by abort(): Unix only, as `network_crash`.
 #[cfg(unix)]
 mod soak;

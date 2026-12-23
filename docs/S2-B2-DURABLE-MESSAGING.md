@@ -482,7 +482,9 @@ unreadable record (section 4). The rules of
 
 - One transaction deletes, whatever state the session is in (established,
   unconfirmed, unreadable or absent): the session record, the handle record
-  (also an unreadable one), the stored initiator handshake, the provisional
+  (also an unreadable one; not one that names another peer, whose session
+  holds a handle the two share: that session stays as it is), the stored
+  initiator handshake, the provisional
   handshake under the handle (unless it names another peer), every
   `outbox:` and `inbox:` record of the peer, and the caller's own records
   for the peer (`also_delete`).
@@ -514,7 +516,7 @@ unreadable record (section 4). The rules of
 | state | forgetting | why |
 |---|---|---|
 | commit with unknown outcome on this handle | refused, `Unresolved`, nothing changed | an ambiguous commit is not a rollback; `recover_session` first (`delete_contact` does) |
-| handle registered to another peer | refused, `HandleCollision`, nothing changed | the records under it are not this peer's |
+| handle registered to another peer | that handle record stays; everything else listed above deleted in one transaction | the session under it is the other peer's; the contact must still be deletable |
 | anything else: established, unconfirmed, unreadable or missing records, nothing stored | everything listed above deleted in one transaction | the user's explicit decision |
 
 Tests: `messaging/tests/lifecycle.rs` (`forgetting_*`,

@@ -666,22 +666,38 @@ fn forgetting_removes_an_unreadable_session_or_handle_record() {
     }
 }
 
-/// A handle registered to another peer is refused, and nothing changes,
-/// not even the caller's records.
+/// A handle registered to another peer is that peer's: forgetting a peer
+/// that shares it removes that peer's own records (here what an earlier
+/// session with it left, and the caller's) and nothing of the session that
+/// holds the handle, which goes on.
 #[test]
-fn forgetting_refuses_a_handle_that_belongs_to_another_peer() {
+fn forgetting_a_peer_leaves_a_handle_that_belongs_to_another_peer() {
     let mut p = memory_peers();
     let carol = pair().alice_pk;
     new_message(send(&mut p, b"L", b"x"));
-    p.a.put("app:v1/carol", b"history").unwrap();
     let before = records(&p.a);
-    assert!(matches!(
-        p.am.forget_peer(&mut p.a, ALICE_HANDLE, &carol, &["app:v1/carol".into()]),
-        Err(MessagingError::HandleCollision {
-            handle: ALICE_HANDLE
-        })
-    ));
-    assert_eq!(records(&p.a), before);
+    let left_by_carol = [
+        session_storage_key(&carol),
+        handshake_key(&carol),
+        outbox_key(&carol, &[1; 32]),
+        inbox_key(&carol, &[2; 32]),
+        "app:v1/carol".to_string(),
+    ];
+    for key in &left_by_carol {
+        p.a.put(key, b"carol's").unwrap();
+    }
+    p.am.forget_peer(&mut p.a, ALICE_HANDLE, &carol, &["app:v1/carol".into()])
+        .unwrap();
+    let mut after = records(&p.a);
+    // The unread incoming message leaves its seen record, as always.
+    assert!(after.remove(&seen_key(&carol, &[2; 32])).is_some());
+    assert_eq!(after, before, "Carol's records are gone, Bob's are as they were");
+    assert_eq!(p.am.peer_of(&p.a, ALICE_HANDLE).unwrap(), Some(p.bob_pk));
+    assert_eq!(new_message(send(&mut p, b"M", b"y")).generation, 2);
+
+    // And forgetting the peer that holds the handle removes it, as before.
+    forget_bob(&mut p, &[]).unwrap();
+    assert_eq!(p.am.peer_of(&p.a, ALICE_HANDLE).unwrap(), None);
 }
 
 /// While a commit on the handle has an unknown outcome, forgetting waits for

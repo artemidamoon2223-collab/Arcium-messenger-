@@ -28,6 +28,7 @@ use super::wire::client_id;
 use super::{crash_point, handle_of, peer_key, Budget, NetworkMessenger, SyncReport, TextState, BUDGET_EXHAUSTED};
 use crate::messaging_api::SendResult;
 use core_protocol::durable::SideWrite;
+use core_protocol::messaging::MessagingError;
 use crate::contacts::{contact_card_fingerprint, contact_key};
 use crate::accepted_handshake_key;
 use crate::{CoreError, PlaintextText};
@@ -1127,6 +1128,8 @@ impl NetworkMessenger {
         }
         let mut now = self.core.prior_send(&key, &client)?;
         if let Some(SendResult::AlreadyPending { message }) = now {
+            // By the handle alone: under another contact's session the core
+            // finds no such message, and nothing is given up.
             self.core.abandon_outgoing(handle_of(&key), message.message_id)?;
             crash_point("cancel_after_abandon");
             now = self.core.prior_send(&key, &client)?;
@@ -1174,7 +1177,7 @@ impl NetworkMessenger {
             return Err(invalid("the contact's device resolves this conflict"));
         }
         let handle = handle_of(&key);
-        if self.core.has_session(handle)? {
+        if self.has_session_with(&key)? {
             if self.confirmed(handle)? {
                 // The peer accepted this session after all: nothing to do.
                 return self.update_known_meta(&key, |m| m.flags &= !FLAG_CONFLICT);
@@ -1236,7 +1239,7 @@ impl NetworkMessenger {
         let handle = handle_of(&key);
         // The removal is refused while a commit has an unknown outcome.
         self.core.recover_if_unresolved(handle)?;
-        if self.core.has_session(handle)? {
+        if self.has_session_with(&key)? {
             // A session record that cannot be read is refused by the
             // removal; refuse it here, before any text is given up.
             self.confirmed(handle)?;
@@ -1273,8 +1276,10 @@ impl NetworkMessenger {
     /// a new session with a contact who stays, use `reset_session`.
     ///
     /// The contact need not be pinned: deleting again removes whatever is
-    /// left. Refused if the contact's session handle is registered to
-    /// another identity (`SessionIdCollision`).
+    /// left. If the contact's session handle is registered to another
+    /// identity (two keys can share a handle: `handle_of`), what is stored
+    /// under the handle is that other contact's session and stays, and
+    /// everything of this contact goes all the same.
     ///
     /// A chat record is written only in a transaction that finds the card
     /// still pinned, so no call that read the contact before the delete
@@ -1290,19 +1295,31 @@ impl NetworkMessenger {
         // Forgetting is refused while a commit on the handle has an unknown
         // outcome; establish what the store holds first, as a round does.
         self.core.recover_if_unresolved(handle)?;
-        {
+        let shared = {
             let (mut store, mut messenger) = self.core.lock()?;
+            // Whether another contact's session holds the handle: read under
+            // the lock the delete is made under. A handle record that cannot
+            // be read names nobody and goes with the contact, as in
+            // `forget_peer`: it fails every round, and this is the way out.
+            let shared = match messenger.peer_of(&store, handle) {
+                Ok(owner) => owner.is_some_and(|owner| owner != key),
+                Err(MessagingError::InvalidRecord(_) | MessagingError::Store(StorageError::Decryption)) => false,
+                Err(e) => return Err(CoreError::messaging(handle, e)),
+            };
             let mut also = vec![
                 contact_key(&key),
                 meta_key(&key),
                 open_key(&key),
                 accepted_handshake_key(&key),
-                crate::network::far_wait_key(handle),
                 crate::failed_first::failed_first_key(&key),
                 switch_seen_key(&key),
                 withdrawal_key(&key),
                 crate::version_floor::version_floor_key(&key),
             ];
+            // Keyed by the handle: that session's, if it is another's.
+            if !shared {
+                also.push(crate::network::far_wait_key(handle));
+            }
             also.extend(store.list_keys_with_prefix(&entry_namespace(&key))?);
             // Each index key with an empty last part is this contact's prefix
             // in a namespace shared by all contacts.
@@ -1318,15 +1335,19 @@ impl NetworkMessenger {
             messenger
                 .forget_peer(&mut store, handle, &key, &also)
                 .map_err(|e| CoreError::messaging(handle, e))?;
-        }
+            shared
+        };
         // In-memory state kept per contact. `last_sent` is keyed by message
         // id: its entries for this contact are never consulted again, and
         // the next round drops them (`prune_sent`).
         self.refused.lock().expect("refused").remove(&key);
         // A new session with this contact has the same handle; its stored
-        // waits went with the rest.
-        self.far_waits_deleted(handle);
-        self.forget_forgotten_notes(handle);
+        // waits went with the rest. (Not those of another contact's session
+        // under the handle.)
+        if !shared {
+            self.far_waits_deleted(handle);
+            self.forget_forgotten_notes(handle);
+        }
         let mut refusals = self.refusals.lock().expect("refusals");
         refusals.queued.retain(|(to, _, _)| *to != key);
         refusals.last_to.remove(&key);
@@ -1426,7 +1447,7 @@ impl NetworkMessenger {
         for peer in &peers {
             let refresh = self.refresh(peer)?;
             let handle = handle_of(peer);
-            if self.core.has_session(handle)? {
+            if self.has_session_with(peer)? {
                 // A session the peer has authenticated a message on (the
                 // peer's, accepted here, or ours, confirmed by the peer) ends a
                 // conflict, the wait for it and a requested start. Our own
@@ -1606,6 +1627,7 @@ impl NetworkMessenger {
         retire: Retire,
         note: Option<&dyn Fn(&mut Meta)>,
     ) -> Result<(), CoreError> {
+        // Every caller has asked `has_session_with(peer)`.
         let handle = handle_of(peer);
         // A text whose receipt was committed earlier in this round, before
         // `refresh` read it, is Delivered, not given up: the receipt left
@@ -2072,7 +2094,7 @@ impl NetworkMessenger {
         // every `chat_send` and `chat_entries`, so recovery cannot wait for
         // the next received message.
         self.core.recover_if_unresolved(handle)?;
-        let has_session = self.core.has_session(handle)?;
+        let has_session = self.has_session_with(peer)?;
         if has_session {
             // Received texts: into the history, then marked read.
             for (message_id, text) in self.pending_texts(peer)? {
@@ -2251,7 +2273,7 @@ impl NetworkMessenger {
 
     fn session_state(&self, peer: &[u8; 32], meta: &Meta) -> Result<ChatSessionState, CoreError> {
         let handle = handle_of(peer);
-        if !self.core.has_session(handle)? {
+        if !self.has_session_with(peer)? {
             return Ok(if meta.flags & FLAG_ACCEPT_ONLY != 0 {
                 ChatSessionState::AwaitingPeerSession
             } else {

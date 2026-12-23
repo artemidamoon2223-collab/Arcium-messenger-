@@ -194,7 +194,7 @@ impl NetworkMessenger {
             // handshake, accepted in an earlier round (a message of the
             // contact on it ends the record); or one of its own, started
             // only after a reset, which ends the wait.
-            if self.core.has_session(handle_of(&peer))? {
+            if self.has_session_with(&peer)? {
                 continue;
             }
             let Some(identity) = self.withdrawal_to_send(&peer)? else {
@@ -242,7 +242,7 @@ impl NetworkMessenger {
             report.dropped += 1;
             return Ok(());
         }
-        let valid = self.core.has_session(handle)?
+        let valid = self.has_session_with(peer)?
             && self.core.initiator_handshake(handle)?.is_none()
             && self.core.accepted_handshake_is(peer, named)?;
         if !valid {
@@ -282,7 +282,7 @@ impl NetworkMessenger {
         }
         let valid = match opened {
             Some(r) => {
-                self.core.has_session(handle)?
+                self.has_session_with(peer)?
                     && !self.confirmed(handle)?
                     && self
                         .core

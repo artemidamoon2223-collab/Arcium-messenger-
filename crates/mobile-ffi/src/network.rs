@@ -475,8 +475,16 @@ fn peer_key(peer: &[u8]) -> Result<[u8; 32], CoreError> {
     })
 }
 
-fn handle_of(peer: &[u8; 32]) -> u64 {
-    core_crypto::session_handle::local_session_handle(peer)
+/// The handle a session with `peer` is stored under: 8 bytes of a hash of
+/// its key. Two keys can share one, and the record under a handle names one
+/// peer, so a handle taken from here says nothing about whose session it
+/// holds: [`NetworkMessenger::has_session_with`] and
+/// [`NetworkMessenger::handle_for`] ask.
+pub(crate) fn handle_of(peer: &[u8; 32]) -> u64 {
+    let handle = core_crypto::session_handle::local_session_handle(peer);
+    #[cfg(test)]
+    let handle = handle & handle_hook::mask();
+    handle
 }
 
 fn network(e: ClientError) -> CoreError {
@@ -614,8 +622,12 @@ impl NetworkMessenger {
         let peer = peer_key(&peer)?;
         let card = self.require_contact(&peer)?;
         let handle = handle_of(&peer);
-        if self.core.has_session(handle)? {
-            return Err(CoreError::SessionAlreadyExists { session_id: handle });
+        match self.core.session_peer(handle)? {
+            Some(owner) if owner == peer => return Err(CoreError::SessionAlreadyExists { session_id: handle }),
+            // Another contact's session holds the handle: none can be made
+            // under it, and the bundle need not be fetched to learn that.
+            Some(_) => return Err(CoreError::SessionIdCollision { session_id: handle }),
+            None => {}
         }
         // GET_BUNDLE needs no AUTH, and this connection makes none.
         let bundle = self
@@ -707,7 +719,7 @@ impl NetworkMessenger {
     pub fn mark_read(&self, peer: Vec<u8>, message_id: Vec<u8>) -> Result<bool, CoreError> {
         self.core.require_switched()?;
         let key = peer_key(&peer)?;
-        let handle = handle_of(&key);
+        let handle = self.handle_for(&key)?;
         if let Ok(id) = <[u8; 32]>::try_from(message_id.as_slice()) {
             // One read in the usual case; the inbox only after a crash.
             if self.core.prior_send(&key, &client_id::receipt(&id, 0))?.is_none()
@@ -725,7 +737,7 @@ impl NetworkMessenger {
     /// Ids of own texts to `peer` still waiting for the peer's receipt.
     pub fn undelivered(&self, peer: Vec<u8>) -> Result<Vec<Vec<u8>>, CoreError> {
         self.core.require_switched()?;
-        let handle = handle_of(&peer_key(&peer)?);
+        let handle = self.handle_for(&peer_key(&peer)?)?;
         Ok(self
             .core
             .pending_outgoing_all(handle)?
@@ -832,7 +844,7 @@ impl NetworkMessenger {
         self.require_contact(peer)?;
         let payload = Payload::Text(text).encode()?;
         let sent = self.core.send_committed(
-            handle_of(peer),
+            self.handle_for(peer)?,
             &client_id::text(client_message_id),
             &payload,
         )?;
@@ -970,6 +982,31 @@ impl NetworkMessenger {
         self.limits.lock().expect("limits").far_skip_wait = wait;
     }
 
+    /// Whether this device holds a session with `peer`: one is stored under
+    /// the peer's handle and is registered to `peer`. A session of another
+    /// contact whose key has the same handle ([`handle_of`]) is not one.
+    pub(super) fn has_session_with(&self, peer: &[u8; 32]) -> Result<bool, CoreError> {
+        Ok(self.core.session_peer(handle_of(peer))? == Some(*peer))
+    }
+
+    /// `peer`'s handle, for a call that acts on the session under it.
+    /// Refused with `NoSession`, as the core answers when there is none, if
+    /// the handle is registered to another identity: that session is another
+    /// contact's, and the core, which takes the handle alone, would send,
+    /// read or remove on it in `peer`'s name. With no session under the
+    /// handle the core answers as before. (Checked here, not in the
+    /// transaction of the call that follows: a session of the other contact
+    /// made in between is not seen. `add_contact` refuses a card that would
+    /// share a handle, so that needs two such contacts pinned by an earlier
+    /// build or by two processes at once, and that timing.)
+    pub(super) fn handle_for(&self, peer: &[u8; 32]) -> Result<u64, CoreError> {
+        let handle = handle_of(peer);
+        match self.core.session_peer(handle)? {
+            Some(owner) if owner != *peer => Err(CoreError::NoSession { session_id: handle }),
+            _ => Ok(handle),
+        }
+    }
+
     fn require_contact(&self, peer: &[u8; 32]) -> Result<Card, CoreError> {
         let store = self.core.store.lock().map_err(|_| CoreError::Storage {
             msg: "mutex poisoned".into(),
@@ -1006,9 +1043,8 @@ impl NetworkMessenger {
         let mut out = Vec::new();
         for peer in self.core.contacts()? {
             let peer = peer_key(&peer)?;
-            let handle = handle_of(&peer);
-            if self.core.has_session(handle)? {
-                out.push((peer, handle));
+            if self.has_session_with(&peer)? {
+                out.push((peer, handle_of(&peer)));
             }
         }
         Ok(out)
@@ -1028,7 +1064,9 @@ impl NetworkMessenger {
         // A commit whose outcome is unknown leaves its session unresolved,
         // and every send on it is refused until `recover_session`. Receiving
         // recovers it (`process`), but the sends below come first, and one
-        // refusal ends the round for every contact; so recover here.
+        // refusal ends the round for every contact; so recover here. (By
+        // the handle alone, whoever holds it: an unresolved commit may be
+        // the one that creates the session.)
         for peer in self.core.contacts()? {
             self.core.recover_if_unresolved(handle_of(&peer_key(&peer)?))?;
         }
@@ -1207,6 +1245,26 @@ fn transient(e: &CoreError) -> bool {
             | CoreError::RepeatableOutcomeUnknown { .. }
             | CoreError::SessionUnresolved { .. }
     )
+}
+
+/// Test hook: the bits of a handle that [`handle_of`] keeps, on this thread.
+/// With fewer than all of them, contacts share handles, which two real keys
+/// do with probability 2^-64.
+#[cfg(test)]
+pub(crate) mod handle_hook {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MASK: Cell<u64> = const { Cell::new(u64::MAX) };
+    }
+
+    pub(crate) fn set_mask(mask: u64) {
+        MASK.with(|m| m.set(mask));
+    }
+
+    pub(super) fn mask() -> u64 {
+        MASK.with(Cell::get)
+    }
 }
 
 /// Lets a test act on the relay between the pages of a scan: after each

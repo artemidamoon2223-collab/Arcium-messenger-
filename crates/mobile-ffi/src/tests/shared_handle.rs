@@ -145,6 +145,8 @@ fn nothing_is_sent_or_read_on_another_contacts_session() {
     let received = alice.net.received_texts(bob.pk.clone()).unwrap();
     assert_eq!(alice.texts(&bob), ["for alice"]);
     assert!(no_session(alice.net.mark_read(carol.pk.clone(), received[0].message_id.clone())));
+    // Whatever the id: the session is asked for before anything else.
+    assert!(no_session(alice.net.mark_read(carol.pk.clone(), vec![1, 2, 3])));
     assert_eq!(alice.texts(&bob), ["for alice"], "still unread");
 
     alice.send(&bob, "a1", "for bob");

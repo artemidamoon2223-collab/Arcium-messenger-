@@ -158,13 +158,14 @@ impl ArciumCore {
         })?;
         let key = contact_key(&parsed.dh_pk);
         // Listed before the transaction, which cannot list; the store's
-        // lock is held from here to the commit.
+        // lock is held from here to the commit. (A card for this very key,
+        // if one is pinned, is answered below before this is looked at.)
         let handle = handle_of(&parsed.dh_pk);
         let shared = store
             .list_keys_with_prefix("contact:")?
             .iter()
             .filter_map(|k| pinned_key(k))
-            .any(|other| other != parsed.dh_pk && handle_of(&other) == handle);
+            .any(|other| handle_of(&other) == handle);
         let tx = store.transaction()?;
         match tx.get(&key) {
             Ok(existing) if existing == card => return Ok(parsed.dh_pk.to_vec()),

@@ -13,7 +13,7 @@ use relay::auth::RelayKeys;
 use relay::protocol::{read_frame, write_frame};
 use relay::server::{serve, serve_v2, RelayConfig, RelayHandle};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// Ciphertext bytes that, after a 40-byte ratchet header, make a message
 /// envelope 256 bytes long: the smallest size the network layer takes for a
@@ -329,6 +329,7 @@ fn relay_through(mut client: TcpStream, target: &str, armed: &AtomicU8, mode: &A
 pub struct SendLog {
     pub addr: String,
     sends: Arc<Mutex<Vec<Vec<u8>>>>,
+    slow_ms: Arc<AtomicU64>,
 }
 
 impl SendLog {
@@ -336,14 +337,21 @@ impl SendLog {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let sends = Arc::new(Mutex::new(Vec::new()));
-        let (target, log) = (relay.to_string(), sends.clone());
+        let slow_ms = Arc::new(AtomicU64::new(0));
+        let (target, log, slow) = (relay.to_string(), sends.clone(), slow_ms.clone());
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
-                let (target, log) = (target.clone(), log.clone());
-                std::thread::spawn(move || log_through(client, &target, &log));
+                let (target, log, slow) = (target.clone(), log.clone(), slow.clone());
+                std::thread::spawn(move || log_through(client, &target, &log, &slow));
             }
         });
-        Self { addr, sends }
+        Self { addr, sends, slow_ms }
+    }
+
+    /// From now on every SEND request waits `each` here before it goes on to
+    /// the relay, as over a slow path (`Duration::ZERO`: no wait).
+    pub fn slow_sends(&self, each: std::time::Duration) {
+        self.slow_ms.store(each.as_millis() as u64, Ordering::SeqCst);
     }
 
     /// Every envelope sent through here so far, of any kind, in order.
@@ -365,7 +373,7 @@ impl SendLog {
     }
 }
 
-fn log_through(mut client: TcpStream, target: &str, log: &Mutex<Vec<Vec<u8>>>) {
+fn log_through(mut client: TcpStream, target: &str, log: &Mutex<Vec<Vec<u8>>>, slow_ms: &AtomicU64) {
     let Ok(mut server) = TcpStream::connect(target) else {
         return;
     };
@@ -373,6 +381,7 @@ fn log_through(mut client: TcpStream, target: &str, log: &Mutex<Vec<Vec<u8>>>) {
         // SEND: the operation byte 3, the recipient's key, the envelope.
         if req.first() == Some(&3) && req.len() > 33 {
             log.lock().unwrap().push(req[33..].to_vec());
+            std::thread::sleep(std::time::Duration::from_millis(slow_ms.load(Ordering::SeqCst)));
         }
         if write_frame(&mut server, &req).is_err() {
             break;

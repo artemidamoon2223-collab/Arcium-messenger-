@@ -3051,3 +3051,7 @@ D-503 2026-12-23 AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — P
 - `two-devices` failed on attempt 1 of run 51343029352 (`E2E steps=12 passed=10 failed=2`): `IllegalArgumentException: Detected multithreaded access to SnapshotStateObserver` in `TwoDeviceMessengerTest.scrollTo` (`TwoDeviceMessengerTest.kt:919`), then the other device timed out waiting for the one whose step had ended. The same failure from the same line: `main` at `1818b54` (run 50822995994), and earlier #299 and #302 (D-254 and the entry on #302). Re-run once, passed; one comment on the PR.
 - 2 of the last 100 runs of that workflow failed, both this way. A fix in the helper (read again on this exception) is proposed to the Owner as a task of its own; not started.
 - Question Р112 still open; merge only on «Мерж 401».
+
+D-504 2026-12-23 OWNER + AGENT (session `013Fd9w1mYRy1mMNhtYZSfSm`, "Arcium 1.35") — «Р112 а, без Arcium 2»: rung 3 for PR #401
+- Owner, in this chat: «Р112 а, без Arcium 2»: rung 3, without the Arcium 2 review. PR body updated ("Rung 3: DOCS, DURABLE_STATE, FFI, NETWORK, PROTOCOL").
+- PR #401 open, draft, head `c94e50f2194c3d377a62d1fac568ce1a4e07b8b4`, all 9 latest check runs success (D-503), `main` = `c97a489`. Nothing merged; merge only on «Мерж 401».

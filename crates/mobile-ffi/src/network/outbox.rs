@@ -146,6 +146,14 @@ impl NetworkMessenger {
     /// peers are not affected. A message whose envelope is longer than
     /// `relay::protocol::MAX_ENVELOPE` is abandoned unsent, and the messages
     /// after it go on.
+    ///
+    /// The contacts take turns (`NetworkMessenger::turn`). A publishing that
+    /// ends early, out of time or by an error, has the next one start at the
+    /// contact it ended at; but if it had started with that contact, at the
+    /// one after it. One that reaches its end has the next start at the
+    /// first contact. So a contact with more due than a round's budget sends
+    /// cannot keep the others waiting round after round, and none is passed
+    /// over because it was reached with little time left.
     pub(super) fn publish_pending(
         &self,
         conn: &mut Connection,
@@ -156,10 +164,24 @@ impl NetworkMessenger {
         report: &mut SyncReport,
     ) -> Result<(), CoreError> {
         let our = self.core.our_identity_pk()?;
-        for (peer, handle) in sessions {
+        let turn = *self.turn.lock().expect("turn");
+        // From the first one too if that contact has no session any more.
+        let first = turn
+            .and_then(|turn| sessions.iter().position(|(peer, _)| *peer == turn))
+            .unwrap_or(0);
+        for nth in 0..sessions.len() {
+            let (peer, handle) = &sessions[(first + nth) % sessions.len()];
+            // Whatever ends this publishing at this contact, the next one
+            // starts with it.
+            *self.turn.lock().expect("turn") = Some(*peer);
             // Out of time: the rest is sent next round.
             if !budget.left() {
                 return Ok(());
+            }
+            // Unless this one did: then it starts with the one after.
+            if nth == 0 {
+                let (after, _) = sessions[(first + 1) % sessions.len()];
+                *self.turn.lock().expect("turn") = Some(after);
             }
             if relay_refusals.recipients.contains(peer) || self.held(peer) {
                 continue;
@@ -251,6 +273,7 @@ impl NetworkMessenger {
                 }
             }
         }
+        *self.turn.lock().expect("turn") = None;
         Ok(())
     }
 

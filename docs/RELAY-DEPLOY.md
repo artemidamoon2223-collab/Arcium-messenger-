@@ -61,6 +61,7 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/arcium-relay
 LimitNOFILE=65536
+TasksMax=2048
 
 [Install]
 WantedBy=multi-user.target
@@ -70,6 +71,12 @@ The relay does not start without `--keys`. Its other mode,
 `--insecure-dev-only` (no TLS, no authentication: anyone who reaches the
 port can read or delete any mailbox), is for development and tests and must
 never be in this unit.
+
+`TasksMax` is how many threads the service may have. The relay uses one per
+connection and two more, so keep it above `--max-connections` (1024 by
+default). Without the line systemd sets a limit from the server's memory,
+which on a small server can be lower. A container or a rented virtual server
+may have a limit of its own below it.
 
 ```bash
 sudo systemctl daemon-reload
@@ -129,6 +136,13 @@ nc -vz relay.example.org 7700
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
   mailbox and 1 GiB of envelopes in all (`--max-total-bytes`). No rate limit
   on SENDs beyond those caps.
+- When the system refuses the relay a thread for a connection, the relay
+  closes that connection and goes on. It says "no thread for a connection"
+  in the journal, at most once a minute: raise `TasksMax`, or lower
+  `--max-connections`.
+- If a request fails inside the relay in a way that may leave its memory
+  wrong, the relay ends with exit code 1 at the next connection, and
+  `Restart=on-failure` starts it again from the database.
 - Anyone with the connection string can fill the 1 GiB with keys made for
   the purpose. The relay then refuses every new envelope until those are 7
   days old; after that a refused SEND drops them (the relay looks at most

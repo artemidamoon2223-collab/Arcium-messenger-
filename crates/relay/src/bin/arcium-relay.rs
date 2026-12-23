@@ -25,11 +25,15 @@
 //! beyond either is closed at once. `--max-total-bytes N` caps the envelope bytes of all mailboxes
 //! together (default 1 GiB, at least 65536).
 //!
-//! Runs the untrusted store-and-forward relay until killed. Not for
-//! production yet (docs/NET-MESSAGING.md, section 1).
+//! Runs the untrusted store-and-forward relay until killed, or until it can
+//! no longer accept connections: then it exits with code 1, so that a service
+//! manager starts it again (`relay::server`, "Failures inside the relay").
+//! Not for production yet (docs/NET-MESSAGING.md, section 1).
 
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use relay::address::RelayAddress;
@@ -41,7 +45,7 @@ use relay::server::{serve, serve_v2, RelayConfig};
 /// serve `RELAY_PROTOCOL_V1`.
 const INSECURE_FLAG: &str = "--insecure-dev-only";
 
-fn main() {
+fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("keygen") {
         args.next();
@@ -122,22 +126,26 @@ fn main() {
         eprintln!("arcium-relay: {e}");
         std::process::exit(2);
     });
-    match &keys {
+    // Not `eprintln!`: it panics if stderr cannot be written, and the relay
+    // serves without its log too.
+    let _ = match &keys {
         // Public values only: what the connection string carries.
-        Some(keys) => eprintln!(
+        Some(keys) => writeln!(
+            std::io::stderr(),
             "arcium-relay: listening on {} (RELAY_PROTOCOL_V2, TLS 1.3), tls_pin={} auth_pk={}",
             handle.addr(),
             keys.tls_pin().map(|p| hex(&p)).unwrap_or_default(),
             hex(&keys.auth_public())
         ),
-        None => eprintln!(
+        None => writeln!(
+            std::io::stderr(),
             "arcium-relay: listening on {} (RELAY_PROTOCOL_V1: no TLS, no authentication; development only)",
             handle.addr()
         ),
-    }
-    loop {
-        std::thread::park();
-    }
+    };
+    let code = handle.wait();
+    let _ = writeln!(std::io::stderr(), "arcium-relay: no longer accepting connections, exiting");
+    code
 }
 
 /// `keygen --out FILE --address HOST:PORT`: writes new keys, prints the

@@ -6,11 +6,16 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import com.arcium.messenger.ffi.ArciumCoreWrapper
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -91,6 +96,18 @@ internal fun linkAfterRound(report: SyncReport, nowMs: Long, networkAvailable: (
 }
 
 /**
+ * Runs [block] on [dispatcher] as a coroutine of [owner] and waits for its
+ * result. Cancelling the caller ends only the wait: [block] still runs, also
+ * when it had not started yet (it was queued behind other work of
+ * [dispatcher]). Its result or exception then reaches nobody.
+ */
+internal suspend fun <T> runOutlivingCaller(
+    owner: CoroutineScope,
+    dispatcher: CoroutineDispatcher,
+    block: () -> T,
+): T = owner.async(dispatcher) { block() }.await()
+
+/**
  * The one [NetworkMessenger] of this process and the loop that syncs it.
  *
  * All messaging state lives in Rust (docs/NET-MESSAGING.md, sections 5 and
@@ -138,6 +155,13 @@ class MessengerService(
      */
     private val loopLock = Mutex()
 
+    /**
+     * Owns the calls of [callBetweenRounds]. Never cancelled: this object
+     * lives as long as the process, and an action the user confirmed must
+     * not end with the screen that started it.
+     */
+    private val actions = CoroutineScope(SupervisorJob())
+
     /** Callers of [syncWhileVisible] running or waiting for [loopLock]. */
     private val visibleCount = AtomicInteger()
 
@@ -182,13 +206,27 @@ class MessengerService(
      * otherwise write that contact's records (its flags, its history) again
      * after they were deleted. For cancelling a text: a round in flight could
      * otherwise send it once more after the cancel returned.
+     *
+     * The call belongs to this service, not to its caller: while a round
+     * holds the sync thread it waits, and it still runs if the caller is
+     * cancelled meanwhile (the user confirmed the action and left the
+     * screen; [runOutlivingCaller]). Afterwards, whether [block] returned or
+     * threw, screens read again and the loop wakes ([changed]), so the
+     * caller need not, and a caller that is gone cannot.
      */
     suspend fun <T> callBetweenRounds(block: (NetworkMessenger) -> T): T =
-        withContext(syncDispatcher) { block(messenger()) }
+        runOutlivingCaller(actions, syncDispatcher) {
+            try {
+                block(messenger())
+            } finally {
+                changed()
+            }
+        }
 
     /** Local state changed (a text queued, a contact added): read again and sync soon. */
     fun changed() {
-        _revision.value++
+        // Atomic: [callBetweenRounds] calls this from the sync thread.
+        _revision.update { it + 1 }
         wake.trySend(Unit)
     }
 

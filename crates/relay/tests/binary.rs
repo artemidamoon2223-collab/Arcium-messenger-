@@ -314,10 +314,11 @@ fn requests_not_stored_keep_no_place_when_nobody_reads_the_log() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_relay_that_cannot_write_a_line_starts_and_serves() {
-    // Its "listening on" line cannot be read, so the port is chosen here;
-    // another process may take it in between, so a few are tried.
+    // Its "listening on" line cannot be read, so the port is chosen here, on
+    // a loopback address no other test uses. Another process may still take
+    // it in between: the relay then ends, and the next port is tried.
     for _ in 0..5 {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let free = std::net::TcpListener::bind("127.0.0.77:0").unwrap().local_addr().unwrap().to_string();
         let child = Command::new(BIN)
             .args(["--listen", &free, INSECURE, "--log"])
             .stdin(Stdio::null())
@@ -326,15 +327,76 @@ fn a_relay_that_cannot_write_a_line_starts_and_serves() {
             .unwrap();
         let mut relay = Relay(child);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while relay.0.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "started, but does not serve");
-            if let Ok(mut c) = Connection::connect(&free, Duration::from_secs(5)) {
-                c.send([2; 32], b"one".to_vec()).unwrap();
-                assert_eq!(c.fetch([2; 32], 10).unwrap().len(), 1);
+        loop {
+            let served = Connection::connect(&free, Duration::from_secs(5)).and_then(|mut c| {
+                c.send([2; 32], b"one".to_vec())?;
+                c.fetch([2; 32], 10)
+            });
+            if relay.0.try_wait().unwrap().is_some() {
+                break;
+            }
+            if let Ok(items) = served {
+                assert_eq!(items.len(), 1);
                 return;
             }
+            assert!(Instant::now() < deadline, "started, but does not serve: {served:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
     panic!("the relay ended by itself each time");
+}
+
+/// The system itself refuses the relay a thread: its address space is
+/// limited to 1 MiB more than it uses, room for small allocations but not
+/// for a stack (2 MiB). The connection is closed, the relay says why once,
+/// and when the limit is gone it serves again. The accept loop used to panic
+/// there: the process stayed up, and nothing listened any more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relay_refused_a_thread_by_the_system_goes_on_accepting() {
+    let mut relay = spawn(&["--listen", "127.0.0.1:0", INSECURE]);
+    let mut stderr = BufReader::new(relay.0.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let addr = address(&line);
+    let pid = relay.0.id().to_string();
+    // The soft limit only (`N:`), so that it can be raised again.
+    let limit_address_space = |limit: &str| {
+        let status = Command::new("prlimit").args(["--pid", &pid, &format!("--as={limit}:")]).status().unwrap();
+        assert!(status.success(), "prlimit --as={limit}:");
+    };
+    let used_kib = || -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let size = status.lines().find_map(|l| l.strip_prefix("VmSize:")).expect("VmSize");
+        size.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let ask = || {
+        let mut c = Connection::connect(&addr, Duration::from_secs(5))?;
+        c.get_bundle([1; 32]).map(|_| c)
+    };
+    // The size read may be one the relay is just leaving, and the limit then
+    // too high: so again, until a connection is refused. Those served
+    // meanwhile stay open, so no finished thread's stack is free to use.
+    let mut held = Vec::new();
+    loop {
+        limit_address_space(&((used_kib() + 1024) * 1024).to_string());
+        let asked = Instant::now();
+        match ask() {
+            Ok(c) => held.push(c),
+            Err(_) => {
+                assert!(asked.elapsed() < Duration::from_secs(5), "left open, not closed");
+                break;
+            }
+        }
+        assert!(held.len() < 20, "the limit never held");
+    }
+    assert!(ask().is_err(), "a second one is refused too");
+    limit_address_space("unlimited");
+    let mut c = ask().expect("the relay still listens and serves");
+    c.send([2; 32], b"one".to_vec()).unwrap();
+    assert_eq!(c.fetch([2; 32], 10).unwrap().len(), 1);
+    drop(relay);
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).unwrap();
+    assert_eq!(said.matches("no thread for a connection").count(), 1, "{said}");
 }

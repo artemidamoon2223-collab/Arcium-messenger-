@@ -757,8 +757,7 @@ mod tests {
     }
 
     /// A total-size cap of exactly one envelope and its costs is the smallest
-    /// accepted, and
-    /// an envelope of the largest size is stored under it.
+    /// accepted, and an envelope of the largest size is stored under it.
     #[test]
     fn a_total_size_cap_of_one_envelope_is_accepted() {
         let relay = start(RelayConfig {

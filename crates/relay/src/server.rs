@@ -181,9 +181,10 @@ pub const DEFAULT_MAX_TOTAL_BYTES: usize = 1 << 30;
 /// take (`tests/memory.rs` measures it).
 pub const ENVELOPE_COST: usize = 512;
 /// What one mailbox counts under [`RelayConfig::max_total_bytes`], however few
-/// envelopes it holds: its key, its place in the map of mailboxes and the
-/// smallest size of its own two maps. Rounded up as [`ENVELOPE_COST`] is.
-pub const MAILBOX_COST: usize = 1024;
+/// envelopes it holds: its key, its place in the map of mailboxes (up to
+/// four places while that map is a quarter used) and the smallest size of
+/// its own two maps. Rounded up as [`ENVELOPE_COST`] is.
+pub const MAILBOX_COST: usize = 1536;
 /// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
 /// size, in a mailbox of its own.
 pub const MIN_TOTAL_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST;
@@ -428,6 +429,18 @@ impl State {
     fn remove_if_empty(&mut self, recipient: &Key) {
         if self.mailboxes.get(recipient).is_some_and(|m| m.len() == 0) {
             self.mailboxes.remove(recipient);
+            self.release_spare_mailboxes();
+        }
+    }
+
+    /// Gives back the room of mailboxes that are gone: the map keeps the
+    /// room of the most it ever held, which [`MAILBOX_COST`] counts only for
+    /// the mailboxes there are. As in [`Mailbox::remove`], only once less
+    /// than a quarter is used, so the copying it costs (every request waits
+    /// for it) is spread over at least as many removals as mailboxes moved.
+    fn release_spare_mailboxes(&mut self) {
+        if self.mailboxes.capacity() > 4 * self.mailboxes.len() {
+            self.mailboxes.shrink_to_fit();
         }
     }
 
@@ -438,10 +451,11 @@ impl State {
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
     /// grows with the envelopes stored and with the mailboxes (the map's
-    /// capacity, which keeps the most mailboxes held at once since start),
+    /// capacity, at most four times the mailboxes held),
     /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
-    /// nothing expired. A mailbox it empties is removed. The disk delete is
+    /// nothing expired. A mailbox it empties is removed, and the map gives
+    /// room back once less than a quarter of it is used. The disk delete is
     /// best effort, as in [`State::forget_expired`].
     fn sweep_expired(&mut self, now: Instant, ttl: Duration, log: &dyn Fn(String)) {
         if self
@@ -463,6 +477,7 @@ impl State {
         if rows.is_empty() {
             return;
         }
+        self.release_spare_mailboxes();
         self.total_bytes -= freed;
         log(format!("expired {} envelopes ({freed} bytes) from all mailboxes", rows.len()));
         if let Some(disk) = self.disk.as_mut() {
@@ -2721,7 +2736,7 @@ mod tests {
         assert_eq!(c.handshake_timeout, Duration::from_secs(10));
         assert_eq!(c.auth_timeout, Duration::from_secs(60));
         assert_eq!(c.request_timeout, Duration::from_secs(120));
-        assert_eq!((ENVELOPE_COST, MAILBOX_COST), (512, 1024));
+        assert_eq!((ENVELOPE_COST, MAILBOX_COST), (512, 1536));
         assert_eq!(MAX_DELETE, 4096);
     }
 
@@ -3077,6 +3092,63 @@ mod tests {
         }
         assert_index_matches(&m);
         assert_eq!(m.find(&digest(&bytes(0))), Some(0));
+    }
+
+    /// The map of mailboxes gives back the room of those that are gone, by
+    /// a DELETE and by the relay-wide sweep alike: after either, no more
+    /// than four times the mailboxes held.
+    #[test]
+    fn the_map_of_mailboxes_gives_back_the_room_of_those_that_are_gone() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            ttl: Duration::from_secs(5),
+            ..RelayConfig::default()
+        };
+        let request = |req: Request| handle(req, &state, &config).unwrap();
+        let fill = || {
+            for to in 0..200u8 {
+                let sent = request(Request::Send {
+                    recipient: [to; 32],
+                    envelope: vec![to; 8],
+                });
+                assert_eq!(sent, Response::Ok);
+            }
+            assert!(state.lock().unwrap().mailboxes.capacity() >= 200);
+        };
+        let spare = || {
+            let s = state.lock().unwrap();
+            (s.mailboxes.capacity(), s.mailboxes.len())
+        };
+
+        fill();
+        for to in 1..200u8 {
+            let seqs = state.lock().unwrap().mailboxes[&[to; 32]].entries.keys().copied().collect();
+            request(Request::Delete {
+                recipient: [to; 32],
+                seqs,
+            });
+            let (room, held) = spare();
+            assert!(room <= 4 * held, "room for {room} mailboxes, {held} held");
+        }
+        assert_eq!(spare().1, 1);
+
+        fill();
+        age_all(&state, 10);
+        assert_eq!(
+            request(Request::Send {
+                recipient: [250; 32],
+                envelope: vec![1],
+            }),
+            Response::Ok
+        );
+        state.lock().unwrap().sweep_expired(Instant::now(), config.ttl, &|_| {});
+        let (room, held) = spare();
+        assert_eq!(held, 1, "the sweep removed the 200 expired");
+        assert!(room <= 4 * held, "room for {room} mailboxes, {held} held");
     }
 
     /// A read and a write on a connection end at `until`, not after the time

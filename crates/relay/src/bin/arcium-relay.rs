@@ -23,8 +23,8 @@
 //! persisted. `--max-connections N` (default 1024) and
 //! `--max-connections-per-address N` (default 32) cap open connections; one
 //! beyond either is closed at once. `--max-total-bytes N` caps what all mailboxes
-//! together take: each envelope's bytes and 512 more, and 1024 for each
-//! mailbox that holds one (default 1 GiB, at least 67072).
+//! together take: each envelope's bytes and 512 more, and 1536 for each
+//! mailbox that holds one (default 1 GiB, at least 67584).
 //!
 //! Runs the untrusted store-and-forward relay until killed, or until it can
 //! no longer accept connections: then it exits with code 1, so that a service

@@ -51,9 +51,10 @@ fn envelope(i: usize) -> Vec<u8> {
 }
 
 /// The memory a relay holds after `mailboxes` mailboxes were sent `sent`
-/// envelopes each and all but `kept` of them, spread evenly, were deleted
-/// again, and what the relay counts for it.
-fn taken_and_counted(mailboxes: usize, sent: usize, kept: usize) -> (usize, usize) {
+/// envelopes each, all but `kept` of them, spread evenly, were deleted
+/// again, and then all but the first `left` mailboxes were emptied; and what
+/// the relay counts for it.
+fn taken_and_counted(mailboxes: usize, sent: usize, kept: usize, left: usize) -> (usize, usize) {
     let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default()).unwrap();
     let connect = || Connection::connect(&relay.addr().to_string(), Duration::from_secs(10)).unwrap();
     // A first request, so that what the relay allocates once is there.
@@ -73,11 +74,15 @@ fn taken_and_counted(mailboxes: usize, sent: usize, kept: usize) -> (usize, usiz
             c.delete(key(m), seqs).unwrap();
         }
     }
+    for m in left..mailboxes {
+        let seqs = relay.stored(&key(m)).iter().map(|(seq, _)| *seq).collect();
+        c.delete(key(m), seqs).unwrap();
+    }
     drop(c);
     std::thread::sleep(Duration::from_millis(100));
     let taken = (IN_USE.load(Ordering::Relaxed) - before).max(0) as usize;
     relay.stop();
-    (taken, mailboxes * (MAILBOX_COST + kept * (SMALLEST + ENVELOPE_COST)))
+    (taken, left * (MAILBOX_COST + kept * (SMALLEST + ENVELOPE_COST)))
 }
 
 /// One test, so that nothing else runs in the process while it counts. The
@@ -85,16 +90,20 @@ fn taken_and_counted(mailboxes: usize, sent: usize, kept: usize) -> (usize, usiz
 /// one more than fits before it does.
 #[test]
 fn stored_envelopes_take_no_more_memory_than_the_cap_counts() {
-    for (what, mailboxes, sent, kept) in [
-        ("one envelope each", 7169, 1, 1),
-        ("four each", 1793, 4, 4),
-        ("eight each", 897, 8, 8),
-        ("one full mailbox", 1, 4096, 4096),
-        ("one mailbox, its index just doubled", 1, 3585, 3585),
-        ("449, then one each", 50, 449, 1),
-        ("filled, then every fourth kept", 4, 3585, 897),
+    for (what, mailboxes, sent, kept, left) in [
+        ("one envelope each", 7169, 1, 1, 7169),
+        ("four each", 1793, 4, 4, 1793),
+        ("eight each", 897, 8, 8, 897),
+        ("one full mailbox", 1, 4096, 4096, 1),
+        ("one mailbox, its index just doubled", 1, 3585, 3585, 1),
+        ("449, then one each", 50, 449, 1, 50),
+        ("filled, then every fourth kept", 4, 3585, 897, 4),
+        // The map of mailboxes after a peak: a quarter of it still used, so
+        // that it has given nothing back yet; and all but one mailbox gone.
+        ("7169 mailboxes, then a quarter of the map's room", 7169, 1, 1, 3584),
+        ("7169 mailboxes, then one", 7169, 1, 1, 1),
     ] {
-        let (taken, counted) = taken_and_counted(mailboxes, sent, kept);
+        let (taken, counted) = taken_and_counted(mailboxes, sent, kept, left);
         println!("{what}: {taken} bytes taken, {counted} counted");
         assert!(taken <= counted, "{what}: {taken} bytes taken, {counted} counted");
         // And not far more than is taken, or the cap would refuse too early.

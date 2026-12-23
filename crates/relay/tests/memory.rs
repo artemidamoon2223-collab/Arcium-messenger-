@@ -98,10 +98,10 @@ fn stored_envelopes_take_no_more_memory_than_the_cap_counts() {
         ("one mailbox, its index just doubled", 1, 3585, 3585, 1),
         ("449, then one each", 50, 449, 1, 50),
         ("filled, then every fourth kept", 4, 3585, 897, 4),
-        // The map of mailboxes after a peak: a quarter of it still used, so
-        // that it has given nothing back yet; and all but one mailbox gone.
-        ("7169 mailboxes, then a quarter of the map's room", 7169, 1, 1, 3584),
-        ("7169 mailboxes, then one", 7169, 1, 1, 1),
+        // The map of mailboxes after a peak: half of them still there, so
+        // that it has given nothing back yet; and nearly all gone.
+        ("7169 mailboxes, then half", 7169, 1, 1, 3585),
+        ("7169 mailboxes, then 20", 7169, 1, 1, 20),
     ] {
         let (taken, counted) = taken_and_counted(mailboxes, sent, kept, left);
         println!("{what}: {taken} bytes taken, {counted} counted");

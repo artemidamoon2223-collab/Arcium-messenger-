@@ -182,8 +182,8 @@ pub const DEFAULT_MAX_TOTAL_BYTES: usize = 1 << 30;
 pub const ENVELOPE_COST: usize = 512;
 /// What one mailbox counts under [`RelayConfig::max_total_bytes`], however few
 /// envelopes it holds: its key, its place in the map of mailboxes (up to
-/// four places while that map is a quarter used) and the smallest size of
-/// its own two maps. Rounded up as [`ENVELOPE_COST`] is.
+/// about five places, just before that map gives room back) and the smallest
+/// size of its own two maps. Rounded up as [`ENVELOPE_COST`] is.
 pub const MAILBOX_COST: usize = 1536;
 /// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
 /// size, in a mailbox of its own.
@@ -236,12 +236,31 @@ struct Stored {
 struct Mailbox {
     entries: BTreeMap<u64, Stored>,
     by_digest: HashMap<[u8; 32], u64>,
+    /// The most envelopes held since `by_digest` last gave room back
+    /// ([`give_back_room`]).
+    most: usize,
+}
+
+/// Gives back the room of `map` once it holds fewer than half of `most`, the
+/// most entries it held since it last did: a map keeps the room of the most
+/// it ever held, which the costs counted under
+/// [`RelayConfig::max_total_bytes`] do not include. At least as many
+/// entries went before it as are moved, so a removal stays cheap on
+/// average. `most` is counted here because `capacity` does not tell the
+/// room: it leaves out places freed by a removal that cannot be used again
+/// before the map is rebuilt.
+fn give_back_room<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: &mut usize) {
+    if 2 * map.len() < *most {
+        map.shrink_to_fit();
+        *most = map.len();
+    }
 }
 
 impl Mailbox {
     fn insert(&mut self, seq: u64, at: Instant, bytes: Vec<u8>, digest: [u8; 32]) {
         self.by_digest.insert(digest, seq);
         self.entries.insert(seq, Stored { at, bytes, digest });
+        self.most = self.most.max(self.by_digest.len());
     }
 
     /// Removes envelope `seq`; its bytes, if it was stored.
@@ -250,13 +269,7 @@ impl Mailbox {
         if self.by_digest.get(&stored.digest) == Some(&seq) {
             self.by_digest.remove(&stored.digest);
         }
-        // A map keeps the room of the most it ever held: a mailbox filled
-        // and then emptied to one envelope would hold hundreds of KiB that
-        // [`ENVELOPE_COST`] does not count. Rarely enough that a removal
-        // stays cheap: after this the room is at most twice what is used.
-        if self.by_digest.capacity() > 4 * self.by_digest.len() {
-            self.by_digest.shrink_to_fit();
-        }
+        give_back_room(&mut self.by_digest, &mut self.most);
         Some(stored.bytes)
     }
 
@@ -380,6 +393,9 @@ struct State {
     /// R-60), and [`RelayConfig::max_total_bytes`] bounds both numbers: also
     /// an empty envelope, which V1 stores, counts [`ENVELOPE_COST`].
     mailboxes: HashMap<Key, Mailbox>,
+    /// The most mailboxes held since `mailboxes` last gave room back
+    /// ([`give_back_room`]).
+    most_mailboxes: usize,
     bundles: HashMap<Key, Vec<u8>>,
     canary_hits: u64,
     /// What all stored envelopes count ([`charge`]); [`State::used`] adds
@@ -429,18 +445,7 @@ impl State {
     fn remove_if_empty(&mut self, recipient: &Key) {
         if self.mailboxes.get(recipient).is_some_and(|m| m.len() == 0) {
             self.mailboxes.remove(recipient);
-            self.release_spare_mailboxes();
-        }
-    }
-
-    /// Gives back the room of mailboxes that are gone: the map keeps the
-    /// room of the most it ever held, which [`MAILBOX_COST`] counts only for
-    /// the mailboxes there are. As in [`Mailbox::remove`], only once less
-    /// than a quarter is used, so the copying it costs (every request waits
-    /// for it) is spread over at least as many removals as mailboxes moved.
-    fn release_spare_mailboxes(&mut self) {
-        if self.mailboxes.capacity() > 4 * self.mailboxes.len() {
-            self.mailboxes.shrink_to_fit();
+            give_back_room(&mut self.mailboxes, &mut self.most_mailboxes);
         }
     }
 
@@ -451,11 +456,11 @@ impl State {
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
     /// grows with the envelopes stored and with the mailboxes (the map's
-    /// capacity, at most four times the mailboxes held),
+    /// room, at most about five places for each mailbox held),
     /// and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
     /// nothing expired. A mailbox it empties is removed, and the map gives
-    /// room back once less than a quarter of it is used. The disk delete is
+    /// room back ([`give_back_room`]). The disk delete is
     /// best effort, as in [`State::forget_expired`].
     fn sweep_expired(&mut self, now: Instant, ttl: Duration, log: &dyn Fn(String)) {
         if self
@@ -477,7 +482,7 @@ impl State {
         if rows.is_empty() {
             return;
         }
-        self.release_spare_mailboxes();
+        give_back_room(&mut self.mailboxes, &mut self.most_mailboxes);
         self.total_bytes -= freed;
         log(format!("expired {} envelopes ({freed} bytes) from all mailboxes", rows.len()));
         if let Some(disk) = self.disk.as_mut() {
@@ -685,6 +690,7 @@ fn start(
             let d = digest(&bytes);
             initial.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d);
         }
+        initial.most_mailboxes = initial.mailboxes.len();
         initial.bundles.extend(loaded.bundles);
         initial.disk = Some(disk);
     }
@@ -1301,6 +1307,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 .entry(recipient)
                 .or_default()
                 .insert(seq, now, envelope, envelope_digest);
+            s.most_mailboxes = s.most_mailboxes.max(s.mailboxes.len());
             s.next_seq = next;
             Response::Ok
         }
@@ -3149,6 +3156,65 @@ mod tests {
         let (room, held) = spare();
         assert_eq!(held, 1, "the sweep removed the 200 expired");
         assert!(room <= 4 * held, "room for {room} mailboxes, {held} held");
+    }
+
+    /// So does the map a restart filled from the database: what it loaded
+    /// counts as the most it held.
+    #[test]
+    fn the_map_of_mailboxes_a_restart_loaded_gives_room_back_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let mut disk = Disk::open(&path).unwrap();
+        for to in 0..200u8 {
+            let seq = u64::from(to) + 1;
+            disk.store_envelope(seq, &[to; 32], now_ms(), &[to], seq + 1).unwrap();
+        }
+        drop(disk);
+        let config = RelayConfig {
+            db: Some(path),
+            ..RelayConfig::default()
+        };
+        let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
+        assert_eq!(relay.state.lock().unwrap().mailboxes.len(), 200);
+        for to in 1..200u8 {
+            let delete = Request::Delete {
+                recipient: [to; 32],
+                seqs: vec![u64::from(to) + 1],
+            };
+            assert_eq!(handle(delete, &relay.state, &config).unwrap(), Response::Ok);
+        }
+        let s = relay.state.lock().unwrap();
+        assert_eq!(s.mailboxes.len(), 1);
+        assert!(s.mailboxes.capacity() <= 4, "room for {} mailboxes", s.mailboxes.capacity());
+        drop(s);
+        relay.stop();
+    }
+
+    /// A map is rebuilt whenever fewer than half of the most it held are
+    /// left, and not before, whatever its random keys are. (Going by
+    /// `capacity` instead skipped a rebuild for a few maps in a hundred,
+    /// which then kept many times the room of what they held; so this fills
+    /// and empties 50 of them.)
+    #[test]
+    fn a_map_gives_room_back_whenever_half_of_the_most_it_held_are_gone() {
+        for _ in 0..50 {
+            let (mut map, mut most) = (HashMap::new(), 0);
+            for i in 0..449u32 {
+                map.insert(i, ());
+                most = most.max(map.len());
+            }
+            let mut rebuilt_at = Vec::new();
+            for i in 0..448u32 {
+                map.remove(&i);
+                let before = most;
+                give_back_room(&mut map, &mut most);
+                if most != before {
+                    rebuilt_at.push(map.len());
+                }
+            }
+            assert_eq!(rebuilt_at, [224, 111, 55, 27, 13, 6, 2]);
+            assert!(map.capacity() <= 3, "room for {} entries, one held", map.capacity());
+        }
     }
 
     /// A read and a write on a connection end at `until`, not after the time

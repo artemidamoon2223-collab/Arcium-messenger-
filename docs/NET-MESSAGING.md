@@ -260,8 +260,8 @@ there, and so when the owner's rounds ran. What still shows:
   relay-wide expiry (Retention, below; tracker R-54) holds the lock too, at
   most once a minute while the relay-wide cap is reached, for a time that
   grows with the envelopes stored and with the mailboxes (the room of their
-  map: up to four times the mailboxes held, since the map gives room back
-  only once less than a quarter of it is used). Measured
+  map: up to about five places for each mailbox held, since the map gives
+  room back only once it holds fewer than half of the most it held). Measured
   once (in a review of that change, release build, not on a deployed
   relay): 117 ms through 1,000,000 envelopes none of which had expired,
   679 ms when all had, and 412 ms to delete 500,000 rows from the database.

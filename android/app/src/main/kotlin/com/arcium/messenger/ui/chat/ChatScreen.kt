@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.arcium.messenger.ui.RefuseCoveredTouches
 import com.arcium.messenger.ui.SecureDialogProperties
 import com.arcium.messenger.ui.contacts.LinkBanner
 import java.text.DateFormat
@@ -200,17 +201,20 @@ fun ChatScreen(
  * the relay already holds may still arrive (Rust `cancel_text`).
  */
 @Composable
-private fun CancelTextDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun CancelTextDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmCancelText"),
         properties = SecureDialogProperties,
         title = { Text("Stop sending?") },
         text = {
-            Text(
-                "This message will not be sent again. If a copy already reached the relay, " +
-                    "$name may still receive it.",
-            )
+            Column {
+                Text(
+                    "This message will not be sent again. If a copy already reached the relay, " +
+                        "$name may still receive it.",
+                )
+                RefuseCoveredTouches()
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.testTag("cancelTextConfirm")) {
@@ -228,18 +232,21 @@ private fun CancelTextDialog(name: String, onConfirm: () -> Unit, onDismiss: () 
  * how two people start again.
  */
 @Composable
-private fun DeleteContactDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun DeleteContactDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmDeleteContact"),
         properties = SecureDialogProperties,
         title = { Text("Delete contact?") },
         text = {
-            Text(
-                "Deletes this contact, the conversation and every message not yet delivered — " +
-                    "on this device only. To talk again, add their card again (if their app is " +
-                    "not up to date, both of you delete each other and exchange cards).",
-            )
+            Column {
+                Text(
+                    "Deletes this contact, the conversation and every message not yet delivered — " +
+                        "on this device only. To talk again, add their card again (if their app is " +
+                        "not up to date, both of you delete each other and exchange cards).",
+                )
+                RefuseCoveredTouches()
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.testTag("deleteContactConfirm")) {
@@ -259,22 +266,25 @@ private fun DeleteContactDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
  * reaches them.
  */
 @Composable
-private fun ResetSessionDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun ResetSessionDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmResetSession"),
         properties = SecureDialogProperties,
         title = { Text("Reset secure session?") },
         text = {
-            Text(
-                "Starts a new secure session with $name. Messages sent and not yet " +
-                    "delivered, also ones shown as not sent yet, are marked not delivered; " +
-                    "you can send them again. Queued messages, and ones you write after " +
-                    "this, go in the new session. $name's device switches to it when the " +
-                    "new session's first message reaches it. If $name's app is not up to " +
-                    "date, the switch waits for the update, and messages written meanwhile " +
-                    "will have to be sent again.",
-            )
+            Column {
+                Text(
+                    "Starts a new secure session with $name. Messages sent and not yet " +
+                        "delivered, also ones shown as not sent yet, are marked not delivered; " +
+                        "you can send them again. Queued messages, and ones you write after " +
+                        "this, go in the new session. $name's device switches to it when the " +
+                        "new session's first message reaches it. If $name's app is not up to " +
+                        "date, the switch waits for the update, and messages written meanwhile " +
+                        "will have to be sent again.",
+                )
+                RefuseCoveredTouches()
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.testTag("resetSessionConfirm")) {

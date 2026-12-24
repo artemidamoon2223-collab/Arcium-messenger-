@@ -37,6 +37,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.arcium.messenger.ui.RefuseCoveredTouches
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,6 +141,8 @@ fun AddContactScreen(
                     modifier = Modifier.fillMaxWidth().testTag("contactName"),
                 )
             }
+            // The card, its fingerprint and the confirmation: whom to trust.
+            RefuseCoveredTouches()
             state.error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("addError"))
             }

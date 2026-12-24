@@ -1,15 +1,21 @@
 package com.arcium.messenger.ui.contacts
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -24,13 +30,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arcium.messenger.messaging.RelayLink
 import com.arcium.messenger.ui.toHex
-import uniffi.arcium_core.ChatSessionState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,15 +85,7 @@ fun ContactsScreen(
                     ListItem(
                         headlineContent = { Text(c.name) },
                         supportingContent = {
-                            Text(
-                                when {
-                                    c.identityMismatch -> "⚠ Keys on the relay do not match the verified card"
-                                    c.session is ChatSessionState.Conflict -> "⚠ Session conflict"
-                                    else -> c.last?.let { (if (it.outgoing) "You: " else "") + it.text.value }
-                                        ?: "No messages yet"
-                                },
-                                maxLines = 1,
-                            )
+                            PreviewLine(contactPreview(c))
                         },
                         trailingContent = {
                             if (c.unread > 0u) Badge { Text(c.unread.toString()) }
@@ -98,6 +97,42 @@ fun ContactsScreen(
                     HorizontalDivider()
                 }
             }
+        }
+    }
+}
+
+/**
+ * Only the app draws the icon, the label "You" and the colours; a contact's
+ * text is always plain, whatever it says ([ContactPreview]).
+ */
+@Composable
+internal fun PreviewLine(preview: ContactPreview) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (preview) {
+            is ContactPreview.Warning -> {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = "Warning",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp).testTag("previewWarning"),
+                )
+                Text(preview.text, color = MaterialTheme.colorScheme.error, maxLines = 1)
+            }
+            is ContactPreview.Message -> {
+                if (preview.own) {
+                    Text(
+                        "You",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp)
+                            .testTag("previewOwn"),
+                    )
+                }
+                Text(preview.text, maxLines = 1, modifier = Modifier.testTag("previewText"))
+            }
+            ContactPreview.Empty -> Text("No messages yet", fontStyle = FontStyle.Italic, maxLines = 1)
         }
     }
 }

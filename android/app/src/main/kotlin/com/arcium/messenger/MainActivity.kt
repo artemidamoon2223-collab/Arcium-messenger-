@@ -2,6 +2,7 @@ package com.arcium.messenger
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -38,6 +39,11 @@ class MainActivity : ComponentActivity() {
         // recent-apps preview (tracker R-18 a). The user cannot screenshot
         // their own chats either.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        // Android 12 and later: other apps' floating windows are hidden while
+        // this window is visible, so none can cover a button or a fingerprint.
+        // Earlier versions cannot; there, RefuseCoveredTouches guards what
+        // cannot be undone.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         // Messages are synced while the app is visible (MessengerService), and
         // only once start-up is Ready: before that, the messenger does not

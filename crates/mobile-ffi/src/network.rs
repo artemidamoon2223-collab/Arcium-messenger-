@@ -295,7 +295,7 @@ pub struct NetworkMessenger {
     /// messages that arrived again and how many went since the contact last
     /// sent something new ([`Self::answer_due`]). In memory only: a new
     /// process starts with none.
-    answered: Mutex<HashMap<(u64, Answer), (u64, u32)>>,
+    answered: Mutex<HashMap<(u64, Answer), Answered>>,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]
     /// (R-21). Such a message is named when it arrives again: a late text
@@ -387,6 +387,17 @@ pub(crate) enum Answer {
     Receipt,
     /// A GONE for messages beyond recall.
     Gone,
+}
+
+/// The answers of one kind on one session so far (`answered`).
+#[derive(Default)]
+struct Answered {
+    /// The session (`ArciumCore::session_origin`).
+    origin: [u8; 32],
+    /// The minute of the last answer.
+    last: u64,
+    /// How many went since the contact last sent something new.
+    times: u32,
 }
 
 /// Messages of one session that wait for an answer (`noted`).

@@ -640,21 +640,26 @@ impl NetworkMessenger {
     /// contact whose receipts were lost goes on asking, and is answered.
     ///
     /// Read by the clock of [`Self::this_minute`]; one set back to before
-    /// the last answer ends the wait.
-    fn answer_due(&self, handle: u64, kind: Answer) -> bool {
+    /// the last answer ends the wait. The waits of another session than the
+    /// one from `origin` do not count.
+    fn answer_due(&self, handle: u64, kind: Answer, origin: [u8; 32]) -> bool {
         let now = self.this_minute();
         let answered = self.answered.lock().expect("answered");
-        answered.get(&(handle, kind)).is_none_or(|(last, times)| {
-            now.checked_sub(*last).is_none_or(|passed| passed >= answer_wait(*times))
+        answered.get(&(handle, kind)).filter(|a| a.origin == origin).is_none_or(|a| {
+            now.checked_sub(a.last).is_none_or(|passed| passed >= answer_wait(a.times))
         })
     }
 
     /// Counts an answer of `kind` committed on the session `handle` now.
-    fn note_answer(&self, handle: u64, kind: Answer) {
+    fn note_answer(&self, handle: u64, kind: Answer, origin: [u8; 32]) {
         let mut answered = self.answered.lock().expect("answered");
-        let (last, times) = answered.entry((handle, kind)).or_default();
-        *last = self.this_minute();
-        *times = times.saturating_add(1);
+        let of = answered.entry((handle, kind)).or_default();
+        let before = if of.origin == origin { of.times } else { 0 };
+        *of = Answered {
+            origin,
+            last: self.this_minute(),
+            times: before.saturating_add(1),
+        };
     }
 
     /// The session `handle` accepted a message holding `plaintext`. If it is
@@ -673,8 +678,8 @@ impl NetworkMessenger {
         }
         let mut answered = self.answered.lock().expect("answered");
         for kind in [Answer::Receipt, Answer::Gone] {
-            if let Some((_, times)) = answered.get_mut(&(handle, kind)) {
-                *times = 1;
+            if let Some(of) = answered.get_mut(&(handle, kind)) {
+                of.times = 1;
             }
         }
     }
@@ -746,7 +751,7 @@ impl NetworkMessenger {
             }
             of.ids.iter().copied().take(wire::MAX_RECEIPT_IDS).collect()
         };
-        if !self.answer_due(handle, kind) {
+        if !self.answer_due(handle, kind, origin) {
             return Ok(());
         }
         ids.sort_unstable();
@@ -755,7 +760,7 @@ impl NetworkMessenger {
             Answer::Receipt => self.receipts_again(handle, &ids)?,
         };
         if committed {
-            self.note_answer(handle, kind);
+            self.note_answer(handle, kind, origin);
             if let Some(of) = self.noted.lock().expect("noted").get_mut(&(handle, kind)) {
                 of.ids.retain(|id| ids.binary_search(id).is_err());
             }
@@ -764,12 +769,14 @@ impl NetworkMessenger {
     }
 
     /// Commits a GONE naming `ids`. Whether one is in the outbox now; not if
-    /// this minute's for the same ids already left it.
+    /// this minute's for the same ids already left it. The first for these
+    /// ids has an id without a round; it may have left the outbox on the
+    /// relay's acceptance, or been given up with an earlier session.
     fn name_gone(&self, handle: u64, ids: &[[u8; 32]]) -> Result<bool, CoreError> {
         let payload = Payload::Gone(ids.to_vec()).encode()?;
         let first = self.core.send_committed(handle, &client_id::gone(ids, 0), &payload)?;
-        if !matches!(first, SendResult::AlreadyAcknowledged { .. }) {
-            return Ok(in_outbox(&first));
+        if in_outbox(&first) {
+            return Ok(true);
         }
         self.core
             .send_committed(handle, &client_id::gone(ids, self.this_minute() + 1), &payload)
@@ -788,6 +795,12 @@ impl NetworkMessenger {
     #[cfg(test)]
     pub(crate) fn note_repeats(&self, handle: u64, ids: Vec<[u8; 32]>) {
         self.again.lock().expect("again").insert(handle, ids);
+    }
+
+    /// Test aid: messages this round found beyond recall.
+    #[cfg(test)]
+    pub(crate) fn note_gone(&self, handle: u64, ids: Vec<[u8; 32]>) {
+        self.gone.lock().expect("gone").insert(handle, ids);
     }
 
     /// Test aid: how many messages wait for a receipt again: (found in this

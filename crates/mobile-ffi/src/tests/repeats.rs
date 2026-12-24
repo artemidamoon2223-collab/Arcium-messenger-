@@ -4,8 +4,9 @@
 //! (`docs/NET-MESSAGING.md` section 5).
 
 use super::net_harness::*;
-use crate::network::wire::{client_id, Envelope};
+use crate::network::wire::{client_id, Envelope, Payload};
 use crate::network::{Answer, SyncReport, ANSWER_CAP_MINUTES, NOTED_PER_SESSION};
+use crate::SendResult;
 
 /// The minute the recipient's clock starts at.
 const M: u64 = 1_000;
@@ -437,8 +438,35 @@ fn notes_are_not_answered_on_another_session() {
             other.reset_session(alice.pk.clone()).unwrap();
         }
         assert_eq!(answers(vec![], M + 100), (0, 1), "replaced: {replaced}");
+        if replaced {
+            // Set back to within the old session's wait, had it stayed.
+            assert_eq!(answers(vec![[2; 32]], M), (0, 2), "the waits went too");
+        }
         drop((alice, bob));
     }
+    relay.stop();
+}
+
+/// A GONE given up with its session before the relay took it does not keep
+/// the same message from being named on the next one.
+#[test]
+fn a_gone_given_up_with_its_session_does_not_stop_the_next() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, _) = delivered(&addr);
+    let handle = crate::local_session_handle(alice.pk.clone()).unwrap();
+    let ids = [[7u8; 32]];
+    let payload = Payload::Gone(ids.to_vec()).encode().unwrap();
+    let Ok(SendResult::Sent { message }) = bob.core.send_committed(handle, &client_id::gone(&ids, 0), &payload) else {
+        panic!("the first GONE");
+    };
+    bob.core.abandon_outgoing(handle, message.message_id).unwrap();
+    bob.net.note_gone(handle, ids.to_vec());
+    let mut report = SyncReport::default();
+    bob.net.commit_answers(Answer::Gone, &mut report);
+    assert!(report.errors.is_empty(), "{report:?}");
+    let pending = bob.core.pending_outgoing(handle).unwrap();
+    assert!(pending.iter().any(|m| m.client_message_id == client_id::gone(&ids, M + 1)), "named");
     relay.stop();
 }
 

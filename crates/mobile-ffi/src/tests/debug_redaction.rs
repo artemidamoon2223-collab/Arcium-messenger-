@@ -126,6 +126,7 @@ fn chat_entry_and_conversation_hide_the_text_and_keep_the_metadata() {
         note: String::new(),
         unread: 1,
         last: Some(e),
+        seen_seq: 0,
     };
     for text in assert_redacted(&conversation) {
         assert!(text.contains("Bob") && text.contains("last"), "{text}");

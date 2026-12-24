@@ -121,9 +121,25 @@ internal fun loadWindow(count: Int, fetch: (before: ULong?, limit: UInt) -> List
  * entries. A window that reached the beginning of the history holds every
  * entry, so this is then true as well. This holds when [entries] and
  * [unread] describe the same history: [readConversation] checks that too.
+ *
+ * Rust stops counting at [MAX_UNREAD], which then means "this many or more".
+ * From there on the count cannot decide, and the window holds every unread
+ * entry only if it begins no later than the entry after [seenSeq], the last
+ * one seen (`Conversation.seenSeq`).
  */
-internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt): Boolean =
-    entries.count { !it.outgoing }.toUInt() >= unread
+internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt, seenSeq: ULong): Boolean =
+    if (unread < MAX_UNREAD.toUInt()) {
+        entries.count { !it.outgoing }.toUInt() >= unread
+    } else {
+        entries.firstOrNull()?.let { it.seq <= seenSeq + 1uL } ?: false
+    }
+
+/** Where `Conversation.unread` stops counting (Rust `MAX_UNREAD`, `network/chat.rs`). */
+internal const val MAX_UNREAD = 100
+
+/** The unread count as the contact list shows it: exact below [MAX_UNREAD], "99+" from there on. */
+internal fun unreadLabel(unread: UInt): String =
+    if (unread < MAX_UNREAD.toUInt()) unread.toString() else "${MAX_UNREAD - 1}+"
 
 /**
  * Reads the newest [window] entries with [fetch] and the conversation with
@@ -154,7 +170,7 @@ internal fun readConversation(
     val entries = loadWindow(window, fetch)
     val read = conversation()
     if (read.last?.seq != entries.lastOrNull()?.seq) return read to entries
-    if (!showsAllUnread(entries, read.unread)) return read to entries
+    if (!showsAllUnread(entries, read.unread, read.seenSeq)) return read to entries
     // Only while the app is on screen: a chat left open in the background
     // must not mark texts seen that nobody saw. Returning to the app
     // reloads, and marks them then.

@@ -46,6 +46,33 @@ fn keys(store: &EncryptedStore, prefix: &str) -> usize {
     store.list_keys_with_prefix(prefix).unwrap().len()
 }
 
+/// One pending message is read by its id: the same record the listing gives,
+/// nothing for an id that is not pending, and nothing once it is
+/// acknowledged.
+#[test]
+fn a_pending_outgoing_message_is_read_by_its_id() {
+    let mut p = memory_peers();
+    let m1 = new_message(send(&mut p, b"L1", b"one"));
+    let m2 = new_message(send(&mut p, b"L2", b"two"));
+    let listed = p.am.pending_outgoing(&p.a, ALICE_HANDLE).unwrap();
+    for m in [&m1, &m2] {
+        let one = p.am.pending_outgoing_one(&p.a, ALICE_HANDLE, &m.message_id).unwrap().expect("pending");
+        assert!(listed.iter().any(|l| {
+            (l.message_id, &l.client_message_id, &l.wire) == (one.message_id, &one.client_message_id, &one.wire)
+        }));
+        assert_eq!(one.message_id, m.message_id);
+    }
+    assert!(p.am.pending_outgoing_one(&p.a, ALICE_HANDLE, &[0x55; 32]).unwrap().is_none());
+    assert!(p.am.pending_outgoing_one(&p.b, BOB_HANDLE, &m1.message_id).unwrap().is_none(), "not Bob's");
+    assert!(p.am.acknowledge_outgoing(&mut p.a, ALICE_HANDLE, &m1.message_id).unwrap());
+    assert!(p.am.pending_outgoing_one(&p.a, ALICE_HANDLE, &m1.message_id).unwrap().is_none());
+    assert!(p.am.pending_outgoing_one(&p.a, ALICE_HANDLE, &m2.message_id).unwrap().is_some());
+    assert!(matches!(
+        p.am.pending_outgoing_one(&p.a, ALICE_HANDLE + 1, &m2.message_id),
+        Err(MessagingError::NoSession { .. })
+    ));
+}
+
 /// Scenarios 1 and 9: pending outgoing messages block removal until each is
 /// acknowledged or explicitly abandoned; afterwards their logical ids keep
 /// their outcome, and the new session inherits no message or acknowledgement.

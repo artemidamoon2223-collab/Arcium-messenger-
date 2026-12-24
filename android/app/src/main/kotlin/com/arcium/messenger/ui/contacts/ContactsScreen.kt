@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arcium.messenger.messaging.RelayLink
+import com.arcium.messenger.ui.chat.unreadLabel
 import com.arcium.messenger.ui.toHex
 import uniffi.arcium_core.ChatSessionState
 
@@ -89,7 +90,7 @@ fun ContactsScreen(
                             )
                         },
                         trailingContent = {
-                            if (c.unread > 0u) Badge { Text(c.unread.toString()) }
+                            if (c.unread > 0u) Badge { Text(unreadLabel(c.unread)) }
                         },
                         modifier = Modifier
                             .testTag("contact:${c.name}")

@@ -41,11 +41,12 @@ class MarkSeenWindowTest {
             return entries.subList((start - 1uL).toInt(), end.toInt()).toList()
         }
 
-        fun unread(): UInt = entries.count { it.seq > seen && !it.outgoing }.toUInt()
+        /** As Rust counts: up to [MAX_UNREAD], which means "this many or more". */
+        fun unread(): UInt = minOf(entries.count { it.seq > seen && !it.outgoing }, MAX_UNREAD).toUInt()
 
         fun conversation() = Conversation(
             ByteArray(32) { 1 }, "Bob", "fp", ChatSessionState.Established, false, false, false, "",
-            unread(), entries.lastOrNull(),
+            unread(), entries.lastOrNull(), seen,
         )
 
         fun markSeen() {
@@ -221,8 +222,53 @@ class MarkSeenWindowTest {
         val chat = FakeChat()
         chat.add(2, outgoing = false)
         chat.add(3, outgoing = true)
-        assertTrue(showsAllUnread(chat.entries, 2u))
-        assertFalse(showsAllUnread(chat.entries, 3u))
-        assertTrue(showsAllUnread(emptyList(), 0u))
+        assertTrue(showsAllUnread(chat.entries, 2u, 0uL))
+        assertFalse(showsAllUnread(chat.entries, 3u, 0uL))
+        assertTrue(showsAllUnread(emptyList(), 0u, 0uL))
+    }
+
+    /**
+     * At the cap the count says "this many or more", so it cannot tell
+     * whether the window holds every unread text: 100 incoming entries in
+     * the window are not all of 130. The window has to reach the entry
+     * after the last one seen.
+     */
+    @Test
+    fun moreUnreadThanTheCountShowsAreMarkedOnlyOnceTheWindowReachesTheFirst() {
+        val chat = FakeChat()
+        chat.add(20, outgoing = false)
+        chat.markSeen()
+        chat.marks = 0
+        chat.add(MAX_UNREAD + 30, outgoing = false)
+
+        val (shown, entries) = chat.reload(MAX_UNREAD)
+        assertEquals(MAX_UNREAD, entries.count { !it.outgoing })
+        assertEquals(MAX_UNREAD.toUInt(), shown.unread)
+        assertEquals(0, chat.marks)
+
+        chat.reload(MAX_UNREAD + 29)
+        assertEquals("one entry short of the first unread", 0, chat.marks)
+
+        val (after, _) = chat.reload(MAX_UNREAD + 30)
+        assertEquals(1, chat.marks)
+        assertEquals(0u, after.unread)
+    }
+
+    @Test
+    fun theContactListShowsTheCapAsNinetyNinePlus() {
+        assertEquals("1", unreadLabel(1u))
+        assertEquals("99", unreadLabel(99u))
+        assertEquals("99+", unreadLabel(100u))
+    }
+
+    @Test
+    fun atTheCapOnlyTheLastEntrySeenDecides() {
+        val chat = FakeChat()
+        chat.add(3, outgoing = false)
+        val cap = MAX_UNREAD.toUInt()
+        assertTrue("the window starts right after the last entry seen", showsAllUnread(chat.entries, cap, 0uL))
+        assertTrue(showsAllUnread(chat.entries.drop(1), cap, 1uL))
+        assertFalse(showsAllUnread(chat.entries.drop(1), cap, 0uL))
+        assertFalse(showsAllUnread(emptyList(), cap, 0uL))
     }
 }

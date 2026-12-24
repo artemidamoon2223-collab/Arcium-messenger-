@@ -257,7 +257,8 @@ impl NetworkMessenger {
     /// names those two keys, and it names the handshake of our own session with the
     /// contact, which nothing confirmed yet (for reason 4, by the hash of the
     /// handshake's whole envelope body). Then that session can never
-    /// be accepted: it is given up and a new one started. Anything else is
+    /// be accepted: it is given up and a new one started (in a later round,
+    /// once this one's `budget` is spent). Anything else is
     /// dropped and changes nothing. A withdrawal notice (reason 5, the same
     /// format) goes to [`Self::take_withdrawal`] instead, and only there:
     /// it never restarts a session as a refusal does, and a refusal never
@@ -267,6 +268,7 @@ impl NetworkMessenger {
         peer: &[u8; 32],
         card: &Card,
         refusal: &[u8],
+        budget: &Budget,
         report: &mut SyncReport,
     ) -> Result<(), CoreError> {
         let handle = handle_of(peer);
@@ -303,7 +305,7 @@ impl NetworkMessenger {
             report.dropped += 1;
             return Ok(());
         }
-        chat::restart_after_refusal(self, peer, report)
+        chat::restart_after_refusal(self, peer, budget, report)
     }
 }
 

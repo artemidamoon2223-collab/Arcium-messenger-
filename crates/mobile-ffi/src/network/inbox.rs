@@ -6,7 +6,7 @@ use super::*;
 impl NetworkMessenger {
     /// Decides what happens to one fetched envelope. An error return aborts
     /// the round; everything not yet deleted stays on the relay.
-    pub(super) fn process(&self, env: Envelope, report: &mut SyncReport) -> Result<Fate, CoreError> {
+    pub(super) fn process(&self, env: Envelope, budget: &Budget, report: &mut SyncReport) -> Result<Fate, CoreError> {
         let sender = env.sender();
         let card = {
             let store = self.core.store.lock().map_err(|_| CoreError::Storage {
@@ -114,7 +114,7 @@ impl NetworkMessenger {
             }
             Envelope::Refusal { refusal, .. } => {
                 let card = card.expect("checked above");
-                self.take_refusal(&sender, &card, &refusal, report)?;
+                self.take_refusal(&sender, &card, &refusal, budget, report)?;
                 Ok(Fate::Delete)
             }
             Envelope::Message { wire, .. } => self.take_message(sender, handle, &wire, report),
@@ -524,22 +524,18 @@ impl NetworkMessenger {
             // otherwise be sent until it is replaced (design section 8.3:
             // the offer stays outstanding in the state and is made again
             // after a day; an answer's secret stays until the next offer is
-            // answered). Any other id is ignored.
+            // answered). Any other id is ignored. Each named id is looked up
+            // by itself: a contact can send many of these, and reading the
+            // whole outbox for each would cost their number times its size.
             Some(Payload::Gone(ids)) => {
-                let texts: Vec<Vec<u8>> = self
-                    .core
-                    .pending_outgoing_all(handle)?
-                    .into_iter()
-                    .filter(|m| {
+                for gone in ids {
+                    let named = self.core.pending_outgoing_one(handle, &gone)?;
+                    if named.is_some_and(|m| {
                         matches!(
                             m.client_message_id.first(),
                             Some(&client_id::TEXT) | Some(&client_id::CARRIER)
                         )
-                    })
-                    .map(|m| m.message_id)
-                    .collect();
-                for gone in ids {
-                    if texts.iter().any(|t| t[..] == gone[..]) {
+                    }) {
                         self.core.abandon_outgoing(handle, gone.to_vec())?;
                     }
                 }

@@ -297,10 +297,27 @@ impl ArciumCore {
     /// layer works on. (The exported [`pending_outgoing`](Self::pending_outgoing)
     /// leaves out what a held session may not send yet.)
     pub(crate) fn pending_outgoing_all(&self, session_id: u64) -> Result<Vec<OutgoingMessage>, CoreError> {
+        #[cfg(test)]
+        outbox_reads::count();
         let (store, messenger) = self.lock()?;
         messenger
             .pending_outgoing(&store, session_id)
             .map(|v| v.into_iter().map(outgoing).collect())
+            .map_err(|e| CoreError::messaging(session_id, e))
+    }
+
+    /// The pending outgoing message `id` of the session, if there is one
+    /// (`Messenger::pending_outgoing_one`): one record read, whatever else is
+    /// pending.
+    pub(crate) fn pending_outgoing_one(
+        &self,
+        session_id: u64,
+        id: &[u8; 32],
+    ) -> Result<Option<OutgoingMessage>, CoreError> {
+        let (store, messenger) = self.lock()?;
+        messenger
+            .pending_outgoing_one(&store, session_id, id)
+            .map(|m| m.map(outgoing))
             .map_err(|e| CoreError::messaging(session_id, e))
     }
 
@@ -738,5 +755,25 @@ impl ArciumCore {
                 stored_generation: r.stored_generation,
                 artifact_committed: r.artifact_committed,
             }))
+    }
+}
+
+/// Counts the reads of a whole outbox (`pending_outgoing_all`) on this
+/// thread, for tests of what must not make one.
+#[cfg(test)]
+pub(crate) mod outbox_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn count() {
+        READS.with(|n| n.set(n.get() + 1));
+    }
+
+    /// The reads since the last call; resets the count.
+    pub(crate) fn take() -> usize {
+        READS.with(|n| n.replace(0))
     }
 }

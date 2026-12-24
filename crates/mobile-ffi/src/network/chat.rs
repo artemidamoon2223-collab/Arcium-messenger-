@@ -1367,6 +1367,7 @@ impl NetworkMessenger {
         // id: its entries for this contact are never consulted again, and
         // the next round drops them (`prune_sent`).
         self.refused.lock().expect("refused").remove(&key);
+        self.restarts.lock().expect("restarts").remove(&key);
         // A new session with this contact has the same handle; its stored
         // waits went with the rest. (Not those of another contact's session
         // under the handle.)

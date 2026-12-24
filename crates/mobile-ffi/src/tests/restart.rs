@@ -1060,6 +1060,8 @@ fn a_second_reset_by_the_contact_keeps_the_notice() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = talking(&addr);
+    // The second would otherwise wait for `RESTART_INTERVAL`.
+    bob.net.set_restart_interval(std::time::Duration::ZERO);
     for time in ["first", "second"] {
         alice.net.reset_session(bob.pk.clone()).unwrap();
         rounds(&[&alice, &bob, &alice, &bob], 3);
@@ -1067,6 +1069,137 @@ fn a_second_reset_by_the_contact_keeps_the_notice() {
         assert_eq!(session(&bob, &alice), ChatSessionState::Established, "{time}");
         assert!(peer_reset(&bob, &alice), "Bob is told, the {time} time");
     }
+    relay.stop();
+}
+
+/// The number by itself, and that every messenger starts with it.
+#[test]
+fn restarts_by_one_contact_are_accepted_at_least_ten_minutes_apart() {
+    use crate::network::RESTART_INTERVAL;
+    assert_eq!(RESTART_INTERVAL, std::time::Duration::from_secs(600));
+    let d = Device::new("127.0.0.1:1", 1);
+    assert_eq!(d.net.restart_interval(), RESTART_INTERVAL);
+}
+
+/// A contact that restarts again right away does not take the next one-time
+/// prekey: Bob accepts Alice's first restart and, within the interval, not
+/// the second, however many rounds pass. So Carol's first contact, built
+/// from the bundle Bob published after the first restart, is accepted.
+/// Alice's second restart stays recorded, is made again if Carol's took the
+/// prekey it named, and is accepted once the interval is over.
+#[test]
+fn a_contact_restarting_again_at_once_leaves_the_prekey_to_others() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let carol = Device::new(&addr, 3);
+    meet(&carol, &bob);
+
+    let before = current_opk_id(&bob.core).unwrap();
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    rounds(&[&alice, &bob], 3);
+    let published = current_opk_id(&bob.core).unwrap();
+    assert_ne!(published, before, "the first restart is accepted at once");
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established);
+
+    // Carol builds her handshake from this bundle; Alice's restart names the
+    // same prekey and reaches Bob first.
+    round(&[&bob]);
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    round(&[&alice]);
+    for _ in 0..3 {
+        round(&[&bob]);
+        assert_eq!(current_opk_id(&bob.core).unwrap(), published, "the second restart consumes nothing");
+    }
+    assert!(hsin(&bob, &alice).is_some(), "it stays recorded");
+    assert_ne!(session(&alice, &bob), ChatSessionState::Established);
+    say(&carol, &bob, "c1", "hello bob");
+    rounds(&[&carol, &bob], 2);
+    assert!(chat(&bob, &carol).contains(&(false, S::Received, "hello bob".into())), "Carol gets through");
+
+    bob.net.set_restart_interval(std::time::Duration::ZERO);
+    rounds(&[&alice, &bob], 6);
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established);
+    say(&alice, &bob, "a2", "after");
+    rounds(&[&alice, &bob, &alice], 2);
+    assert!(chat(&alice, &bob).contains(&(true, S::Delivered, "after".into())));
+    relay.stop();
+}
+
+/// Alice and Bob with an established session, which Alice gives up: Bob's
+/// mailbox holds her withdrawal of it and, behind it, a new handshake with
+/// its first message. Returns also the one-time prekey Bob has published.
+fn withdrawn_and_started_again(addr: &str) -> (Device, Device, u64) {
+    let (alice, bob) = talking(addr);
+    let held = alice.core.initiator_handshake(handle(&bob)).unwrap().expect("Alice started it");
+    let refusal = alice
+        .core
+        .make_withdrawal_notice(key(&bob), crate::handshake_identity(&held))
+        .unwrap()
+        .unwrap();
+    // One round of Bob's, so that the bundle on the relay is the current one.
+    round(&[&bob]);
+    let published = current_opk_id(&bob.core).unwrap();
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    inject(addr, &bob, Envelope::Refusal { sender: key(&alice), refusal }.encode());
+    round(&[&alice]);
+    (alice, bob, published)
+}
+
+/// A withdrawal is no way around the interval: it removes Bob's session,
+/// and the first message behind it, which would make a new one without a
+/// restart, waits; no one-time prekey is consumed. With the interval over it
+/// is accepted.
+#[test]
+fn a_withdrawal_followed_by_a_new_handshake_is_no_way_around_the_interval() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, published) = withdrawn_and_started_again(&addr);
+    // `sync` alone: without the conversation pass Bob starts no session.
+    for _ in 0..2 {
+        let r = bob.net.sync();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(!bob.core.has_session(handle(&alice)).unwrap(), "withdrawn, and none made");
+        assert_eq!(current_opk_id(&bob.core).unwrap(), published, "nothing consumed");
+    }
+    bob.net.set_restart_interval(std::time::Duration::ZERO);
+    let r = bob.net.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(bob.core.has_session(handle(&alice)).unwrap(), "accepted once the interval is over");
+    assert_ne!(current_opk_id(&bob.core).unwrap(), published);
+    relay.stop();
+}
+
+/// The same with whole rounds, the interval never over: Bob starts the next
+/// session himself, and the waiting first message replaces nothing. Both
+/// having started is the conflict the application resolves.
+#[test]
+fn after_a_withdrawal_the_device_starts_the_next_session_itself() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, published) = withdrawn_and_started_again(&addr);
+    for _ in 0..3 {
+        bob.net.sync_conversations();
+        assert!(bob.core.initiator_handshake(handle(&alice)).unwrap().is_some(), "Bob's own start");
+        assert_eq!(current_opk_id(&bob.core).unwrap(), published, "nothing consumed");
+    }
+    relay.stop();
+}
+
+/// Deleting the contact forgets its interval: pinned again, it is a new
+/// contact, whose first message makes a session at once.
+#[test]
+fn deleting_the_contact_forgets_its_restart_interval() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, _) = withdrawn_and_started_again(&addr);
+    bob.net.sync();
+    assert!(!bob.core.has_session(handle(&alice)).unwrap());
+    bob.net.delete_contact(alice.pk.clone()).unwrap();
+    bob.net.add_named_contact(alice.core.contact_card().unwrap(), "peer".into()).unwrap();
+    rounds(&[&alice, &bob], 3);
+    assert!(bob.core.has_session(handle(&alice)).unwrap());
+    assert!(bob.core.initiator_handshake(handle(&alice)).unwrap().is_none(), "made from Alice's handshake");
     relay.stop();
 }
 

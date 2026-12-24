@@ -140,6 +140,13 @@ impl NetworkMessenger {
         if first && self.core.session_peer(handle)?.is_some() {
             return Ok(Fate::Keep);
         }
+        // The contact withdrew its session a moment ago, and this device
+        // starts the next one: a first message of the contact makes none
+        // here meanwhile (`withdrew_recently`). It waits, as without a
+        // handshake.
+        if first && self.withdrew_recently(&sender) {
+            return Ok(Fate::Keep);
+        }
         let received = self.core.receive_committed(handle, wire);
         // Not a message of our established session: it may be the contact's
         // first message under a handshake recorded beside it, that is, the
@@ -152,10 +159,21 @@ impl NetworkMessenger {
         // replaces it when an own session is confirmed). Checked before a far
         // skip, which would otherwise take the message. A failed check is
         // reported and must not abort the round.
-        if !first && matches!(received, Err(CoreError::Crypto { .. })) && self.confirmed(handle)? {
+        //
+        // Not within `RESTART_INTERVAL` of the last restart accepted from
+        // this contact (`restart_due`): nothing is checked (so decapsulated)
+        // then, and the message goes the way of any that does not decrypt.
+        // The handshake stays recorded, and the contact sends its first
+        // message again until our receipt.
+        if !first
+            && matches!(received, Err(CoreError::Crypto { .. }))
+            && self.restart_due(&sender)
+            && self.confirmed(handle)?
+        {
             match self.core.beside_authenticates(handle, &sender, wire) {
                 Ok(true) => {
                     self.accept_restart(&sender, handle)?;
+                    self.note_restart(sender, false);
                     crash_point("restart_after_retire");
                     // No session now: the message is read as the first one
                     // of the recorded handshake, which creates the new one.
@@ -305,6 +323,49 @@ impl NetworkMessenger {
                 Ok(Fate::Keep)
             }
         }
+    }
+
+    /// Whether a restart of the established session by `peer` may be accepted
+    /// now: `peer` neither replaced nor withdrew a session here within
+    /// [`RESTART_INTERVAL`], in this process.
+    ///
+    /// Every accepted restart consumes this device's one-time prekey, the
+    /// only one its bundle holds: a handshake another contact built from
+    /// that bundle is then refused and made again. A contact that restarts
+    /// over and over, each time from the bundle just published, could keep
+    /// every other contact from starting or restarting a session. With the
+    /// interval it cannot do so round after round. (A bundle with several
+    /// one-time prekeys would end the contention; that is another bundle
+    /// format.)
+    ///
+    /// Kept in memory, so a new process accepts one restart per contact at
+    /// once.
+    fn restart_due(&self, peer: &[u8; 32]) -> bool {
+        self.recent_restart(peer).is_none()
+    }
+
+    /// Whether `peer` withdrew a session here (`refusals::take_withdrawal`)
+    /// within [`RESTART_INTERVAL`]. Its first message then makes no session
+    /// here: a withdrawal followed by a new handshake replaces a session as
+    /// a restart does, and would go around `restart_due`. This device starts
+    /// the next session itself (`chat::accept_withdrawal`).
+    fn withdrew_recently(&self, peer: &[u8; 32]) -> bool {
+        self.recent_restart(peer) == Some(true)
+    }
+
+    /// The entry of `restarts` for `peer`, if within the interval: whether
+    /// it withdrew a session.
+    fn recent_restart(&self, peer: &[u8; 32]) -> Option<bool> {
+        let interval = self.limits().restart_interval;
+        let restarts = self.restarts.lock().expect("restarts");
+        restarts.get(peer).filter(|(t, _)| t.elapsed() < interval).map(|(_, w)| *w)
+    }
+
+    /// Notes that `peer` replaced its session here now, or withdrew it
+    /// (`withdrew`). (No restart is accepted within the interval of a
+    /// withdrawal, so none overwrites one that still counts.)
+    pub(super) fn note_restart(&self, peer: [u8; 32], withdrew: bool) {
+        self.restarts.lock().expect("restarts").insert(peer, (Instant::now(), withdrew));
     }
 
     /// Whether a conflict with `peer` is recorded (`take_message`). A chat

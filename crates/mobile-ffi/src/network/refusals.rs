@@ -249,7 +249,9 @@ impl NetworkMessenger {
             report.dropped += 1;
             return Ok(());
         }
-        self.accept_withdrawal(peer, handle)
+        self.accept_withdrawal(peer, handle)?;
+        self.note_restart(*peer, true);
+        Ok(())
     }
 
     /// Acts on a refusal from the pinned contact `peer`. It counts only if

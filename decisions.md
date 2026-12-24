@@ -3121,3 +3121,8 @@ D-513 2026-12-24 OWNER + AGENT (session `013Fd9vyimSSYdfgf1Cen8WV`, "Arcium 1.38
 
 D-514 2026-12-24 AGENT (session `013Fd9vyimSSYdfgf1Cen8WV`, "Arcium 1.38") — PR #406: CI green
 - Head `fef8f110cbc62022cbcafc510353fc824e85308e`: all 9 check runs success, including the 6 required. #405 unchanged (6 of 6 success on `7e03820`). Both drafts; nothing merged. Merge only on «Мерж 405», «Мерж 406».
+
+D-515 2026-12-24 OWNER + AGENT (session `013Fd9vyimSSYdfgf1Cen8WV`, "Arcium 1.38") — PR #405 merged (tracker for #403 and #404)
+- Owner, in this chat: «Мерж 405». Fresh read before it: head `7e03820b84bc0b330fa3fd2f83119a0bbaa6aa93`, all 6 check runs success (the 6 required), `mergeable_state` clean, no comments or reviews, base = `main` `2f92661`. Marked ready, merged with a merge commit pinned to the head.
+- `main` = `9085a4531c742c453e1feb1c8206e297e52f4c6c`, parents `2f92661`, `7e03820`; its tree equals the head's (empty diff); 1 file. Branch kept.
+- #406 (head `fef8f11`) is now one merge behind `main`; no text conflict (`git merge-tree`). It is merged only on «Мерж 406»; if GitHub asks for an up-to-date head, it gets `main` by GitHub's merge and its CI again first.

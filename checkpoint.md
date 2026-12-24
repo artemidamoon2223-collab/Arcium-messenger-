@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-24 UTC (after D-514), by session 1.38 (013Fd9vyimSSYdfgf1Cen8WV); open PRs: #405, #406 (drafts)
+Updated: 2026-12-24 UTC (after D-515), by session 1.38 (013Fd9vyimSSYdfgf1Cen8WV); open PRs: #406 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-515.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-516.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `2f92661bbc330641a1e1864ad8a0ffc3a54e5326` (merge of PR #404, D-512; earlier merges: `decisions.md`)
+- `main` = `9085a4531c742c453e1feb1c8206e297e52f4c6c` (merge of PR #405, D-515; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.38 (D-513): «Р114 а». #405 (tracker for #403, #404: R-87..R-90; rung 1) and #406 (relay: sender cap, bundle cap, IPv6 /64, log cut; rung 3, no Arcium 2) open as drafts, CI green on both, waiting for «Мерж 405», «Мерж 406». After #406: its tracker rows, on the Owner's word. Open Owner questions: the sender-cap oracle (close it or accept), the address limit behind Tor.
+- Session 1.38 (D-513..D-515): «Р114 а». #405 (tracker for #403, #404: R-87..R-90) merged. #406 (relay: sender cap, bundle cap, IPv6 /64, log cut; rung 3, no Arcium 2) open as a draft, CI green on `fef8f11`, one merge behind `main`, waiting for «Мерж 406». After #406: its tracker rows, on the Owner's word. Open Owner questions: the sender-cap oracle (close it or accept), the address limit behind Tor.
 - Session 1.37 (D-509..D-512): done, #402–#404 merged. On the Owner's word: a guard for "Resolve", the scan's next queues: crypto and protocol findings, what needs a new format (D-512). Test-only branches `claude/android-foreign-windows-mutA`, `-mutB`: never merge.
 - Session 1.36 (D-502..D-508): #399 and #400 merged. On the Owner's word: the scan's other findings (the report is with the Owner); sessions stored by the whole key (a design task, rung 4).
 - Session 1.35 (D-487..D-506): whole-code analysis done (report with the Owner); every MEDIUM finding fixed and merged (#395–#398, #401). Proposed: fix the `scrollTo` race of `two-devices` (D-503).

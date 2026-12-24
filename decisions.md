@@ -3157,3 +3157,9 @@ D-520 (2026-12-24, OWNER «Мерж 408», session `013Fd9w3ZpHn8nLX7oKVnmcg`; A
 - PR #409 (draft), branch `claude/receipts-again-backoff`, head `402d55c6fa17b0d0f8084a04a4424db5b17f7658` (merges `main` `1d391b8`): answers to repeated messages. The fresh agent's first pass found two MEDIUM holes in the first version; fixed in `40453e9`, second pass under way. Rung 4, Arcium 2 to come.
 - `claude/rekey-note` `86acd25` (third PR): one false note found by its fresh review fixed; opens after #409 merges.
 - Owed after the three merges, on the Owner's word: tracker rows (R-37, R-49, the restart interval, the receipt gap).
+
+D-521 (2026-12-24, AGENT record of "Arcium 1.39", session `013Fd9w3ZpHn8nLX7oKVnmcg`; the Owner's word for rung 4 with Arcium 2 on each PR is in D-519).
+- PR #409 ready: head `06342a870958bd68674cd285a9f74f240aaf5665`, base `main` `1d391b8`, 9 of 9 check runs success, `clean`. Full local run: `mobile-ffi` 600 passed, 0 failed. Three passes of a fresh agent (Opus): two MEDIUM holes of the first version closed, no MEDIUM or higher left; the last small commit was not read by a fresh agent. 25 mutations, 24 caught, one a redundant guard.
+- Review chat "Arcium 2 · проверка PR #409" `session_013Fd9w47yYvpH8KtoxeXy1Y` created by D-165 §4 (values of D-167): model "opus", effort "high", environment "Default", outcome branch `review/pr-409`. It waits for the Owner's «Шаг 1».
+- `claude/rekey-note` now at `eb9f97a` (merges `main` `1d391b8`; full run green before the merge, `tests::rekey` and `tests::restart` after it). No PR yet.
+- Lesson: `cargo clippy` has to run on the final tree before the push; CI's `core-rust` failed once on a lint of a commit pushed before its full run.

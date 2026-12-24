@@ -532,7 +532,7 @@ fn an_unknown_header_draws_no_gone_before_the_session_is_confirmed() {
 /// A message of a chain the session no longer knows is named only when it
 /// arrives again, so a GONE that cannot be read here (sent once, by a device
 /// whose session diverged from ours) is not answered. A message named stays
-/// noted and is named again at its next arrival, at most once a minute. The
+/// noted and is named again at its next arrival, once the waits of `answer_due` allow. The
 /// notes are bounded per session: exactly 256 are kept, the least recently
 /// seen dropped first.
 #[test]

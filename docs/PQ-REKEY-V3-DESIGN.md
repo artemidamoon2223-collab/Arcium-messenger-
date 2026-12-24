@@ -821,7 +821,7 @@ INFERRED: this part is in no model and was added after the first review.
 | A carrier is lost on the way | It is sent again until its receipt, or until it is replaced or no longer needed (8.3). |
 | A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note (8.5; `crates/core-crypto/src/ratchet/rekey.rs:346-349`). |
 | A carrier can never be read (its key is gone at the peer) | GONE names it and it is abandoned (8.3); the offer is replaced after 24 hours. |
-| A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute, and nothing else. |
+| A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute (less often by the waits of `docs/NET-MESSAGING.md` section 5), and nothing else. |
 | An older offer arrives after a newer one was answered or is owed | Ignored (rule B). |
 | An answer to a replaced offer arrives | Ignored: not the outstanding id. |
 | The initiator's new chain arrives while the responder holds a secret the initiator has not used | The first attempt fails, the second succeeds, the secret stays (rule C). |

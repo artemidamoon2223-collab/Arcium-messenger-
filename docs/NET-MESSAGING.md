@@ -722,7 +722,9 @@ zeros up to 2,048 bytes and a refusal up to 256; a receiver drops one of any oth
 with a fill that is not zero, and uses the body of fixed length. A message is
 filled inside its ciphertext (`PAYLOAD_V2`, section 4), so the relay cannot
 tell the fill from the text. A text of up to 135 bytes, OPEN, a receipt, a
-GONE naming up to 4 ids and a refusal are all 256 bytes (a text of 136 bytes
+GONE naming up to 4 ids and a refusal are all 256 bytes (a receipt for
+several messages that arrived again, section 5, has the size of a GONE with
+as many ids, and so shows roughly how many they are; a text of 136 bytes
 fitted before version 3, which adds one byte of control prefix inside every
 ciphertext, section 4); a handshake is 2,048 bytes (256 before version 2),
 and so is a rekey carrier (section 4a); a text
@@ -982,11 +984,12 @@ make one) is named too, and changes nothing at the peer. Builds before GONE
 discard it as an unknown payload.
 
 Client message ids in the outbox: `t || app_id` (texts, app id 1–63 bytes),
-`r || message_id [|| round]` (receipts), `o || sha256(handshake)[0..8]`
+`r || message_id [|| round]` (receipts; one for several messages that arrived
+again, section 5, has sha256(ids) in place of the id), `o || sha256(handshake)[0..8]`
 (OPEN: one per session, so a session that replaces an abandoned one commits
 its own; builds before this one used `o` alone), `g || sha256(ids) [|| round]`
 (GONE: the round is the minute of a GONE sent again, so the same ids are
-named at most once more per minute), `qo || message_id` and
+named at most once more per minute, and less often by the waits of section 5), `qo || message_id` and
 `qa || message_id` (rekey offer and answer carriers, section 4a: the
 carrier's own 32-byte message id, since an offer's number starts again in
 each session while send records are kept per contact). `send_message`
@@ -1101,26 +1104,32 @@ section is how the network layer moves it (`network/rekey.rs`).
   read draws a new GONE the same way, section 4). Only a message that was answered when first accepted (a text,
   OPEN or a rekey carrier) is answered again; a duplicate of a receipt, or of a payload this
   build does not know, is not answered.
-- **Answers to repeats** (tracker R-37; `NetworkMessenger::answer_due`).
+- **Answers to repeats** (tracker R-37; `NetworkMessenger::commit_answers`).
   Each such answer is a new ratchet message and a send-id record that is
   never deleted, and whoever writes the mailbox (on V2 the relay's operator
   or the contact itself) can make messages arrive again without end. An
   answer also leaves the outbox once the relay accepted it, so a relay that
   drops the answers opens a gap in this device's sending chain, one position
   each; past `MAX_FAR_SKIP` (100,000) the contact reads nothing more of that
-  chain until a reset. So at the end of a round one receipt lists all the
-  duplicates of a session (the first 256 in id order; the others are
-  receipted when they arrive again), and per session, for receipts and for
-  GONE messages each, the first answer goes at once and the next ones wait 1,
-  2, 4, 8, 16 and 32 minutes and then 60 (`ANSWER_CAP_MINUTES`) after the
-  one before. A new message accepted on the session starts the waits again at
-  one minute; giving the session up ends them. The answers never stop for
-  good, so a sender whose receipts were lost is still told, within about an
-  hour (more if the round does not then hold its message) in the worst case. Limits: a contact, or a relay that holds
-  back the contact's new messages and lets one through at a time, draws one
-  answer of each kind more per new message; the waits are in memory, so a
-  new process answers at once and begins again; duplicates noted in a round
-  that fails before its end stay noted for the next one.
+  chain until a reset. So per session, for receipts and for GONE messages
+  each, the first answer goes at the end of the round and the next ones wait
+  1, 2, 4, 8, 16 and 32 minutes and then 60 (`ANSWER_CAP_MINUTES`) after the
+  one before. One answer names up to 256 messages. Those found while a wait
+  runs are noted, up to 1,024 per session and kind (`NOTED_PER_SESSION`; more
+  are dropped and found again when they arrive again), and the next answers
+  name the oldest first, whether or not they arrive again. Something new
+  from the contact (a text, an OPEN or a rekey carrier) starts the waits
+  again at one minute; a receipt or a GONE does not, since two devices whose
+  old messages a relay repeats would otherwise keep each other answering
+  every minute. A clock set back to before the last answer ends the wait.
+  The answers never stop for good: a sender whose receipts were lost is told
+  within about an hour in the worst case, plus the time to the next round,
+  and an hour more for each further 256 messages noted before its own; if
+  1,024 are noted, after its next repeat that finds room. Limits: a
+  relay that lets through one new message of the contact at a time draws one
+  more answer of each kind for each; the waits and the notes are in memory,
+  so a new process answers at once and begins again. A round that fails
+  before its end notes nothing.
 - A missing receipt is never read as non-delivery; the text stays pending.
   The recipient can end it only with a GONE message naming its id
   (section 4), which abandons it (`NotDelivered`).
@@ -1842,13 +1851,13 @@ caused them, by design.
   (a build before GONE, or a pending message that is neither a text nor a
   rekey carrier, such as OPEN or one committed through the raw
   `send_message`: a named text or carrier is abandoned, sections 4 and 4a)
-  keeps sending the message, and each repeat draws a later GONE, at most one a
-  minute per set of ids, each leaving a send-id record: as a repeated text
-  draws a receipt (section 5, tracker R-12).
+  keeps sending the message, and repeats draw later GONE messages, ever further
+  apart (section 5, "Answers to repeats"), each leaving a send-id record: as
+  a repeated text draws receipts (tracker R-37).
 - Naming against a mailbox writer. Whoever can put envelopes in the
   mailbox (section 3: on V2 the relay's operator or whoever holds the
   contact's identity secret; anyone on V1) can fill the 256 places of each
-  round's GONE with ids of messages of its own, so that a genuine late
+  round's GONE, and the 1,024 notes, with ids of messages of its own, so that a genuine late
   message is never named: a header of a key the session does not know,
   sent twice, is enough (or 256 of them sent once, between two arrivals of
   a genuine message of a forgotten chain), no header of the session needs
@@ -2521,7 +2530,7 @@ entry per logical message, never written by the ratchet.
 | process death at each boundary | `tests::network_crash` (child `abort()`) | process crash |
 | request deadline against a trickling relay; round budget on a slow relay with every text received once; a cut round continuing past a page of kept envelopes; backoff to the cap | `tests::net_limits`, `relay` client tests | runtime, local sockets; time scaled down in tests |
 | a `sync_conversations` round has one budget as a whole: past it, no session start, no switch-wait fetch and no second `sync`, the budget line once, nothing lost (the next rounds start the sessions and deliver every text once); a start that ends past it is the round's last relay work; a second `sync` that starts in time ends with the round's budget; over a slow relay with eight starts due, the round opens connections only for the starts its budget leaves room for (at most five, not ten); a round whose first `sync` runs out reports the budget line once; the wait for an onion connection does not use the budget up (tracker R-67); a refusal read past the budget gives the session up and leaves the new start to the next round; a page of costly envelopes is cut within the page and finished by the next rounds, every text once | `tests::net_limits::a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do`, `tests::contact_cost::a_refusal_read_past_the_budget_leaves_the_new_start_to_the_next_round`, `tests::contact_cost::a_page_of_costly_envelopes_is_cut_and_the_next_rounds_finish_it`, `tests::net_limits::a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work`, `tests::net_limits::the_second_sync_of_a_round_ends_with_the_rounds_budget`, `tests::net_limits::a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts`, `tests::net_limits::a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once`, `tests::switch::past_the_round_budget_the_switch_wait_fetches_nothing`, `tests::relay_onion::the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget` | runtime, local relay; time scaled down in tests |
-| what repeats cost their recipient (tracker R-37): one receipt for 256 of 300 texts that arrive again in one round and one for the rest a minute later; a text, and messages of an unknown chain, that arrive again every minute for two hours answered 8 times each, at the waits of section 5; a new message starting the waits again at a minute; the waits gone with the session | `tests::repeats` | runtime, local relay over TCP; the minute set by a test aid |
+| what repeats cost their recipient (tracker R-37): one receipt for 256 of 300 texts that arrive again in one round and one for the rest a minute later; a text, and messages of an unknown chain, that arrive again every minute for two hours answered 8 times each, at the waits of section 5; a new message, also one read with a far skip, starting the waits again at a minute; the waits gone with the session ; repeats in both directions answered no more often than one way; a message that arrives between two answers named by the next; the notes bounded, kept by no failed round and gone with the session; a clock set back not making a wait longer | `tests::repeats` | runtime, local relay over TCP; the minute set by a test aid |
 | replay, reorder, malformed, forged and cross-session receipts, replayed handshake, lost receipt, a replayed receipt not answered | `tests::network` V6 tests | runtime |
 | what a device keeps after it accepts a first contact (identity, signed prekey, prekey record) does not decrypt its first message again, and the session no longer uses the signed prekey; every confirmation of an own session replaces the one-time prekey in the confirming transaction, and nothing else does, and nothing is written if a record the replacement read changed before the commit (tracker R-6) | `what_a_device_keeps_after_a_first_contact_does_not_read_it_again`, `a_one_time_prekey_read_beside_a_session_that_wins_is_replaced`, `a_confirmation_of_an_own_session_replaces_the_prekey_and_nothing_else_does`; `core_protocol` `messaging::tests::beside`; the conflict test of `tests::chat` | runtime, in process; local relay over TCP |
 | signed-prekey rotation (tracker R-6): rotation at the start of a round, before the mailbox is read; no handshake read in a round whose PUT or whose record of the relay's acceptance failed (a rotation committed before the failure stays); a handshake built before one rotation answered under the previous key, one two rotations later refused (reason 3) and made again, its text `NotDelivered`; a restart under the previous key replacing the session and one past its grace refused and made again; a rotation whose publication failed still answering the bundle the relay kept serving after any absence; a late copy of the accepted handshake not refused after rotation; a copied store replacing a session only while its signed prekey is held, and at most once (also under its previous key); a store from an older build rotated at its first round, with and without the mark of option B; process deaths after the rotation and after the PUT rotating once; the rule ((E), (T) in both clock directions for keys of different ages, an unpublished key never aging), the record (V3, V2 read, strict parsing), every one-time-prekey writer dropping the previous key, the previous key answering only with its one-time prekey (also beside a session), two instances on one database creating and rotating once while the other holds its transaction | `tests::spk_rotation`, `tests::prekey_record`, `tests::legacy_upgrade::a_v2_prekey_record_is_rotated_on_the_first_round`, `tests::network_crash::a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle` | runtime, local relay over TCP; real process deaths; unit; two instances on one database stand in for two processes; device clocks not tested |

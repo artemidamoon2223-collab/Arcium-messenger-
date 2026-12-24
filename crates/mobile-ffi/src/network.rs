@@ -267,19 +267,26 @@ pub struct NetworkMessenger {
     refusals: Mutex<Refusals>,
     /// Per session, messages that arrived after their key was gone (R-21),
     /// collected during a round and named to the peer in GONE messages at
-    /// its end ([`Self::commit_gone`]). In memory only, and emptied after
+    /// its end ([`Self::commit_answers`]). In memory only, and emptied after
     /// every round: a message not named (a crash, a round that failed) is
     /// sent again by the peer and found again. A session given up in the
     /// round names none ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
-    /// Per session, messages accepted before that arrived again although
-    /// their receipt had left the outbox, collected during a round and
-    /// receipted together at its end ([`Self::commit_receipts_again`]). In
-    /// memory only, and emptied after every round, as `gone` is.
+    /// Per session, messages accepted before that arrived again in this round
+    /// although their receipt had left the outbox. In memory only, and
+    /// emptied after every round, as `gone` is; what a round that did not
+    /// fail found goes to `noted`.
     again: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
+    /// Per session and kind of answer, the messages found in earlier rounds
+    /// (`again`, `gone`) and not answered yet because the waits of
+    /// [`Self::answer_due`] were not over, oldest first, each once, at most
+    /// [`NOTED_PER_SESSION`] ([`Self::commit_answers`]). In memory only: a
+    /// message forgotten with the process is found again when the contact
+    /// sends it again. They go with the session.
+    noted: Mutex<HashMap<(u64, Answer), Vec<[u8; 32]>>>,
     /// Per session and kind of answer, the minute of the last answer to
-    /// messages that arrived again and how many went since the session last
-    /// accepted a new message ([`Self::answer_due`]). In memory only: a new
+    /// messages that arrived again and how many went since the contact last
+    /// sent something new ([`Self::answer_due`]). In memory only: a new
     /// process starts with none.
     answered: Mutex<HashMap<(u64, Answer), (u64, u32)>>,
     /// Per session, messages of a chain it no longer knows that arrived,
@@ -364,7 +371,7 @@ impl Default for Limits {
 
 /// The answers to messages that arrive again ([`NetworkMessenger::answer_due`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Answer {
+pub(crate) enum Answer {
     /// A receipt for messages accepted before.
     Receipt,
     /// A GONE for messages beyond recall.
@@ -374,6 +381,10 @@ enum Answer {
 /// Longest wait, in minutes, between two answers of one kind on one session
 /// ([`NetworkMessenger::answer_due`]).
 pub(crate) const ANSWER_CAP_MINUTES: u64 = 60;
+
+/// Messages of one session that wait for an answer of one kind, at most
+/// ([`NetworkMessenger::commit_answers`]): four answers' worth.
+pub(crate) const NOTED_PER_SESSION: usize = 4 * wire::MAX_RECEIPT_IDS;
 
 /// Least time between two refusals to one contact.
 pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -835,6 +846,8 @@ impl NetworkMessenger {
         // Nor the messages found beyond recall in a round that failed before
         // naming them: the contact sends them again, and they are found again.
         self.gone.lock().expect("gone").clear();
+        // Nor, for the same reason, the messages to receipt again.
+        self.again.lock().expect("again").clear();
         *self.far_round.lock().expect("far_round") = FarRound::default();
         report.errors.extend(relay_refusals.line());
         (report, deadline)
@@ -863,6 +876,7 @@ impl NetworkMessenger {
             refusals: Mutex::new(Refusals::default()),
             gone: Mutex::new(HashMap::new()),
             again: Mutex::new(HashMap::new()),
+            noted: Mutex::new(HashMap::new()),
             answered: Mutex::new(HashMap::new()),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
@@ -1212,8 +1226,8 @@ impl NetworkMessenger {
         }
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
-        self.commit_gone(report);
-        self.commit_receipts_again(report);
+        self.commit_answers(Answer::Gone, report);
+        self.commit_answers(Answer::Receipt, report);
         let sessions = self.sessions()?;
         // The rekey of version 3: after this round's messages, before the
         // outbox is published (`rekey`).

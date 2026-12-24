@@ -4,8 +4,8 @@
 //! (`docs/NET-MESSAGING.md` section 5).
 
 use super::net_harness::*;
-use crate::network::wire::Envelope;
-use crate::network::{SyncReport, ANSWER_CAP_MINUTES};
+use crate::network::wire::{client_id, Envelope};
+use crate::network::{Answer, SyncReport, ANSWER_CAP_MINUTES, NOTED_PER_SESSION};
 
 /// The minute the recipient's clock starts at.
 const M: u64 = 1_000;
@@ -137,10 +137,17 @@ fn gone_messages_come_ever_further_apart() {
         }
         .encode();
         inject(&addr, &bob, env.clone());
-        assert_eq!(sync(&bob).published, 0, "noted at its first arrival");
+        let first = sync(&bob).published;
+        if after == 0 {
+            assert_eq!(first, 0, "not named at its first arrival");
+        }
         inject(&addr, &bob, env);
-        if sync(&bob).published > 0 {
-            answered.push(after);
+        match first + sync(&bob).published {
+            0 => {}
+            n => {
+                assert_eq!(n, 1, "minute {after}");
+                answered.push(after);
+            }
         }
     }
     assert_eq!(answered, ANSWERED_AT);
@@ -162,13 +169,43 @@ fn a_new_message_starts_the_waits_again_at_a_minute() {
     };
     // Three answers: the next is due four minutes after the last.
     assert_eq!([0, 1, 3].map(|after| repeat(M + after)), [1, 1, 1]);
-    assert_eq!(repeat(M + 4), 0);
+    assert_eq!(repeat(M + 3), 0);
     alice.send(&bob, "t2", "new");
     settle(&[&alice, &bob]);
-    assert_eq!(repeat(M + 3), 0, "not within the minute of the last one");
+    assert_eq!(receipts_again(&bob), 3, "not within the minute of the last one");
     assert_eq!(repeat(M + 4), 1, "one minute after it");
     assert_eq!(repeat(M + 5), 0, "then two");
     assert_eq!(repeat(M + 6), 1);
+    relay.stop();
+}
+
+/// So does a new message read with a far skip, the first after a long gap.
+/// Alice accepted the session, so no rekey offer of hers reads as something
+/// new.
+#[test]
+fn a_message_read_with_a_far_skip_starts_the_waits_again_too() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (bob, alice) = connected(&addr);
+    settle(&[&alice, &bob]);
+    bob.net.set_minute(Some(M));
+    bob.net.set_far_skip_wait(std::time::Duration::ZERO);
+    alice.send(&bob, "t1", "hello");
+    let env = envelope(&alice, &bob, "t1");
+    settle(&[&alice, &bob]);
+    let repeat = |minute: u64| {
+        bob.net.set_minute(Some(minute));
+        inject(&addr, &bob, env.clone());
+        sync(&bob);
+        receipts_again(&bob)
+    };
+    assert_eq!([0, 1, 3, 4].map(|after| repeat(M + after)), [1, 2, 3, 3]);
+    bob.net.set_minute(Some(M + 3));
+    super::far_skip::advance_sending_chain(&alice, &bob, 1_500);
+    alice.send(&bob, "t2", "after the gap");
+    settle(&[&alice, &bob]);
+    assert_eq!(bob.texts(&alice).last().map(String::as_str), Some("after the gap"));
+    assert_eq!(repeat(M + 4), 4, "one minute after the last answer");
     relay.stop();
 }
 
@@ -202,4 +239,138 @@ fn the_waits_go_with_the_session() {
     rounds(&[&alice, &bob], 3);
     assert_eq!(sent_again("a3"), 1, "another session: answered at once");
     relay.stop();
+}
+
+/// A relay repeats an old text in each direction every minute. Each
+/// device's receipts are new messages to the other, but no sign of a new
+/// text: the waits go on growing on both, as with repeats one way.
+#[test]
+fn repeats_in_both_directions_do_not_shorten_each_others_waits() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, to_bob) = delivered(&addr);
+    bob.send(&alice, "t2", "hello back");
+    let to_alice = envelope(&bob, &alice, "t2");
+    settle(&[&bob, &alice]);
+    assert_eq!(receipts_again(&alice) + receipts_again(&bob), 0);
+    for after in 0..=ANSWERED_AT[7] {
+        for (d, env) in [(&bob, &to_bob), (&alice, &to_alice)] {
+            d.net.set_minute(Some(M + after));
+            inject(&addr, d, env.clone());
+            sync(d);
+        }
+    }
+    assert_eq!(receipts_again(&bob), ANSWERED_AT.len());
+    assert_eq!(receipts_again(&alice), ANSWERED_AT.len());
+    relay.stop();
+}
+
+/// Two messages whose repeats never arrive in the same round, one of them
+/// always in the round that may answer: the other waits in the notes and is
+/// named by the next answer all the same.
+#[test]
+fn a_message_that_arrives_between_two_answers_is_named_by_the_next() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, first) = delivered(&addr);
+    let id = alice.send(&bob, "t2", "second");
+    let second = envelope(&alice, &bob, "t2");
+    // Its receipt is lost: Alice still waits for one.
+    sync(&alice);
+    sync(&bob);
+    let key: [u8; 32] = alice.pk.as_slice().try_into().unwrap();
+    let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
+    conn.delete(key, relay.stored(&key).into_iter().map(|(seq, _)| seq).collect()).unwrap();
+    let repeat = |minute: u64, env: &Vec<u8>| {
+        bob.net.set_minute(Some(minute));
+        inject(&addr, &bob, env.clone());
+        sync(&bob).published
+    };
+    assert_eq!(repeat(M, &first), 1);
+    assert_eq!(repeat(M, &second), 0, "within the minute");
+    assert_eq!(bob.net.receipts_waiting(), (0, 1), "noted");
+    assert_eq!(repeat(M + 1, &first), 1);
+    assert_eq!(bob.net.receipts_waiting(), (0, 0), "both named");
+    let pending = || alice.core.pending_outgoing(crate::local_session_handle(bob.pk.clone()).unwrap()).unwrap();
+    assert!(pending().iter().any(|m| m.message_id == id));
+    alice.net.sync();
+    assert!(!pending().iter().any(|m| m.message_id == id), "the second one is receipted");
+    // With nothing left to name, a round commits nothing.
+    bob.net.set_minute(Some(M + 100));
+    let before = receipts_again(&bob);
+    sync(&bob);
+    assert_eq!(receipts_again(&bob), before);
+    relay.stop();
+}
+
+/// Rounds that fail after the read keep nothing of what they found, and
+/// the notes of one session are bounded: the oldest [`NOTED_PER_SESSION`]
+/// stay.
+#[test]
+fn notes_of_repeats_are_bounded() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, env) = delivered(&addr);
+    let proxy = Proxy::start(&addr);
+    let bob = bob.restart(&proxy.addr);
+    inject(&addr, &bob, env);
+    for round in 0..3 {
+        proxy.arm(5, Cut::Request); // DELETE never arrives: the round fails.
+        let r = bob.sync();
+        assert!(!r.errors.is_empty() && proxy.fired(), "round {round}: {r:?}");
+        assert_eq!(bob.net.receipts_waiting(), (0, 0), "round {round}");
+    }
+    assert_eq!(NOTED_PER_SESSION, 1024);
+    let handle = crate::local_session_handle(alice.pk.clone()).unwrap();
+    bob.net.set_minute(Some(M));
+    let id = |n: u32| {
+        let mut id = [0u8; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let note = |ids: std::ops::Range<u32>| {
+        bob.net.note_repeats(handle, ids.map(id).collect());
+        bob.net.commit_answers(Answer::Receipt, &mut SyncReport::default());
+        bob.net.receipts_waiting().1
+    };
+    assert_eq!(note(0..1), 0, "answered at once");
+    assert_eq!(note(1..1001), 1000);
+    assert_eq!(note(1..1001), 1000, "each once");
+    assert_eq!(note(1001..2001), 1024);
+    bob.net.set_minute(Some(M + 1));
+    assert_eq!(note(0..0), 1024 - 256, "the next answer names 256");
+    bob.net.forget_forgotten_notes(handle);
+    assert_eq!(bob.net.receipts_waiting(), (0, 0), "they go with the session");
+    relay.stop();
+}
+
+/// A clock set back to before the last answer ends the wait: a wait is not
+/// made longer by a change of the clock.
+#[test]
+fn a_clock_set_back_does_not_make_a_wait_longer() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (_alice, bob, env) = delivered(&addr);
+    let repeat = |minute: u64| {
+        bob.net.set_minute(Some(minute));
+        inject(&addr, &bob, env.clone());
+        sync(&bob).published
+    };
+    assert_eq!([0, 1, 3, 7].map(|after| repeat(M + after)), [1; 4]);
+    assert_eq!(repeat(M + 8), 0);
+    assert_eq!(repeat(M - 50), 1);
+    assert_eq!(repeat(M - 49), 0, "and the waits go on from there");
+    relay.stop();
+}
+
+/// The client id of a receipt committed again, byte for byte: for one
+/// message as before, for several over the SHA-256 of their ids.
+#[test]
+fn the_client_ids_of_receipts_committed_again() {
+    use sha2::{Digest, Sha256};
+    let (a, b) = ([1u8; 32], [2u8; 32]);
+    let round = 7u64.to_be_bytes();
+    assert_eq!(client_id::receipts(&[a], 7), [&b"r"[..], &a, &round].concat());
+    let both: [u8; 32] = Sha256::digest([a, b].concat()).into();
+    assert_eq!(client_id::receipts(&[a, b], 7), [&b"r"[..], &both, &round].concat());
 }

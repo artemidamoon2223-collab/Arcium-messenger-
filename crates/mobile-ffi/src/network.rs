@@ -270,12 +270,12 @@ pub struct NetworkMessenger {
     /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
     /// new process has seen none yet. Goes with the contact.
     restarts: Mutex<HashMap<[u8; 32], (Instant, bool)>>,
-    /// Per session, messages that arrived after their key was gone (R-21),
-    /// collected during a round and named to the peer in GONE messages at
-    /// its end ([`Self::commit_answers`]). In memory only, and emptied after
-    /// every round: a message not named (a crash, a round that failed) is
-    /// sent again by the peer and found again. A session given up in the
-    /// round names none ([`Self::forget_forgotten_notes`]).
+    /// Per session, messages this round found that arrived after their key
+    /// was gone (R-21), to be named to the peer in GONE messages. In memory
+    /// only, and emptied after every round: what a round that did not fail
+    /// before [`Self::commit_answers`] found goes to `noted` there, and the
+    /// rest is sent again by the peer and found again. A session given up in
+    /// the round names none ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
     /// Per session, messages accepted before that arrived again in this round
     /// although their receipt had left the outbox. In memory only, and
@@ -287,8 +287,10 @@ pub struct NetworkMessenger {
     /// [`Self::answer_due`] were not over, oldest first, each once, at most
     /// [`NOTED_PER_SESSION`] ([`Self::commit_answers`]). In memory only: a
     /// message forgotten with the process is found again when the contact
-    /// sends it again. They go with the session.
-    noted: Mutex<HashMap<(u64, Answer), Vec<[u8; 32]>>>,
+    /// sends it again. They go with the session; each list names the one it
+    /// belongs to (`ArciumCore::session_origin`), since another process on
+    /// this database can replace the session unseen here.
+    noted: Mutex<HashMap<(u64, Answer), Noted>>,
     /// Per session and kind of answer, the minute of the last answer to
     /// messages that arrived again and how many went since the contact last
     /// sent something new ([`Self::answer_due`]). In memory only: a new
@@ -385,6 +387,14 @@ pub(crate) enum Answer {
     Receipt,
     /// A GONE for messages beyond recall.
     Gone,
+}
+
+/// Messages of one session that wait for an answer (`noted`).
+#[derive(Default)]
+struct Noted {
+    /// The session they were found on (`ArciumCore::session_origin`).
+    origin: [u8; 32],
+    ids: Vec<[u8; 32]>,
 }
 
 /// Longest wait, in minutes, between two answers of one kind on one session

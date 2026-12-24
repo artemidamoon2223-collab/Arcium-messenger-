@@ -363,6 +363,85 @@ fn a_clock_set_back_does_not_make_a_wait_longer() {
     relay.stop();
 }
 
+/// An answer the clock makes the second under one id (set back to a minute
+/// in which the same message was answered) commits nothing: it does not
+/// count, the message stays noted, and the next minute answers it.
+#[test]
+fn an_answer_already_committed_in_that_minute_does_not_count() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (_alice, bob, env) = delivered(&addr);
+    let round = |minute: u64, repeat: bool| {
+        bob.net.set_minute(Some(minute));
+        if repeat {
+            inject(&addr, &bob, env.clone());
+        }
+        sync(&bob).published
+    };
+    assert_eq!([0, 1, 3, 7].map(|after| round(M + after, true)), [1; 4]);
+    assert_eq!(round(M + 3, true), 0, "answered in that minute before");
+    assert_eq!(bob.net.receipts_waiting(), (0, 1));
+    assert_eq!(round(M + 4, false), 1, "the next minute");
+    assert_eq!(bob.net.receipts_waiting(), (0, 0));
+    relay.stop();
+}
+
+/// An answer whose commit fails does not count: it is reported, the message
+/// stays noted, and the next round answers it, in the same minute.
+#[test]
+fn an_answer_that_failed_to_commit_goes_in_the_next_round() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, _) = delivered(&addr);
+    let handle = crate::local_session_handle(alice.pk.clone()).unwrap();
+    bob.net.note_repeats(handle, vec![[9; 32]]);
+    let blocked = super::unresolved::block_commits(&bob);
+    let mut report = SyncReport::default();
+    bob.net.commit_answers(Answer::Receipt, &mut report);
+    super::unresolved::release(blocked);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!((bob.net.receipts_waiting(), receipts_again(&bob)), ((0, 1), 0));
+    sync(&bob);
+    assert_eq!((bob.net.receipts_waiting(), receipts_again(&bob)), ((0, 0), 1));
+    relay.stop();
+}
+
+/// Another messenger on the same database gives the session up, or replaces
+/// it by the contact's next one. What this one had noted belongs to the old
+/// session: it is dropped, without an error, and never named on the new one,
+/// where a GONE could give up a text that can still be read.
+#[test]
+fn notes_are_not_answered_on_another_session() {
+    use super::restart::{handle, rounds, talking};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    for replaced in [false, true] {
+        let (alice, bob) = talking(&addr);
+        let other = crate::network::NetworkMessenger::new(bob.core.clone(), addr.clone(), 0, 2000);
+        let answers = |ids: Vec<[u8; 32]>, minute: u64| {
+            bob.net.set_minute(Some(minute));
+            bob.net.note_repeats(handle(&alice), ids);
+            let mut report = SyncReport::default();
+            bob.net.commit_answers(Answer::Receipt, &mut report);
+            assert!(report.errors.is_empty(), "{report:?}");
+            (bob.net.receipts_waiting().1, receipts_again(&bob))
+        };
+        assert_eq!(answers(vec![[1; 32]], M), (0, 1));
+        assert_eq!(answers(vec![[2; 32]], M), (1, 1), "noted");
+        if replaced {
+            alice.net.reset_session(bob.pk.clone()).unwrap();
+            rounds(&[&alice], 1);
+            let r = other.sync_conversations();
+            assert_eq!(r.sessions_accepted, 1, "{r:?}");
+        } else {
+            other.reset_session(alice.pk.clone()).unwrap();
+        }
+        assert_eq!(answers(vec![], M + 100), (0, 1), "replaced: {replaced}");
+        drop((alice, bob));
+    }
+    relay.stop();
+}
+
 /// The client id of a receipt committed again, byte for byte: for one
 /// message as before, for several over the SHA-256 of their ids.
 #[test]

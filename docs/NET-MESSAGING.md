@@ -964,11 +964,11 @@ GONE more. A message named stays noted, so its next arrival is named
 again, as below. Not before the
 session received: an initiator's ratchet knows the peer's signed prekey
 as its first receiving key, and the contact's first message under a
-handshake of its own (a simultaneous start) would look forgotten. The messages found in one
-round are named at its end: at most one GONE per session per round, naming
-the first 256 of them in id order (the others are found again when the peer
-sends them again), and less often than that while the peer sends nothing
-new (section 5, "Answers to repeats"). A session given up during the round names none of them:
+handshake of its own (a simultaneous start) would look forgotten. The messages found are
+named at the end of a round: at most one GONE per session per round, naming
+up to 256, and less often than that while the peer sends nothing new; what
+is not named yet is noted for the next GONE, oldest first (section 5,
+"Answers to repeats"). A session given up or replaced names none of them:
 one may be of the session the peer started in its place, read before that
 session's first message arrived, and is read when the peer sends it again. A
 GONE leaves the outbox once the relay accepted it, like
@@ -1125,11 +1125,13 @@ section is how the network layer moves it (`network/rekey.rs`).
   The answers never stop for good: a sender whose receipts were lost is told
   within about an hour in the worst case, plus the time to the next round,
   and an hour more for each further 256 messages noted before its own; if
-  1,024 are noted, after its next repeat that finds room. Limits: a
+  1,024 are noted, after its next repeat that finds room. The notes belong to
+  one session: they are dropped when it is gone or replaced, also by another
+  process on the same database. Limits: a
   relay that lets through one new message of the contact at a time draws one
   more answer of each kind for each; the waits and the notes are in memory,
   so a new process answers at once and begins again. A round that fails
-  before its end notes nothing.
+  before it comes to its answers (section 7) notes nothing.
 - A missing receipt is never read as non-delivery; the text stays pending.
   The recipient can end it only with a GONE message naming its id
   (section 4), which abandons it (`NotDelivered`).

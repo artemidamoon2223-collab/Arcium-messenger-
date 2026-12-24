@@ -40,8 +40,8 @@ internal const val COVERED_TEXT =
  * "Resolve" button and the settings are not guarded.
  *
  * Which marks count is [usesPartialMark]'s. What sets none is not seen: a
- * window the system trusts (an accessibility service's), and one that goes
- * away just before the touch.
+ * window the system trusts (an accessibility service's), one that goes away
+ * just before the touch, and one that comes up after the press.
  */
 @Composable
 internal fun RefuseCoveredTouches() {
@@ -85,9 +85,13 @@ private tailrec fun activityOf(context: Context): Activity? = when (context) {
  * windows as well: a text cursor's handle or a selection toolbar over the
  * activity would then stop every touch on the add-contact screen. So below
  * Android 11 it counts only in a dialog's window, which has none of those
- * above it; there, a window that covers the fingerprint and not the button is
- * not seen on the add-contact screen. (The mark's bit exists on every
- * supported version; its name is public from Android 10.)
+ * above it. Below Android 11, then, a window that covers the fingerprint and
+ * not the button is not seen on the add-contact screen. (The mark's bit
+ * exists on every supported version; its name is public from Android 10.)
+ *
+ * The other mark, for the touched point itself, always counts. Below Android
+ * 11 the frame of the app's own text toolbar can set it too: a tap in the
+ * empty part of that frame is then refused with the same words.
  */
 internal fun usesPartialMark(dialog: Boolean, sdk: Int): Boolean = dialog || sdk >= Build.VERSION_CODES.R
 
@@ -104,8 +108,10 @@ internal fun isCovered(flags: Int, partial: Boolean): Boolean {
 /**
  * Passes everything to [inner] except a gesture with a covered touch in it.
  * From the first such event to the end of the gesture nothing reaches the
- * window; what it had already seen of the gesture is cancelled, so a window
- * that comes up between press and release does not complete a click.
+ * window; what it had already seen of the gesture is cancelled, so it does
+ * not complete a click. (The system looks when a finger goes down, so a later
+ * event carries a mark for a second finger, not for a window that came up
+ * after the press.)
  * [onTouch] is told when a gesture is dropped, and when one that was not
  * ends (not when it starts: what it shows would move under the finger).
  */

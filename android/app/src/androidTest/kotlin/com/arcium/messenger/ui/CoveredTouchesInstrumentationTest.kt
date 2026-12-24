@@ -144,8 +144,8 @@ class CoveredTouchesInstrumentationTest {
     }
 
     /**
-     * A window that comes up between press and release: the window under the
-     * guard is told the gesture was cancelled, and sees nothing more of it.
+     * A gesture whose later events carry a mark: the window under the guard
+     * is told the gesture was cancelled, and sees nothing more of it.
      * Without the mark for "covered somewhere else" that mark changes nothing.
      */
     @Test

@@ -832,6 +832,12 @@ impl DurableSession {
         self.session.ratchet.rekey_overdue()
     }
 
+    /// Whether this session's outstanding rekey offer is stale at `now`
+    /// (`DoubleRatchet::offer_stale`; same section). Reads state only.
+    pub fn offer_stale(&self, now: u64) -> bool {
+        self.session.ratchet.offer_stale(now)
+    }
+
     /// Whether this is a responder session exactly as a build before
     /// ARCIUM-SESSION-CONFIRMATION-001 stored it on receiving a handshake,
     /// with nothing having happened to it since: role responder, generation

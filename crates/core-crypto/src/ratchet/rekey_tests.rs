@@ -1200,6 +1200,31 @@ fn the_rekey_is_overdue_after_three_unanswered_offers_once_the_peer_is_heard() {
     assert_eq!(ini(&a).offers_unanswered, 0);
 }
 
+/// An offer is stale two days after it was made, in either direction of the
+/// clock and not a second before, only once the peer was heard since, and
+/// only while it is outstanding; making it again and an accepted answer end
+/// it. One offer never makes the rekey overdue by the count.
+#[test]
+fn an_offer_neither_answered_nor_made_again_for_two_days_is_stale_once_the_peer_is_heard() {
+    let (mut a, mut b) = established();
+    let t = T0 + WEEK;
+    assert!(!a.offer_stale(t + WEEK), "none made");
+    let _o1 = a.encrypt_offer(b"o", &AD, t).unwrap();
+    assert!(!a.offer_stale(t + 2 * DAY), "the peer is silent");
+    let (h, c) = b.encrypt(b"here", &AD).unwrap();
+    a.decrypt(&h, &c, &AD).unwrap();
+    assert!(a.offer_stale(t + 2 * DAY) && a.offer_stale(t - 2 * DAY));
+    assert!(!a.offer_stale(t + 2 * DAY - 1) && !a.offer_stale(t - 2 * DAY + 1));
+    assert!(!a.rekey_overdue());
+    assert!(!b.offer_stale(t + 2 * DAY), "only the initiator can know");
+
+    let (h2, c2) = a.encrypt_offer(b"o", &AD, t + 2 * DAY).unwrap();
+    assert!(!a.offer_stale(t + 2 * DAY) && !a.offer_stale(t + 4 * DAY), "made again, the peer silent since");
+    b.decrypt(&h2, &c2, &AD).unwrap();
+    answer(&mut a, &mut b);
+    assert!(!a.offer_stale(t + 4 * DAY), "answered");
+}
+
 /// A message that is not accepted does not count as the peer being heard.
 #[test]
 fn a_failed_message_does_not_count_as_the_peer_heard() {

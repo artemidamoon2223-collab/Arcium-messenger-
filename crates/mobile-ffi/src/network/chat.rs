@@ -755,12 +755,14 @@ pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
 /// The note while the rekey of the session with the contact is overdue
 /// (docs/PQ-REKEY-V3-DESIGN.md, section 8.5): three or more offers of this
 /// device in a row stayed without an answer though the contact was heard
-/// from after the last of them. Whoever can drop or delay messages (the
+/// from after the last of them, or an offer that was neither answered nor
+/// made again for two days, with the contact heard from. Whoever can drop or delay messages (the
 /// relay first of all) can cause that, and so can a contact that was
 /// offline for two days, until its answer arrives. The remedy is the
 /// user's: a reset starts the session again from a fresh first contact.
-/// Set and cleared at each round (`sync_conversations`) from the session's
-/// state; it shows on the session's initiator only, since only that device
+/// Set at a round (`sync_conversations`) from the session's state, and
+/// cleared at the first one that finds no offer outstanding (an answer was
+/// accepted, or the session is another); it shows on the session's initiator only, since only that device
 /// can know.
 pub(crate) const NOTE_REKEY_OVERDUE: &str =
     "the keys of this chat have not been renewed for a while: if this note stays, reset the secure session";
@@ -1486,7 +1488,12 @@ impl NetworkMessenger {
                 // about a session that could not be started.
                 let status = self.core.rekey_status(handle, self.this_second())?;
                 let peers_session = status.has_received;
-                let note = if status.overdue { NOTE_REKEY_OVERDUE } else { "" };
+                // Overdue now; or as this round made the offer again; or
+                // the offer was not made again for two days, as in rounds
+                // that never read the mailbox to its end. Once set, the note
+                // stays until an answer is accepted or the session goes.
+                let seen = self.overdue_seen.lock().expect("overdue_seen").remove(&handle);
+                let overdue = status.overdue || status.offer_stale || (seen && status.offer_outstanding);
                 let mut waited = false;
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
@@ -1494,6 +1501,8 @@ impl NetworkMessenger {
                         waited = m.flags & FLAG_SWITCH_WAIT != 0;
                         m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
+                    let stays = status.offer_outstanding && m.note == NOTE_REKEY_OVERDUE;
+                    let note = if overdue || stays { NOTE_REKEY_OVERDUE } else { "" };
                     if m.note != note {
                         m.note = note.into();
                     }

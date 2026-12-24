@@ -1040,27 +1040,26 @@ section is how the network layer moves it (`network/rekey.rs`).
   on one, and never on a session the version floor holds back.
 - A REKEY payload that arrives without a control block is answered with a
   receipt and changes nothing.
-- **The overdue note.** When three or more offers in a row stayed without an
-  accepted answer and the contact was heard from after the last of them
-  (`REKEY_OVERDUE_OFFERS`; design section 8.5), the initiator's conversation
-  shows the note "the keys of this chat have not been renewed for a while:
-  if this note stays, reset the secure session" (`NOTE_REKEY_OVERDUE`). Each
-  `sync_conversations` round sets or clears it from the session's state (a
-  plain `sync` does not touch it); an accepted answer
-  clears it. Only the initiator can know, so the responder shows nothing.
+- **The overdue note.** The initiator's conversation shows the note "the
+  keys of this chat have not been renewed for a while: if this note stays,
+  reset the secure session" (`NOTE_REKEY_OVERDUE`; design section 8.5) when
+  three or more offers in a row stayed without an accepted answer and the
+  contact was heard from after the last of them (`REKEY_OVERDUE_OFFERS`), or
+  when an offer was neither answered nor made again for two days and the
+  contact was heard from since (`OFFER_STALE_AFTER_SECS`). The second case
+  is a relay that answers so slowly that no round reads its mailbox to the
+  end: the offer is then never made again and the count stays at one. Each
+  `sync_conversations` round sets the note from the session's state (a plain
+  `sync` does not touch it), also from the state just before the round made
+  the offer again, since a new offer forgets that the contact was heard: so
+  a phone that syncs once a day shows it too (tracker R-49). It stays until
+  no offer is outstanding: an accepted answer, or another session. Only the
+  initiator can know, so the responder shows nothing.
   Whoever can drop or delay messages (the relay first of all) can cause it,
-  and so can a contact offline for two days, until its answer arrives. The
+  and so can a contact offline for two days, until its answer arrives. A
+  relay that also holds back all the contact's messages is not flagged: it
+  looks like a contact that is offline. The
   remedy is the user's reset (section 10).
-- **Limit: the note can be missed on a phone that syncs rarely** (question
-  N-1 of PR #321; Owner, 2026-12-15: described here now, a code fix later in
-  its own PR). A round reads the mailbox (the contact is heard), then makes
-  the daily re-offer (which clears "heard"), then sets the note. If the
-  contact's messages arrive only in the rounds that also re-offer (a phone
-  opened about once a day), the note never shows; on a phone that syncs
-  often it shows and goes off at the next re-offer. So a relay that withholds
-  only the answers can stay unflagged on a rarely opened phone
-  (SOURCE_VERIFIED by a trace of `network.rs` and `network/chat.rs` in PR
-  #321; no test shows it).
 - **What the relay sees.** A carrier is 2,048 bytes, the size of a text of
   904 to 1,927 bytes, so its size alone does not tell it from such a text.
   Its timing can: carriers follow the 50-message and 7-day schedule and the
@@ -1721,8 +1720,6 @@ caused them, by design.
   #321; Owner, 2026-12-15: to be built with the release preparation). After
   the update, texts in flight read `NotDelivered` and a chat may wait up to a
   day for the other phone (section 10), with nothing explaining why.
-- A rekey overdue note that a rarely syncing phone always shows (section 4a,
-  the limit N-1).
 - Installing an older build over this one (INFERRED, not tested; G-7 of PR
   #321): an earlier build cannot load this build's session records (format
   byte 2) and its bundle's signature covers an object contacts no longer
@@ -2518,7 +2515,7 @@ entry per logical message, never written by the ratchet.
 | the withdrawal notice of D1 (section 6, reason 5): the dead end of seed 2729 scripted, both established after it with a text each way; five of the ten dead-end seeds of the long test with their shortest event lists; a notice the relay lost sent again; a notice before the session it names (seed 3103) dropped and sent again; a replayed notice, also after a later reset, changes nothing; forged notices (another handshake, another key's tag, a third contact's, a stranger's) change nothing; a notice and a refusal do not open as each other (reason byte flipped either way, returned to its sender), a notice naming the receiver's own session and refusals naming a responder session's handshake give nothing up; a receiver that drops notices (a build without them) stays in the dead end until a reset on either device; a late copy of the contact's given-up session, accepted after the resolve, does not stop the notice; a reset on the waiting device stops it, with no conflict; two given-up sessions held crosswise (the notice withheld) still need a reset; the record goes with the contact; process death after recording, at each step of giving the session up on both devices, and after sending | `tests::dead_end`, `tests::needs_update` (`refusal_reasons_4_and_5_open_and_0_and_6_do_not`); `docs/withdrawal-notice-proverif/` | runtime, local relay over TCP; process crash; symbolic model |
 | first contact to an offline recipient: 2, 3 and 5 contenders, both key orders, a conflict after a refusal; refusal limits; a refusal lost on the relay, sent again after the interval; forged, foreign, mismatched, swapped-role, replayed and late refusals; an elicited refusal the initiator can make alone and a third party cannot check; a refusal the relay refuses or whose connection breaks, sent later; process death at each restart step | `tests::first_contact` | runtime, local relay over TCP; process crash |
 | a contact on another build: a bundle or handshake of version 1, 2 or 4, or of another suite, unsupported at lengths 204, 205, 300, 1773, 2048 (84, 85, 200, 1652, 2048), too short to carry a version invalid, a version-3 one of every other length tried invalid (bundles of 2 to 1,800 bytes, handshakes of 2 to 1,700); a kind-1 envelope of 256 or 512 bytes with another header set apart whole, whatever its fill, one of no listed size dropped, one with the supported header and a bad length or fill dropped; reason 4 opens (and 5, the withdrawal notice), reasons 0, 6 and 255 do not; a pinned contact's handshake of version 1, 2 or 4 draws exactly one refusal of reason 4 naming the whole padded body, with the note, a second within the interval none, one after it another; a stranger's draws none and no note; the note written only with a refusal; over a V2 relay only the contact authenticated as itself stores one, a third party or an unauthenticated connection is refused (`Unauthorized`) and nothing answers; beside an established session the refusal is still sent, the session survives on both sides and the note is cleared in the same round; the initiator acts on reason 4 only if its tag checks and it names the whole padded body of its own handshake (not the bare handshake's hash), and on reasons 1 to 3 never by that hash, restarts once, a replay changes nothing; a restart, and a round, against a bundle of version 1, 2 or 4 leave the text `Queued` with the note ("they have to update it" for 1 and 2, "update this app" for 4), cleared once a supported bundle is served and the text delivered | `tests::version_is_checked_before_length`, `tests::handshake_of_any_other_length_is_rejected`, `network::wire` tests (`a_handshake_of_another_version_is_set_apart_whole`), `tests::needs_update` | unit; runtime, local relay over TCP |
-| the rekey over a relay (section 4a): an offer, its answer and the switch made by rounds alone; an offer due by the message count (made within 50 messages, not before the 40th; the exact 49/50 threshold is pinned in `core-crypto`) or after 7 days in either clock direction, not a second before; the newest offer replacing the pending one; GONE abandoning an offer or an answer carrier and nothing else; a carrier the state no longer needs leaving the outbox without a receipt; no carrier on a session that has not received, nor on a held session until the contact confirms it; an outstanding offer not made again in a round cut short; the overdue note set after three unanswered offers with the contact heard, cleared by an answer; a restart by the contact giving up a pending carrier; a REKEY payload without a control block answered and changing nothing; a repeated carrier answered at most once a minute; the carrier ids reserved; a process death right after a carrier's commit losing nothing; carriers 2,048 bytes | `tests::rekey` (15 tests); `core_crypto::ratchet` `rekey_tests::an_offer_is_due_at_50_messages_and_not_at_49` | runtime, local relay over TCP; real process deaths for the crash test; the N-1 limit is not tested |
+| the rekey over a relay (section 4a): an offer, its answer and the switch made by rounds alone; an offer due by the message count (made within 50 messages, not before the 40th; the exact 49/50 threshold is pinned in `core-crypto`) or after 7 days in either clock direction, not a second before; the newest offer replacing the pending one; GONE abandoning an offer or an answer carrier and nothing else; a carrier the state no longer needs leaving the outbox without a receipt; no carrier on a session that has not received, nor on a held session until the contact confirms it; an outstanding offer not made again in a round cut short; the overdue note set after three unanswered offers with the contact heard, cleared by an answer, shown on a phone that syncs once a day and kept on a day the contact is silent; the note once an offer never made again, in rounds all cut short, is two days old; a restart by the contact giving up a pending carrier; a REKEY payload without a control block answered and changing nothing; a repeated carrier answered at most once a minute; the carrier ids reserved; a process death right after a carrier's commit losing nothing; carriers 2,048 bytes | `tests::rekey` (15 tests); `core_crypto::ratchet` `rekey_tests::an_offer_is_due_at_50_messages_and_not_at_49` | runtime, local relay over TCP; real process deaths for the crash test; the N-1 limit is not tested |
 | the switch to version 3 (section 10): what it deletes and keeps, on fixtures written by the version-2 and version-1 builds' own code; sends and receives before its marker refused; a switch stopped before its marker run again with the same end; the first round publishing a version-3 bundle from a fresh prekey record; texts not delivered given up; one device starting one session after it, and the wait expiring a day after the contact is seen updated; a version-2 session record not loaded; a failed read of a card stopping it before any change | `tests::switch` | runtime, local relay over TCP; stores from real older builds' code, not from devices |
 | refusal tag: both parties compute it, third parties cannot; bound to both keys, the roles and every field byte; low-order keys; byte-for-byte vector computed independently with Python `cryptography` | `core_crypto::refusal_mac` tests | unit; known answer |
 | history pages (sizes 1, 7, 200, new entries while paging), the open-entry record against a full scan (random steps, a history from before the record, a conflict), process death after its writes | `tests::history_paging` | runtime; process crash |

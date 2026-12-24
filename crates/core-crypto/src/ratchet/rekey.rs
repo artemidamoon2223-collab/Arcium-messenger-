@@ -45,6 +45,10 @@ pub const REOFFER_AFTER_SECS: u64 = 24 * 60 * 60;
 /// The rekey is overdue after this many offers in a row without an accepted
 /// answer, once the peer was heard after the last of them (design 8.5).
 pub const REKEY_OVERDUE_OFFERS: u32 = 3;
+/// An outstanding offer is stale once this many seconds lie between now and
+/// the time it was made, in either direction of the clock: twice
+/// [`REOFFER_AFTER_SECS`], so one that was made again when due never is.
+pub const OFFER_STALE_AFTER_SECS: u64 = 2 * REOFFER_AFTER_SECS;
 
 /// `ctl_type` of a plaintext without a control block.
 pub const CTL_NONE: u8 = 0x00;
@@ -346,6 +350,18 @@ impl DoubleRatchet {
     pub fn rekey_overdue(&self) -> bool {
         self.initiator()
             .is_some_and(|(_, i)| i.offers_unanswered >= REKEY_OVERDUE_OFFERS && i.peer_heard)
+    }
+
+    /// Whether an outstanding offer went without an accepted answer and
+    /// without being made again for [`OFFER_STALE_AFTER_SECS`] at `now`
+    /// (seconds, this device's clock), though a message of the peer was
+    /// accepted since it was made (design 8.5): what
+    /// [`rekey_overdue`](Self::rekey_overdue), which counts offers, cannot
+    /// see. Only the initiator can know. Reads state only.
+    pub fn offer_stale(&self, now: u64) -> bool {
+        self.initiator().is_some_and(|(_, i)| {
+            i.seed.is_some() && i.peer_heard && now.abs_diff(i.last_offer_time) >= OFFER_STALE_AFTER_SECS
+        })
     }
 
     /// Encrypts `prefix ‖ payload` as one version-3 plaintext and counts the

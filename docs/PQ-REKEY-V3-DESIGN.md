@@ -786,9 +786,17 @@ prevent this without putting the offer and the answer into every message
   an accepted answer and the peer was heard after the last of them: the
   offers have gone unanswered for two days by this device's clock, and the
   peer is there. An accepted answer ends it.
-- The network layer reads this at the end of a round and sets a note in the
-  contact's conversation; the note goes when the rekey is no longer
-  overdue. Its wording is the code PR's. The remedy is the user's, as for
+- **An offer is stale** (`DoubleRatchet::offer_stale`) when it is
+  outstanding for 48 hours or more by this device's clock, not made again,
+  and the peer was heard since it was made. The count above misses this
+  case: an offer is not made again in a round that did not read its mailbox
+  to the end (section 8.3), so a relay that answers slowly enough to cut
+  every round short would hold the count at one.
+- The network layer sets a note in the contact's conversation when, at the
+  end of a round, the rekey is overdue or the offer stale, or when the rekey
+  was overdue as the round made the offer again (which clears "heard").
+  Once set, the note stays until no offer is outstanding: an answer was
+  accepted or the session is another. Its wording is the code PR's. The remedy is the user's, as for
   every session: a reset starts the session again from a fresh first
   contact, whose own ML-KEM secret a relay cannot remove without stopping
   the session. That secret is new to a thief only if the ML-KEM prekey it
@@ -804,7 +812,9 @@ prevent this without putting the offer and the answer into every message
   and the count never reaches three with the peer heard.
 - False alarms. A peer that was offline for two days and returns is flagged
   from its first message until its answer arrives, which is normally the
-  next round. Steps of the clock can make three offers within minutes
+  next round. A device that opens after two days or more and does not get
+  through its mailbox in one round can show the note until it has read the
+  answer waiting there. Steps of the clock can make three offers within minutes
   (8.4). And an old message of the peer that arrives late, or is read from
   a stored skipped key, counts as the peer being heard.
 - Only the initiator can know: the responder cannot tell an offer that was
@@ -818,7 +828,7 @@ INFERRED: this part is in no model and was added after the first review.
 |---|---|
 | A carrier is delayed or arrives after later messages | Nothing depends on its position: the control block is applied whenever its message is accepted, also from a stored skipped key. |
 | A carrier is lost on the way | It is sent again until its receipt, or until it is replaced or no longer needed (8.3). |
-| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note (8.5; `crates/core-crypto/src/ratchet/rekey.rs:346-349`). |
+| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note, as it does when no round reads to the end and the offer is two days old (8.5; `crates/core-crypto/src/ratchet/rekey.rs:346-349`). |
 | A carrier can never be read (its key is gone at the peer) | GONE names it and it is abandoned (8.3); the offer is replaced after 24 hours. |
 | A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute, and nothing else. |
 | An older offer arrives after a newer one was answered or is owed | Ignored (rule B). |

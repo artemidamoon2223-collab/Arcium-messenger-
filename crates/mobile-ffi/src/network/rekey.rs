@@ -82,6 +82,13 @@ impl NetworkMessenger {
             crash_point("rekey_after_answer");
         }
         if status.offer_due && (read_to_end || !status.offer_outstanding) {
+            // Making the offer clears "the contact was heard", so a rekey
+            // overdue until now no longer reads as overdue after it: noted
+            // for the conversation, which is updated after this pass
+            // (tracker R-49).
+            if status.overdue {
+                self.overdue_seen.lock().expect("overdue_seen").insert(handle);
+            }
             let payload = Payload::Rekey.encode_behind(Prefix::Offer)?;
             self.core.send_carrier(handle, Carrier::Offer { now }, &payload)?;
             crash_point("rekey_after_offer");

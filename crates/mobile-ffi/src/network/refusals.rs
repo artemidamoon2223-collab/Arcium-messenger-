@@ -249,8 +249,12 @@ impl NetworkMessenger {
             report.dropped += 1;
             return Ok(());
         }
+        // A first message of the contact may follow at once: the two together
+        // are its one restart of the interval. If it had that one already,
+        // none makes a session until the interval is over.
+        let had_one = !self.restart_due(peer);
         self.accept_withdrawal(peer, handle)?;
-        self.note_restart(*peer, true);
+        self.note_restart(*peer, had_one);
         Ok(())
     }
 

@@ -1128,15 +1128,17 @@ fn a_contact_restarting_again_at_once_leaves_the_prekey_to_others() {
 
 /// Alice and Bob with an established session, which Alice gives up: Bob's
 /// mailbox holds her withdrawal of it and, behind it, a new handshake with
-/// its first message. Returns also the one-time prekey Bob has published.
-fn withdrawn_and_started_again(addr: &str) -> (Device, Device, u64) {
+/// its first message. With `restarted`, Bob accepted a restart by Alice just
+/// before. Returns also the one-time prekey Bob has published.
+fn withdrawn_and_started_again(addr: &str, restarted: bool) -> (Device, Device, u64) {
     let (alice, bob) = talking(addr);
-    let held = alice.core.initiator_handshake(handle(&bob)).unwrap().expect("Alice started it");
-    let refusal = alice
-        .core
-        .make_withdrawal_notice(key(&bob), crate::handshake_identity(&held))
-        .unwrap()
-        .unwrap();
+    if restarted {
+        alice.net.reset_session(bob.pk.clone()).unwrap();
+        rounds(&[&alice, &bob], 3);
+        assert_eq!(session(&alice, &bob), ChatSessionState::Established);
+        assert!(peer_reset(&bob, &alice));
+    }
+    let refusal = withdrawal(&alice, &bob);
     // One round of Bob's, so that the bundle on the relay is the current one.
     round(&[&bob]);
     let published = current_opk_id(&bob.core).unwrap();
@@ -1146,7 +1148,61 @@ fn withdrawn_and_started_again(addr: &str) -> (Device, Device, u64) {
     (alice, bob, published)
 }
 
-/// A withdrawal is no way around the interval: it removes Bob's session,
+/// Alice's withdrawal of the session she started with Bob.
+fn withdrawal(alice: &Device, bob: &Device) -> Vec<u8> {
+    let held = alice.core.initiator_handshake(handle(&bob)).unwrap().expect("Alice started it");
+    alice
+        .core
+        .make_withdrawal_notice(key(bob), crate::handshake_identity(&held))
+        .unwrap()
+        .unwrap()
+}
+
+/// A withdrawal and a new handshake read in one round, with no restart
+/// before them, are the contact's one restart: the first message makes the
+/// session at once, no conflict is left for the users, and a text written
+/// with it arrives.
+#[test]
+fn a_first_withdrawal_and_a_new_handshake_replace_the_session_at_once() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, published) = withdrawn_and_started_again(&addr, false);
+    say(&alice, &bob, "a2", "right after");
+    rounds(&[&alice, &bob], 1);
+    assert_ne!(current_opk_id(&bob.core).unwrap(), published, "Alice's handshake was answered");
+    rounds(&[&alice, &bob], 3);
+    assert_eq!(session(&alice, &bob), ChatSessionState::Established);
+    assert_eq!(session(&bob, &alice), ChatSessionState::Established);
+    assert!(chat(&alice, &bob).contains(&(true, S::Delivered, "right after".into())));
+    relay.stop();
+}
+
+/// A withdrawal is noted as a restart: Bob starts the next session himself
+/// and Alice confirms it, which replaces his one-time prekey; her restart of
+/// that one within the interval is not accepted. Without this, withdrawing
+/// and restarting in turn would have no limit.
+#[test]
+fn a_restart_right_after_a_withdrawal_is_not_accepted() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let refusal = withdrawal(&alice, &bob);
+    inject(&addr, &bob, Envelope::Refusal { sender: key(&alice), refusal }.encode());
+    rounds(&[&bob, &alice], 3);
+    assert!(bob.core.initiator_handshake(handle(&alice)).unwrap().is_some(), "Bob's own start");
+    assert_eq!(session(&bob, &alice), ChatSessionState::Established);
+    let published = current_opk_id(&bob.core).unwrap();
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    for _ in 0..3 {
+        rounds(&[&alice, &bob], 1);
+        assert_eq!(current_opk_id(&bob.core).unwrap(), published, "nothing consumed");
+    }
+    assert!(hsin(&bob, &alice).is_some(), "recorded, for when the interval is over");
+    relay.stop();
+}
+
+/// A withdrawal right after a restart is no way around the interval: it
+/// removes Bob's session,
 /// and the first message behind it, which would make a new one without a
 /// restart, waits; no one-time prekey is consumed. With the interval over it
 /// is accepted.
@@ -1154,7 +1210,7 @@ fn withdrawn_and_started_again(addr: &str) -> (Device, Device, u64) {
 fn a_withdrawal_followed_by_a_new_handshake_is_no_way_around_the_interval() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob, published) = withdrawn_and_started_again(&addr);
+    let (alice, bob, published) = withdrawn_and_started_again(&addr, true);
     // `sync` alone: without the conversation pass Bob starts no session.
     for _ in 0..2 {
         let r = bob.net.sync();
@@ -1177,7 +1233,7 @@ fn a_withdrawal_followed_by_a_new_handshake_is_no_way_around_the_interval() {
 fn after_a_withdrawal_the_device_starts_the_next_session_itself() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob, published) = withdrawn_and_started_again(&addr);
+    let (alice, bob, published) = withdrawn_and_started_again(&addr, true);
     for _ in 0..3 {
         bob.net.sync_conversations();
         assert!(bob.core.initiator_handshake(handle(&alice)).unwrap().is_some(), "Bob's own start");
@@ -1192,7 +1248,7 @@ fn after_a_withdrawal_the_device_starts_the_next_session_itself() {
 fn deleting_the_contact_forgets_its_restart_interval() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
-    let (alice, bob, _) = withdrawn_and_started_again(&addr);
+    let (alice, bob, _) = withdrawn_and_started_again(&addr, true);
     bob.net.sync();
     assert!(!bob.core.has_session(handle(&alice)).unwrap());
     bob.net.delete_contact(alice.pk.clone()).unwrap();

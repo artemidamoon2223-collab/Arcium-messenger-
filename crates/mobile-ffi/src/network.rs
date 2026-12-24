@@ -266,7 +266,8 @@ pub struct NetworkMessenger {
     /// Handshake refusals to send, and which were sent. In memory only.
     refusals: Mutex<Refusals>,
     /// When each contact last replaced its session here or withdrew it, and
-    /// whether it was a withdrawal ([`Self::restart_due`]). In memory only: a
+    /// whether this device must start the next one
+    /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
     /// new process has seen none yet. Goes with the contact.
     restarts: Mutex<HashMap<[u8; 32], (Instant, bool)>>,
     /// Per session, messages that arrived after their key was gone (R-21),

@@ -272,6 +272,16 @@ pub struct NetworkMessenger {
     /// sent again by the peer and found again. A session given up in the
     /// round names none ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
+    /// Per session, messages accepted before that arrived again although
+    /// their receipt had left the outbox, collected during a round and
+    /// receipted together at its end ([`Self::commit_receipts_again`]). In
+    /// memory only, and emptied after every round, as `gone` is.
+    again: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
+    /// Per session and kind of answer, the minute of the last answer to
+    /// messages that arrived again and how many went since the session last
+    /// accepted a new message ([`Self::answer_due`]). In memory only: a new
+    /// process starts with none.
+    answered: Mutex<HashMap<(u64, Answer), (u64, u32)>>,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]
     /// (R-21). Such a message is named when it arrives again: a late text
@@ -281,8 +291,8 @@ pub struct NetworkMessenger {
     /// other's GONE messages round after round; a fault that delivers one
     /// twice draws one GONE more. A message named stays noted, so it is
     /// named again at its next arrival (its GONE lost, or a round that
-    /// failed before committing it), at most once a minute
-    /// ([`Self::name_gone`]). In memory only: a restart forgets them, and
+    /// failed before committing it), when the session's waits allow it
+    /// ([`Self::answer_due`]). In memory only: a restart forgets them, and
     /// the texts are found again on their next two arrivals; deleting the
     /// contact or giving the session up clears the session's notes.
     forgotten_seen: Mutex<HashMap<u64, VecDeque<[u8; 32]>>>,
@@ -351,6 +361,19 @@ impl Default for Limits {
         }
     }
 }
+
+/// The answers to messages that arrive again ([`NetworkMessenger::answer_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Answer {
+    /// A receipt for messages accepted before.
+    Receipt,
+    /// A GONE for messages beyond recall.
+    Gone,
+}
+
+/// Longest wait, in minutes, between two answers of one kind on one session
+/// ([`NetworkMessenger::answer_due`]).
+pub(crate) const ANSWER_CAP_MINUTES: u64 = 60;
 
 /// Least time between two refusals to one contact.
 pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -839,6 +862,8 @@ impl NetworkMessenger {
             refused: Mutex::new(HashMap::new()),
             refusals: Mutex::new(Refusals::default()),
             gone: Mutex::new(HashMap::new()),
+            again: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashMap::new()),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
             far_round: Mutex::new(FarRound::default()),
@@ -1188,6 +1213,7 @@ impl NetworkMessenger {
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
         self.commit_gone(report);
+        self.commit_receipts_again(report);
         let sessions = self.sessions()?;
         // The rekey of version 3: after this round's messages, before the
         // outbox is published (`rekey`).
@@ -1220,7 +1246,7 @@ impl NetworkMessenger {
     }
 
     /// Minutes since the Unix epoch: the round of a receipt or GONE sent
-    /// again, so each is sent again at most once a minute.
+    /// again, and what the waits between them count ([`Self::answer_due`]).
     fn this_minute(&self) -> u64 {
         #[cfg(test)]
         if let Some(minute) = *self.minute.lock().expect("minute") {

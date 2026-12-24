@@ -701,7 +701,8 @@ exists.
   `crates/mobile-ffi/src/network.rs:324`), recognised as a duplicate by its
   id, and it leaves the outbox on the peer's receipt. The receiver answers a
   REKEY payload as it answers OPEN (`network/inbox.rs:472-478`): a receipt,
-  and again, at most once a minute, when it arrives again.
+  and again when it arrives again, at most once a minute and ever less often
+  while the peer sends nothing new (`docs/NET-MESSAGING.md` section 5).
 - **At most one carrier per session is pending, and the newest replaces.**
   A carrier is the only message this device makes by itself and keeps
   retransmitting until a receipt, so without a limit a contact that sends

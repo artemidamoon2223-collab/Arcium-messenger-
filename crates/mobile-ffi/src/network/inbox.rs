@@ -177,6 +177,7 @@ impl NetworkMessenger {
         match received {
             Ok(Received::Accepted(message)) => {
                 self.far_progress(handle, report);
+                self.answers_restart(handle);
                 report.accepted += 1;
                 if first {
                     report.sessions_accepted += 1;
@@ -437,13 +438,17 @@ impl NetworkMessenger {
     /// Forgets the notes of messages of chains the session `handle` no
     /// longer knows (R-21, `forgotten_seen`), and the messages this round
     /// found beyond recall under it and has not named yet (`gone`): it is
-    /// gone, and a new session with the contact has the same handle. One of
+    /// gone, and a new session with the contact has the same handle. With them
+    /// go the messages to receipt again (`again`) and the waits between such
+    /// answers (`answered`). One of
     /// those messages may be of that new session, read before the first
     /// message that creates it here: named there, the contact would give up
     /// a text that this device can read when it is sent again.
     pub(crate) fn forget_forgotten_notes(&self, handle: u64) {
         self.forgotten_seen.lock().expect("forgotten_seen").remove(&handle);
         self.gone.lock().expect("gone").remove(&handle);
+        self.again.lock().expect("again").remove(&handle);
+        self.answered.lock().expect("answered").retain(|(of, _), _| *of != handle);
     }
 
     /// Test aid: how many messages found beyond recall wait to be named.
@@ -554,24 +559,66 @@ impl NetworkMessenger {
         }
     }
 
+    /// Whether an answer of `kind` to messages that arrived again may be
+    /// committed on the session `handle` now; if so, it is counted.
+    ///
+    /// Every such answer is a new ratchet message with a send-id record that
+    /// is never deleted, and whoever writes the mailbox (on a V2 relay its
+    /// operator, or the contact itself) can make a message arrive again as
+    /// often as they like (tracker R-37). An answer also leaves the outbox
+    /// once the relay said it stored it, so a relay that drops the answers
+    /// opens a gap in this device's sending chain, one position per answer,
+    /// and past `MAX_FAR_SKIP` the contact can read nothing more of that
+    /// chain. So the first answer goes at once, and each next one waits, from
+    /// the one before it, 1 minute, then 2, 4 and so on, up to
+    /// [`ANSWER_CAP_MINUTES`]. A new message accepted on the session starts
+    /// that again ([`Self::answers_restart`]). It never stops for good: a
+    /// contact whose receipts were lost goes on asking, and is answered.
+    ///
+    /// Read by the clock of [`Self::this_minute`] in either direction.
+    fn answer_due(&self, handle: u64, kind: Answer) -> bool {
+        let now = self.this_minute();
+        let mut answered = self.answered.lock().expect("answered");
+        let (last, times) = answered.entry((handle, kind)).or_insert((now, 0));
+        if *times > 0 && now.abs_diff(*last) < answer_wait(*times) {
+            return false;
+        }
+        *last = now;
+        *times = times.saturating_add(1);
+        true
+    }
+
+    /// The session `handle` accepted a new message: the waits of
+    /// [`Self::answer_due`] start again at one minute (not at none, so a
+    /// new message does not bring an answer at once).
+    fn answers_restart(&self, handle: u64) {
+        let mut answered = self.answered.lock().expect("answered");
+        for kind in [Answer::Receipt, Answer::Gone] {
+            if let Some((_, times)) = answered.get_mut(&(handle, kind)) {
+                *times = 1;
+            }
+        }
+    }
+
     /// Commits at most one GONE message per session for the messages this
     /// round found beyond recall (R-21), naming the first
-    /// [`wire::MAX_RECEIPT_IDS`] of them in id order. The others are found
+    /// [`wire::MAX_RECEIPT_IDS`] of them in id order, when the session's
+    /// waits allow one ([`Self::answer_due`]). The others are found
     /// again when the contact sends them again; and forged messages that only
-    /// look late draw no more than one GONE per session per round. A GONE
+    /// look late draw no more GONE messages than that. A GONE
     /// leaves the outbox once the relay accepted it, so the contact sending
     /// a named message again may never have got it: as for a receipt
-    /// ([`Self::receipt_again`]), a later GONE for the same ids is committed,
-    /// at most one per minute. A failure is reported and leaves the round
+    /// ([`Self::commit_receipts_again`]), a later GONE for the same ids is
+    /// committed. A failure is reported and leaves the round
     /// going: the contact sends those messages again, and they are found
     /// again.
     pub(super) fn commit_gone(&self, report: &mut SyncReport) {
         let found = std::mem::take(&mut *self.gone.lock().expect("gone"));
-        for (handle, mut ids) in found {
-            ids.sort_unstable();
-            ids.dedup();
-            ids.truncate(wire::MAX_RECEIPT_IDS);
-            if let Err(e) = self.name_gone(handle, &ids) {
+        for (handle, ids) in found {
+            if !self.answer_due(handle, Answer::Gone) {
+                continue;
+            }
+            if let Err(e) = self.name_gone(handle, &answered_ids(ids)) {
                 report.errors.push(format!("naming messages beyond recall: {e}"));
             }
         }
@@ -588,6 +635,29 @@ impl NetworkMessenger {
         Ok(())
     }
 
+    /// Commits at most one receipt per session for the messages that arrived
+    /// again in this round (`receipt_again`), listing the first
+    /// [`wire::MAX_RECEIPT_IDS`] of them in id order, when the session's
+    /// waits allow one ([`Self::answer_due`]). The others are receipted when
+    /// the contact sends them again. A failure is reported and leaves the
+    /// round going, as in [`Self::commit_gone`].
+    pub(super) fn commit_receipts_again(&self, report: &mut SyncReport) {
+        let found = std::mem::take(&mut *self.again.lock().expect("again"));
+        for (handle, ids) in found {
+            if !self.answer_due(handle, Answer::Receipt) {
+                continue;
+            }
+            let ids = answered_ids(ids);
+            let sent = Payload::Receipt(ids.clone()).encode().and_then(|payload| {
+                self.core
+                    .send_committed(handle, &client_id::receipts(&ids, self.this_minute() + 1), &payload)
+            });
+            if let Err(e) = sent {
+                report.errors.push(format!("receipting messages again: {e}"));
+            }
+        }
+    }
+
     pub(super) fn receipt(&self, handle: u64, id: &[u8; 32], round: u64) -> Result<SendResult, CoreError> {
         self.core.send_committed(
             handle,
@@ -597,8 +667,9 @@ impl NetworkMessenger {
     }
 
     /// The peer sent `id` again, so it may not have our receipt. If the
-    /// original receipt already left the outbox, commit a new one, at most one
-    /// per minute per message.
+    /// original receipt already left the outbox, `id` is noted for a new one,
+    /// committed at the end of the round with the others of the session
+    /// ([`Self::commit_receipts_again`]).
     ///
     /// Only a message that was answered when it was accepted is answered
     /// again: a text, an OPEN or a rekey carrier, whose receipt `settle`
@@ -610,12 +681,26 @@ impl NetworkMessenger {
     /// accepted long ago.
     fn receipt_again(&self, handle: u64, peer: &[u8; 32], id: &[u8]) -> Result<(), CoreError> {
         let id32: [u8; 32] = id.try_into().expect("32-byte id");
-        if self.core.prior_send(peer, &client_id::receipt(&id32, 0))?.is_none() {
-            return Ok(());
-        }
-        if let SendResult::AlreadyAcknowledged { .. } = self.receipt(handle, &id32, 0)? {
-            self.receipt(handle, &id32, self.this_minute() + 1)?;
+        if let Some(SendResult::AlreadyAcknowledged { .. }) =
+            self.core.prior_send(peer, &client_id::receipt(&id32, 0))?
+        {
+            self.again.lock().expect("again").entry(handle).or_default().push(id32);
         }
         Ok(())
     }
+}
+
+/// The wait, in minutes, after the `times`-th answer (`times` >= 1) in a row
+/// ([`NetworkMessenger::answer_due`]).
+fn answer_wait(times: u32) -> u64 {
+    (1u64 << times.saturating_sub(1).min(31)).min(ANSWER_CAP_MINUTES)
+}
+
+/// The ids one answer names: each once, in order, at most
+/// [`wire::MAX_RECEIPT_IDS`].
+fn answered_ids(mut ids: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(wire::MAX_RECEIPT_IDS);
+    ids
 }

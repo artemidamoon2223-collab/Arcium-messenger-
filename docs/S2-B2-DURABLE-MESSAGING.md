@@ -266,7 +266,7 @@ provisional record beside a session. This section changes that.
   session up (`retire_session`, section 6a), which leaves the record as the
   provisional handshake, and the message is then read as the first message
   of a new session (section 4); not within ten minutes of the peer's last
-  restart, when the message is not tried (`docs/NET-MESSAGING.md` section 10,
+  restart or withdrawal, when the message is not tried (`docs/NET-MESSAGING.md` section 10,
   "At most one restart"). A handshake it cannot answer beside an
   established session is refused by the network layer (section 6), so a
   peer whose restart names a one-time prekey that changed meanwhile makes

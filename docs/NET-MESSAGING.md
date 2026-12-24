@@ -1423,7 +1423,7 @@ conflict (section 10, "Conflict"; section 8).
   here, or a later session of this device the contact confirmed), and
   with the contact. A reset ends the wait, and the notice with it: the new
   session's handshake replaces the session the contact holds (section 10,
-  "Reset"; not within ten minutes of an earlier restart), while a notice the contact read first would make it start a
+  "Reset"; not within ten minutes of an earlier restart or withdrawal), while a notice the contact read first would make it start a
   session of its own beside that one, a conflict to resolve again; the
   record stays until this device holds a session the contact
   authenticated a message on. While the device waits, it sends the notice
@@ -2360,7 +2360,8 @@ entry per logical message, never written by the ratchet.
   its one restart. If it had already restarted or withdrawn within the ten
   minutes before, its first messages make no session until ten minutes after
   this withdrawal: they wait on the relay, and this device starts the
-  session itself. The cost: a user who resets twice within ten minutes waits
+  session itself; that the contact has started one too is then the conflict
+  above, which a user resolves. The cost: a user who resets twice within ten minutes waits
   up to that long, plus the wait before the first message is sent again (at
   most 5 minutes), for the second to take effect; longer if another contact
   consumes the prekey meanwhile, since the restart is then refused and made

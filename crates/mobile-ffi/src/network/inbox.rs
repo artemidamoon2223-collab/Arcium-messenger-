@@ -140,10 +140,10 @@ impl NetworkMessenger {
         if first && self.core.session_peer(handle)?.is_some() {
             return Ok(Fate::Keep);
         }
-        // The contact withdrew its session a moment ago, not for the first
-        // time, and this device starts the next one: a first message of the
-        // contact makes none here meanwhile (`must_wait_for_ours`). It
-        // waits, as without a handshake.
+        // The contact withdrew its session after another restart or
+        // withdrawal within the interval, and this device starts the next
+        // one: a first message of the contact makes none here meanwhile
+        // (`must_wait_for_ours`). It waits, as without a handshake.
         if first && self.must_wait_for_ours(&sender) {
             return Ok(Fate::Keep);
         }

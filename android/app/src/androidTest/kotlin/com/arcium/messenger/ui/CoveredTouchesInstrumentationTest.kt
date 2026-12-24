@@ -68,8 +68,8 @@ class CoveredTouchesInstrumentationTest {
         val root = (node.root as ViewRootForTest).view.rootView
         val x = node.positionInWindow.x + node.size.width / 2f
         val y = node.positionInWindow.y + node.size.height / 2f
+        val start = SystemClock.uptimeMillis()
         rule.runOnUiThread {
-            val start = SystemClock.uptimeMillis()
             send(root, MotionEvent.ACTION_DOWN, x, y, start, down)
         }
         // As a finger does: what the press changed is laid out, and the

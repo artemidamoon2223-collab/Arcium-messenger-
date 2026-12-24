@@ -69,7 +69,7 @@ fn retire(d: &ArciumCore, handle: u64) {
 /// record is advanced in an in-memory store and written back, as the rollback
 /// tests write records back (`tests/rollback.rs`). No other record holds the
 /// ratchet's position.
-fn advance_sending_chain(from: &Device, to: &Device, n: u32) {
+pub(super) fn advance_sending_chain(from: &Device, to: &Device, n: u32) {
     use core_protocol::checkpoint::SessionBinding;
     use core_protocol::durable::{DurableSession, S1CheckpointStore};
     let hex: String = to.pk.iter().map(|b| format!("{b:02x}")).collect();

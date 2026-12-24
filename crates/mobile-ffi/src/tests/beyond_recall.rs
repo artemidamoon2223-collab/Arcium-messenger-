@@ -121,13 +121,17 @@ fn a_message_whose_key_is_gone_is_named_back_and_abandoned() {
     assert!(r.dropped >= 1, "{r:?}");
     assert_eq!(r.published, 0, "no third GONE message within a minute: {r:?}");
 
-    // A minute later, another copy is named once more; Alice, who no longer
-    // has text 0 pending, ignores it.
+    // Two GONE messages went, so the next waits two minutes. Then another
+    // copy is named once more; Alice, who no longer has text 0 pending,
+    // ignores it.
     bob.net.set_minute(Some(1_001));
+    again();
+    assert_eq!(bob.sync().published, 0, "not after one minute");
+    bob.net.set_minute(Some(1_002));
     again();
     let r = bob.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
-    assert_eq!(r.published, 1, "named again a minute later: {r:?}");
+    assert_eq!(r.published, 1, "named again two minutes later: {r:?}");
     again();
     let r = bob.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -528,7 +532,7 @@ fn an_unknown_header_draws_no_gone_before_the_session_is_confirmed() {
 /// A message of a chain the session no longer knows is named only when it
 /// arrives again, so a GONE that cannot be read here (sent once, by a device
 /// whose session diverged from ours) is not answered. A message named stays
-/// noted and is named again at its next arrival, at most once a minute. The
+/// noted and is named again at its next arrival, once the waits of `answer_due` allow. The
 /// notes are bounded per session: exactly 256 are kept, the least recently
 /// seen dropped first.
 #[test]
@@ -562,7 +566,8 @@ fn messages_of_forgotten_chains_are_noted_and_bounded() {
     assert_eq!(round(vec![forged(0)]), (1, 1), "still noted, so named again at once");
     // 256 newer notes push out every older one, the last named included.
     assert_eq!(round((cap..2 * cap).map(forged).collect()), (cap, 0));
-    alice.net.set_minute(Some(1_002));
+    // Two GONE messages went; the next waits two minutes.
+    alice.net.set_minute(Some(1_003));
     assert_eq!(round(vec![forged(0)]), (1, 0), "pushed out: seen once again");
     assert_eq!(round(vec![forged(0)]), (1, 1), "now named");
     relay.stop();

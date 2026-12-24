@@ -19,14 +19,34 @@
 //! keys cannot exhaust its memory or disk. That cap counts what an envelope
 //! and its mailbox cost beside the bytes ([`ENVELOPE_COST`],
 //! [`MAILBOX_COST`]): otherwise envelopes of a few bytes, each to a key of
-//! its own, would take many times the memory it names. A mailbox exists in memory only
+//! its own, would take many times the memory it names. On V2, where the
+//! sender of a stored envelope is authenticated, a SEND is refused with
+//! `FULL` too once its sender's stored envelopes would count more than
+//! [`RelayConfig::max_sender_bytes`], whatever mailboxes they are in
+//! (`sender_charge`; tracker R-54): one key then holds only that part of
+//! the cap. Whoever makes more keys holds more; a key costs nothing. A mailbox exists in memory only
 //! while it holds an envelope: a SEND that is refused adds none, and one
 //! whose last envelope is deleted or expires is removed (tracker R-60). An
 //! expired envelope is dropped when its mailbox is next sent to or fetched
 //! from, and, so that envelopes for keys nobody reads hold that cap at most
 //! about a minute past the TTL, from every mailbox when a SEND to a mailbox
-//! that is not full would pass the cap (at most once a minute,
-//! `State::sweep_expired`).
+//! that is not full would pass the cap or what its sender may hold (at most
+//! once a minute, `State::sweep_expired`). With [`RelayConfig::db`], when an
+//! envelope is deleted or expires its row is overwritten and the database's
+//! write-ahead log is cut before the request is answered; `crate::disk`
+//! says what that leaves.
+//!
+//! A bundle stays until its owner replaces it. All bundles together take at
+//! most [`RelayConfig::max_bundle_bytes`] ([`BUNDLE_COST`] counted for
+//! each): a PUT_BUNDLE that would pass it is stored, and the bundles put
+//! longest ago are dropped for it (tracker R-43). A device puts its bundle
+//! in every round, so the bundles dropped first are those of devices that
+//! have been away longest; until such a device is back, nobody can start a
+//! conversation with it. Refusing the new bundle instead would stop the
+//! round of the device that sent it. Whoever puts bundles for enough keys
+//! of its own between two rounds of a device pushes that device's out as
+//! well, until its next round; and which bundles are gone shows the order
+//! in which their owners last put one.
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
@@ -87,7 +107,8 @@
 //! such a connection no longer makes the relay hold a frame of up to
 //! [`MAX_FRAME`] (tracker R-59). At most
 //! [`RelayConfig::max_connections`] are open, and at most
-//! [`RelayConfig::max_connections_per_address`] from one IP address; one
+//! [`RelayConfig::max_connections_per_address`] from one address, which is
+//! an IPv4 address or an IPv6 /64 network (`counted_as`); one
 //! beyond either is closed at once. That bounds what one address can hold,
 //! not what many can. A closed connection releases both descriptors; when no
 //! descriptor is left, the accept loop waits instead of spinning. A
@@ -157,9 +178,22 @@ pub struct RelayConfig {
     /// [`ENVELOPE_COST`], and [`MAILBOX_COST`] for each mailbox that holds
     /// one. At least [`MIN_TOTAL_BYTES`] ([`serve`] refuses less).
     pub max_total_bytes: usize,
+    /// V2: most bytes the envelopes one sender has stored may count; a SEND
+    /// beyond it is refused with `FULL`. Each of the sender's envelopes
+    /// counts its bytes, [`ENVELOPE_COST`] and [`MAILBOX_COST`], as if it had
+    /// a mailbox of its own (`sender_charge`). At least
+    /// [`MIN_SENDER_BYTES`] ([`serve`] refuses less). Not applied on V1,
+    /// which knows no sender.
+    pub max_sender_bytes: usize,
+    /// Most bytes all bundles together may take: each bundle's bytes and
+    /// [`BUNDLE_COST`]. A PUT_BUNDLE that would pass it drops the bundles
+    /// put longest ago first. At least [`MIN_BUNDLE_BYTES`] ([`serve`]
+    /// refuses less).
+    pub max_bundle_bytes: usize,
     /// Most connections open at once; at least 1.
     pub max_connections: usize,
-    /// Most connections open at once from one IP address; at least 1.
+    /// Most connections open at once from one address (`counted_as`: an
+    /// IPv4 address, or an IPv6 /64 network); at least 1.
     pub max_connections_per_address: usize,
     /// V2: how long a connection may take to finish its TLS handshake.
     pub handshake_timeout: Duration,
@@ -186,9 +220,31 @@ pub const ENVELOPE_COST: usize = 640;
 /// places at most, [`give_back_room`]) and the smallest size of its own two
 /// maps. Rounded up as [`ENVELOPE_COST`] is.
 pub const MAILBOX_COST: usize = 1792;
+/// What one sender with a stored envelope counts under
+/// [`RelayConfig::max_total_bytes`] on V2, however many envelopes it has
+/// stored: its key and its count in the map of senders, at about nine places
+/// at most ([`give_back_room`]). Rounded up as [`ENVELOPE_COST`] is.
+pub const SENDER_COST: usize = 448;
 /// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
-/// size, in a mailbox of its own.
-pub const MIN_TOTAL_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST;
+/// size, in a mailbox of its own, from one sender.
+pub const MIN_TOTAL_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST + SENDER_COST;
+/// The default [`RelayConfig::max_sender_bytes`]: 64 MiB, a sixteenth of the
+/// default [`RelayConfig::max_total_bytes`].
+pub const DEFAULT_MAX_SENDER_BYTES: usize = 1 << 26;
+/// The smallest [`RelayConfig::max_sender_bytes`]: one envelope of the
+/// largest size.
+pub const MIN_SENDER_BYTES: usize = MAX_ENVELOPE + ENVELOPE_COST + MAILBOX_COST;
+/// What one stored bundle counts under [`RelayConfig::max_bundle_bytes`]
+/// beside its bytes: its owner's key twice, its turn twice, its place in the
+/// map of bundles (about nine places at most, [`give_back_room`]) and in
+/// their order, and the allocator's overhead. Rounded up from the most they
+/// take (`tests/memory.rs` measures it).
+pub const BUNDLE_COST: usize = 768;
+/// The default [`RelayConfig::max_bundle_bytes`]: 256 MiB.
+pub const DEFAULT_MAX_BUNDLE_BYTES: usize = 1 << 28;
+/// The smallest [`RelayConfig::max_bundle_bytes`]: one bundle of the largest
+/// size.
+pub const MIN_BUNDLE_BYTES: usize = MAX_BUNDLE + BUNDLE_COST;
 /// The default [`RelayConfig::max_connections`].
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 /// The default [`RelayConfig::max_connections_per_address`].
@@ -203,6 +259,8 @@ impl Default for RelayConfig {
             log: false,
             db: None,
             max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            max_sender_bytes: DEFAULT_MAX_SENDER_BYTES,
+            max_bundle_bytes: DEFAULT_MAX_BUNDLE_BYTES,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             max_connections_per_address: DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
             handshake_timeout: Duration::from_secs(10),
@@ -292,6 +350,110 @@ impl Mailbox {
 /// What an envelope of `len` bytes counts in [`State::total_bytes`].
 fn charge(len: usize) -> usize {
     len + ENVELOPE_COST
+}
+
+/// What an envelope of `len` bytes counts for its sender under
+/// [`RelayConfig::max_sender_bytes`]: [`charge`] and a mailbox, as if each
+/// envelope had one of its own. A sender chooses its recipients, so every
+/// envelope may open a mailbox; counted this way, what a sender's envelopes
+/// take of [`RelayConfig::max_total_bytes`] is never more than what is
+/// counted for it here, plus its [`SENDER_COST`].
+fn sender_charge(len: usize) -> usize {
+    charge(len) + MAILBOX_COST
+}
+
+/// The sender field of a stored envelope ([`ENVELOPE_SENDER`]), if it is
+/// long enough to have one. On V2 this is the key that sent it: a SEND is
+/// stored only if the field names the authenticated owner
+/// ([`Session::screen`]).
+fn sender_field(envelope: &[u8]) -> Option<Key> {
+    envelope.get(ENVELOPE_SENDER)?.try_into().ok()
+}
+
+/// An envelope that left a mailbox: its number, its length and its sender
+/// field.
+struct Removed {
+    seq: u64,
+    len: usize,
+    sender: Option<Key>,
+}
+
+/// The stored bundles, and the order they were last put in.
+#[derive(Default)]
+struct Bundles {
+    /// Each owner's bundle and its turn, the key of its place in `order`.
+    by_owner: HashMap<Key, (u64, Vec<u8>)>,
+    /// The owners by turn: the first is the one whose PUT_BUNDLE is longest
+    /// ago. After a restart the turns follow the order the bundles were
+    /// first stored in, until their owners put them again.
+    order: BTreeMap<u64, Key>,
+    next_turn: u64,
+    /// What they count under [`RelayConfig::max_bundle_bytes`].
+    bytes: usize,
+    /// The most bundles held since `by_owner` last gave room back
+    /// ([`give_back_room`]).
+    most: usize,
+}
+
+impl Bundles {
+    /// What a bundle of `len` bytes counts.
+    fn charge(len: usize) -> usize {
+        len + BUNDLE_COST
+    }
+
+    fn get(&self, owner: &Key) -> Option<&Vec<u8>> {
+        self.by_owner.get(owner).map(|(_, bundle)| bundle)
+    }
+
+    fn turn(&mut self) -> u64 {
+        self.next_turn += 1;
+        self.next_turn
+    }
+
+    /// `owner` put the bundle it has stored again: it is now the last to go.
+    fn put_again(&mut self, owner: &Key) {
+        let turn = self.turn();
+        if let Some((at, _)) = self.by_owner.get_mut(owner) {
+            self.order.remove(at);
+            *at = turn;
+            self.order.insert(turn, *owner);
+        }
+    }
+
+    /// The owners whose bundles go, longest ago first, so that `owner`'s
+    /// bundle of `len` bytes fits under `cap` in place of the one it has, if
+    /// any. Never `owner` itself.
+    fn to_drop(&self, owner: &Key, len: usize, cap: usize) -> Vec<Key> {
+        let held = self.get(owner).map_or(0, |b| Self::charge(b.len()));
+        let mut bytes = self.bytes - held + Self::charge(len);
+        let mut dropped = Vec::new();
+        for other in self.order.values().filter(|other| *other != owner) {
+            if bytes <= cap {
+                break;
+            }
+            bytes -= self.get(other).map_or(0, |b| Self::charge(b.len()));
+            dropped.push(*other);
+        }
+        dropped
+    }
+
+    /// Stores (or replaces) `owner`'s bundle, as the last to go.
+    fn insert(&mut self, owner: Key, bundle: Vec<u8>) {
+        self.remove(&owner);
+        let turn = self.turn();
+        self.bytes += Self::charge(bundle.len());
+        self.order.insert(turn, owner);
+        self.by_owner.insert(owner, (turn, bundle));
+        self.most = self.most.max(self.by_owner.len());
+    }
+
+    fn remove(&mut self, owner: &Key) {
+        if let Some((turn, bundle)) = self.by_owner.remove(owner) {
+            self.order.remove(&turn);
+            self.bytes -= Self::charge(bundle.len());
+            give_back_room(&mut self.by_owner, &mut self.most);
+        }
+    }
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -402,7 +564,17 @@ struct State {
     /// The most mailboxes held since `mailboxes` last gave room back
     /// ([`give_back_room`]).
     most_mailboxes: usize,
-    bundles: HashMap<Key, Vec<u8>>,
+    /// V2 (`count_senders`): what the stored envelopes of each sender count
+    /// ([`sender_charge`]), by the sender field of each. Only senders with a
+    /// stored envelope, so there are at most as many as envelopes.
+    senders: HashMap<Key, usize>,
+    /// The most senders held since `senders` last gave room back
+    /// ([`give_back_room`]).
+    most_senders: usize,
+    /// Whether envelopes are counted for their senders: on V2, where the
+    /// sender field of a stored envelope is authenticated.
+    count_senders: bool,
+    bundles: Bundles,
     canary_hits: u64,
     /// What all stored envelopes count ([`charge`]); [`State::used`] adds
     /// their mailboxes.
@@ -416,7 +588,50 @@ struct State {
 impl State {
     /// What counts against [`RelayConfig::max_total_bytes`] now.
     fn used(&self) -> usize {
-        self.total_bytes + self.mailboxes.len() * MAILBOX_COST
+        self.total_bytes + self.mailboxes.len() * MAILBOX_COST + self.senders.len() * SENDER_COST
+    }
+
+    /// The sender an envelope is counted for, if senders are counted.
+    fn sender_of(&self, envelope: &[u8]) -> Option<Key> {
+        self.count_senders.then(|| sender_field(envelope)).flatten()
+    }
+
+    /// Counts a stored envelope of `len` bytes for `sender`.
+    fn charge_sender(&mut self, sender: Option<Key>, len: usize) {
+        if let Some(sender) = sender.filter(|_| self.count_senders) {
+            *self.senders.entry(sender).or_default() += sender_charge(len);
+            self.most_senders = self.most_senders.max(self.senders.len());
+        }
+    }
+
+    /// Takes back what the envelopes `removed` counted, in all and for their
+    /// senders. A sender whose last envelope went leaves the map.
+    fn uncharge(&mut self, removed: &[Removed]) {
+        for r in removed {
+            self.total_bytes -= charge(r.len);
+            let Some(sender) = r.sender.filter(|_| self.count_senders) else {
+                continue;
+            };
+            if let Some(counted) = self.senders.get_mut(&sender) {
+                *counted -= sender_charge(r.len);
+                if *counted == 0 {
+                    self.senders.remove(&sender);
+                }
+            }
+        }
+        give_back_room(&mut self.senders, &mut self.most_senders);
+    }
+
+    /// After envelopes were deleted from the disk: takes them out of its
+    /// write-ahead log too (`Disk::truncate_log`). A failure is said and
+    /// leaves the deletion as it is; the cut is tried again a minute later
+    /// at the earliest, by whichever request next comes here.
+    fn truncate_log(&mut self) {
+        if let Some(disk) = self.disk.as_mut() {
+            if let Err(e) = disk.truncate_log() {
+                say(format_args!("deleted envelopes may still be in the write-ahead log: {e}"));
+            }
+        }
     }
 
     /// The number for a new envelope, and the `next_seq` that follows it;
@@ -436,15 +651,16 @@ impl State {
     /// memory, and removes its mailbox if that left it empty. Best effort:
     /// an envelope left behind on disk is older than the TTL and is dropped
     /// when the file is next loaded.
-    fn forget_expired(&mut self, recipient: &Key, expired: &[(u64, usize)], log: &dyn Fn(String)) {
+    fn forget_expired(&mut self, recipient: &Key, expired: &[Removed], log: &dyn Fn(String)) {
         self.remove_if_empty(recipient);
-        self.total_bytes -= expired.iter().map(|(_, counted)| counted).sum::<usize>();
+        self.uncharge(expired);
         if let Some(disk) = self.disk.as_mut() {
-            let seqs: Vec<u64> = expired.iter().map(|(seq, _)| *seq).collect();
+            let seqs: Vec<u64> = expired.iter().map(|r| r.seq).collect();
             if let Err(e) = disk.delete_envelopes(recipient, &seqs) {
                 log(format!("could not delete expired envelopes: {e}"));
             }
         }
+        self.truncate_log();
     }
 
     /// Removes `recipient`'s mailbox if it holds no envelope (tracker R-60).
@@ -477,11 +693,11 @@ impl State {
         }
         self.last_sweep = Some(now);
         let mut rows = Vec::new();
-        let mut freed = 0;
+        let mut expired = Vec::new();
         self.mailboxes.retain(|recipient, mailbox| {
-            for (seq, counted) in expire(mailbox, now, ttl) {
-                freed += counted;
-                rows.push((*recipient, seq));
+            for r in expire(mailbox, now, ttl) {
+                rows.push((*recipient, r.seq));
+                expired.push(r);
             }
             mailbox.len() > 0
         });
@@ -489,22 +705,23 @@ impl State {
             return;
         }
         give_back_room(&mut self.mailboxes, &mut self.most_mailboxes);
-        self.total_bytes -= freed;
+        let freed: usize = expired.iter().map(|r| charge(r.len)).sum();
+        self.uncharge(&expired);
         log(format!("expired {} envelopes ({freed} bytes) from all mailboxes", rows.len()));
         if let Some(disk) = self.disk.as_mut() {
             if let Err(e) = disk.delete_rows(&rows) {
                 log(format!("could not delete expired envelopes: {e}"));
             }
         }
+        self.truncate_log();
     }
 }
 
 /// How often at most [`State::sweep_expired`] goes through every mailbox.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Drops `mailbox`'s envelopes older than `ttl`; returns their numbers and
-/// what each counted ([`charge`]).
-fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<(u64, usize)> {
+/// Drops `mailbox`'s envelopes older than `ttl`, and returns them.
+fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<Removed> {
     let expired: Vec<u64> = mailbox
         .entries
         .iter()
@@ -513,7 +730,13 @@ fn expire(mailbox: &mut Mailbox, now: Instant, ttl: Duration) -> Vec<(u64, usize
         .collect();
     expired
         .into_iter()
-        .filter_map(|k| mailbox.remove(k).map(|v| (k, charge(v.len()))))
+        .filter_map(|seq| {
+            mailbox.remove(seq).map(|v| Removed {
+                seq,
+                len: v.len(),
+                sender: sender_field(&v),
+            })
+        })
         .collect()
 }
 
@@ -590,8 +813,10 @@ struct V2 {
 /// documentation.
 ///
 /// Refuses, with [`io::ErrorKind::InvalidInput`] and without starting
-/// anything, a `max_mailbox` outside 1 to [`DEFAULT_MAX_MAILBOX`] or a
-/// `max_total_bytes` below [`MIN_TOTAL_BYTES`]. Nothing is clamped. With
+/// anything, a `max_mailbox` outside 1 to [`DEFAULT_MAX_MAILBOX`], a
+/// `max_total_bytes` below [`MIN_TOTAL_BYTES`], a `max_sender_bytes` below
+/// [`MIN_SENDER_BYTES`] or a `max_bundle_bytes` below [`MIN_BUNDLE_BYTES`].
+/// Nothing is clamped. With
 /// [`RelayConfig::db`], opens (or creates) that file and loads it first; an
 /// error there also starts nothing.
 pub fn serve(listener: TcpListener, config: RelayConfig) -> io::Result<RelayHandle> {
@@ -643,6 +868,24 @@ fn start(
             ),
         ));
     }
+    if config.max_sender_bytes < MIN_SENDER_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "max_sender_bytes must be at least {MIN_SENDER_BYTES}, got {}",
+                config.max_sender_bytes
+            ),
+        ));
+    }
+    if config.max_bundle_bytes < MIN_BUNDLE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "max_bundle_bytes must be at least {MIN_BUNDLE_BYTES}, got {}",
+                config.max_bundle_bytes
+            ),
+        ));
+    }
     if config.max_connections == 0 || config.max_connections_per_address == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -660,6 +903,7 @@ fn start(
     }
     let mut initial = State {
         next_seq: 1,
+        count_senders: v2.is_some(),
         ..State::default()
     };
     if let Some(path) = &config.db {
@@ -693,12 +937,26 @@ fn start(
         for (recipient, seq, age, bytes) in loaded.envelopes {
             let at = now.checked_sub(age).unwrap_or(now);
             initial.total_bytes += charge(bytes.len());
+            initial.charge_sender(sender_field(&bytes), bytes.len());
             let d = digest(&bytes);
             initial.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d);
         }
         initial.most_mailboxes = initial.mailboxes.len();
-        initial.bundles.extend(loaded.bundles);
+        // More bundles than the cap admits (a file from before the cap, or a
+        // cap lowered since): the first stored go, from the file too.
+        let mut dropped = Vec::new();
+        for (owner, bundle) in loaded.bundles {
+            let go = initial.bundles.to_drop(&owner, bundle.len(), config.max_bundle_bytes);
+            for gone in &go {
+                initial.bundles.remove(gone);
+            }
+            dropped.extend(go);
+            initial.bundles.insert(owner, bundle);
+        }
+        disk.delete_bundles(&dropped)?;
         initial.disk = Some(disk);
+        // Whatever the last run left in the log (it may have been killed).
+        initial.truncate_log();
     }
     initial.origin = origin(initial.next_seq)?;
     initial.time = TimeSource::system();
@@ -787,7 +1045,29 @@ const NO_THREAD_INTERVAL: Duration = Duration::from_secs(60);
 /// How long a connection may wait on one read or one write.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Connections open now, in all and per IP address.
+/// The address a connection from `ip` counts under for
+/// [`RelayConfig::max_connections_per_address`]: an IPv4 address is itself,
+/// also when it arrives as an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, on
+/// a listener that takes both kinds); any other IPv6 address is its /64
+/// network, the least a host is given, in which it can take any address.
+/// Clients that reach the relay through one forwarder on the relay's own
+/// host (an onion service, a local proxy) all come from one address and
+/// share its limit.
+fn counted_as(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut segments = v6.segments();
+                segments[4..].fill(0);
+                IpAddr::V6(segments.into())
+            }
+        },
+    }
+}
+
+/// Connections open now, in all and per address ([`counted_as`]).
 #[derive(Default)]
 struct Open {
     total: usize,
@@ -800,7 +1080,7 @@ impl Open {
         if self.total >= config.max_connections {
             return false;
         }
-        if let Some(ip) = ip {
+        if let Some(ip) = ip.map(counted_as) {
             let n = self.per_address.entry(ip).or_default();
             if *n >= config.max_connections_per_address {
                 return false;
@@ -813,7 +1093,7 @@ impl Open {
 
     fn release(&mut self, ip: Option<IpAddr>) {
         self.total -= 1;
-        if let Some(ip) = ip {
+        if let Some(ip) = ip.map(counted_as) {
             if let Some(n) = self.per_address.get_mut(&ip) {
                 *n -= 1;
                 if *n == 0 {
@@ -1226,9 +1506,22 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             ));
             // The same bundle again (every sync round publishes it) needs no
             // write: answering it does not depend on the disk.
-            if s.bundles.get(&owner) != Some(&bundle) {
+            if s.bundles.get(&owner) == Some(&bundle) {
+                s.bundles.put_again(&owner);
+            } else {
+                // Past the cap the bundles put longest ago go, in the same
+                // commit: refusing the new one instead would end the round
+                // of whoever sent it (the app publishes first, and stops on
+                // a refusal), so filling the store would stop every device.
+                let dropped = s.bundles.to_drop(&owner, bundle.len(), config.max_bundle_bytes);
+                if !dropped.is_empty() {
+                    log(format!("dropped {} bundles put longest ago: the bundle cap", dropped.len()));
+                }
                 if let Some(disk) = s.disk.as_mut() {
-                    disk.put_bundle(&owner, &bundle)?;
+                    disk.put_bundle(&owner, &bundle, &dropped)?;
+                }
+                for gone in &dropped {
+                    s.bundles.remove(gone);
                 }
                 s.bundles.insert(owner, bundle);
             }
@@ -1278,19 +1571,23 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 return Ok(Response::Ok);
             }
             let mailbox_len = s.mailboxes.get(&recipient).map_or(0, Mailbox::len);
-            // What storing it adds; a mailbox in the map is never empty.
-            let new_mailbox = if mailbox_len == 0 { MAILBOX_COST } else { 0 };
-            let added = charge(envelope.len()) + new_mailbox;
-            // At the relay-wide cap, envelopes expired in other mailboxes may
-            // still count against it: drop them first.
-            if mailbox_len < config.max_mailbox
-                && s.used() + added > config.max_total_bytes
-            {
+            let sender = s.sender_of(&envelope);
+            // Whether storing it would pass the relay-wide cap, or what its
+            // sender may hold. A mailbox in the map is never empty, and a
+            // sender in the map has an envelope stored.
+            let over = |s: &State| {
+                let new_mailbox = if mailbox_len == 0 { MAILBOX_COST } else { 0 };
+                let held = sender.and_then(|k| s.senders.get(&k).copied());
+                let new_sender = if sender.is_some() && held.is_none() { SENDER_COST } else { 0 };
+                s.used() + charge(envelope.len()) + new_mailbox + new_sender > config.max_total_bytes
+                    || held.unwrap_or(0) + sender_charge(envelope.len()) > config.max_sender_bytes
+            };
+            // At either cap, envelopes expired in other mailboxes may still
+            // count against it: drop them first.
+            if mailbox_len < config.max_mailbox && over(&s) {
                 s.sweep_expired(now, config.ttl, &log);
             }
-            if mailbox_len >= config.max_mailbox
-                || s.used() + added > config.max_total_bytes
-            {
+            if mailbox_len >= config.max_mailbox || over(&s) {
                 return Ok(Response::Error(ErrorCode::Full));
             }
             // Sequence numbers never wrap: a relay that has used them all
@@ -1309,6 +1606,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 disk.store_envelope(seq, &recipient, stored_at_ms, &envelope, next)?;
             }
             s.total_bytes += charge(envelope.len());
+            s.charge_sender(sender, envelope.len());
             s.mailboxes
                 .entry(recipient)
                 .or_default()
@@ -1348,16 +1646,21 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             if let Some(disk) = s.disk.as_mut() {
                 disk.delete_envelopes(&recipient, &seqs)?;
             }
-            let mut freed = 0;
+            s.truncate_log();
+            let mut removed = Vec::new();
             if let Some(m) = s.mailboxes.get_mut(&recipient) {
                 for seq in &seqs {
                     if let Some(v) = m.remove(*seq) {
-                        freed += charge(v.len());
+                        removed.push(Removed {
+                            seq: *seq,
+                            len: v.len(),
+                            sender: sender_field(&v),
+                        });
                     }
                 }
             }
             s.remove_if_empty(&recipient);
-            s.total_bytes -= freed;
+            s.uncharge(&removed);
             log(format!(
                 "DELETE for={} count={}",
                 short(&recipient),
@@ -1984,7 +2287,7 @@ mod tests {
         let s = state.lock().unwrap();
         assert_eq!(s.next_seq, 2);
         assert_eq!(s.mailboxes[&[1u8; 32]].len(), 1, "nothing added, nothing deleted");
-        assert!(s.bundles.is_empty());
+        assert!(s.bundles.by_owner.is_empty());
     }
 
     /// Every sync round publishes the device's bundle. The same bundle again
@@ -1995,9 +2298,11 @@ mod tests {
     fn the_same_bundle_again_needs_no_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("relay.db");
+        let mut bundles = Bundles::default();
+        bundles.insert([1u8; 32], vec![1u8, 2, 3]);
         let state = Mutex::new(State {
             next_seq: 1,
-            bundles: HashMap::from([([1u8; 32], vec![1u8, 2, 3])]),
+            bundles,
             disk: Some(Disk::read_only(&path).unwrap()),
             ..State::default()
         });
@@ -2014,7 +2319,7 @@ mod tests {
         };
         assert_eq!(put(vec![1, 2, 3]).unwrap(), Response::Ok);
         assert!(put(vec![4]).is_err());
-        assert_eq!(state.lock().unwrap().bundles[&[1u8; 32]], vec![1, 2, 3]);
+        assert_eq!(state.lock().unwrap().bundles.get(&[1u8; 32]), Some(&vec![1, 2, 3]));
     }
 
     /// What `envelopes` envelopes of `bytes` bytes together, in `mailboxes`
@@ -2163,14 +2468,14 @@ mod tests {
 
         assert_eq!(send(4, 6), Response::Ok, "the expired envelopes of 1 and 2 made room");
         assert!(swept());
-        let s = state.lock().unwrap();
+        let mut s = state.lock().unwrap();
         assert_eq!(s.total_bytes, charge(2) + charge(6));
         assert!(!s.mailboxes.contains_key(&[1u8; 32]), "emptied by the sweep: removed");
         assert!(!s.mailboxes.contains_key(&[2u8; 32]), "emptied by the sweep: removed");
         assert_eq!(s.mailboxes.len(), 2, "the mailboxes of 3 and 4 hold an envelope each");
         let mut on_disk: Vec<Key> = s
             .disk
-            .as_ref()
+            .as_mut()
             .unwrap()
             .load(Duration::from_secs(60))
             .unwrap()
@@ -2541,7 +2846,7 @@ mod tests {
             // bounds each read, not what a reader may keep of it.
             assert!(longest_read <= 4096, "{auth:?}: a read of {longest_read} bytes at once");
             let s = state.lock().unwrap();
-            assert!(s.mailboxes.is_empty() && s.bundles.is_empty(), "{auth:?}: nothing stored");
+            assert!(s.mailboxes.is_empty() && s.bundles.by_owner.is_empty(), "{auth:?}: nothing stored");
         }
     }
 
@@ -2674,7 +2979,7 @@ mod tests {
         let s = state.lock().unwrap();
         let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
         assert_eq!(stored, [&envelope]);
-        assert_eq!(s.bundles[&owner], vec![4; MAX_BUNDLE]);
+        assert_eq!(s.bundles.get(&owner), Some(&vec![4; MAX_BUNDLE]));
     }
 
     /// A V1 connection has no AUTH and no limit before it: its frames are
@@ -2723,8 +3028,8 @@ mod tests {
         let s = state.lock().unwrap();
         let stored: Vec<&Vec<u8>> = s.mailboxes[&[2u8; 32]].entries.values().map(|e| &e.bytes).collect();
         assert_eq!(stored, [&envelope]);
-        assert_eq!(s.bundles[&[2u8; 32]], vec![4; MAX_BUNDLE]);
-        assert!(!s.bundles.contains_key(&[3u8; 32]));
+        assert_eq!(s.bundles.get(&[2u8; 32]), Some(&vec![4; MAX_BUNDLE]));
+        assert!(s.bundles.get(&[3u8; 32]).is_none());
     }
 
     /// The default limits by their numbers, and the default configuration,
@@ -2751,6 +3056,523 @@ mod tests {
         assert_eq!(c.request_timeout, Duration::from_secs(120));
         assert_eq!((ENVELOPE_COST, MAILBOX_COST), (640, 1792));
         assert_eq!(MAX_DELETE, 4096);
+        assert_eq!((SENDER_COST, BUNDLE_COST), (448, 768));
+        assert_eq!(c.max_sender_bytes, 67_108_864);
+        assert_eq!(c.max_bundle_bytes, 268_435_456);
+        assert_eq!(MIN_TOTAL_BYTES, 68_416);
+        assert_eq!(MIN_SENDER_BYTES, 67_968);
+        assert_eq!(MIN_BUNDLE_BYTES, 2_816);
+    }
+
+    /// An envelope whose sender field names `[sender; 32]`, in the app's
+    /// layout: `"ARN1"`, a kind, the key, then `body`.
+    fn from(sender: u8, body: &[u8]) -> Vec<u8> {
+        let mut e = b"ARN1\x02".to_vec();
+        e.extend_from_slice(&[sender; 32]);
+        e.extend_from_slice(body);
+        e
+    }
+
+    /// A state that counts envelopes for their senders, as a V2 relay's
+    /// does, with a clock that stands at 0.
+    fn counting_senders() -> Mutex<State> {
+        Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            count_senders: true,
+            ..State::default()
+        })
+    }
+
+    fn send_to(state: &Mutex<State>, config: &RelayConfig, to: u8, envelope: Vec<u8>) -> Response {
+        handle(
+            Request::Send {
+                recipient: [to; 32],
+                envelope,
+            },
+            state,
+            config,
+        )
+        .unwrap()
+    }
+
+    /// One sender's stored envelopes count against its own cap whatever
+    /// mailboxes they are in: past it a SEND of new bytes is FULL, for that
+    /// sender only, and a deletion makes room again. A sender whose last
+    /// envelope went is not held any more.
+    #[test]
+    fn a_sender_holds_no_more_than_its_cap_whatever_the_recipients() {
+        let state = counting_senders();
+        let one = sender_charge(from(1, b"a").len());
+        let config = RelayConfig {
+            max_sender_bytes: 3 * one,
+            ..RelayConfig::default()
+        };
+        let full = Response::Error(ErrorCode::Full);
+        for to in [10, 11, 12] {
+            assert_eq!(send_to(&state, &config, to, from(1, &[to])), Response::Ok);
+        }
+        assert_eq!(send_to(&state, &config, 13, from(1, b"x")), full, "a fourth recipient");
+        assert_eq!(send_to(&state, &config, 10, from(1, b"x")), full, "a mailbox it already sent to");
+        assert!(!state.lock().unwrap().mailboxes.contains_key(&[13; 32]), "the refused SEND added no mailbox");
+        assert_eq!(send_to(&state, &config, 10, from(1, &[10])), Response::Ok, "bytes already stored");
+        assert_eq!(send_to(&state, &config, 13, from(2, b"x")), Response::Ok, "another sender");
+        {
+            let s = state.lock().unwrap();
+            assert_eq!(s.senders, HashMap::from([([1; 32], 3 * one), ([2; 32], one)]));
+            assert_eq!(s.used(), s.total_bytes + 4 * MAILBOX_COST + 2 * SENDER_COST);
+        }
+        let seq = state.lock().unwrap().mailboxes[&[11; 32]].entries.keys().copied().next().unwrap();
+        let delete = |to: u8, seqs: Vec<u64>| {
+            handle(Request::Delete { recipient: [to; 32], seqs }, &state, &config).unwrap()
+        };
+        assert_eq!(delete(11, vec![seq]), Response::Ok);
+        assert_eq!(state.lock().unwrap().senders[&[1; 32]], 2 * one);
+        assert_eq!(send_to(&state, &config, 14, from(1, b"y")), Response::Ok, "room again");
+        assert_eq!(send_to(&state, &config, 15, from(1, b"z")), full);
+        let seq = state.lock().unwrap().mailboxes[&[13; 32]].entries.keys().copied().next().unwrap();
+        assert_eq!(delete(13, vec![seq]), Response::Ok);
+        let s = state.lock().unwrap();
+        assert!(!s.senders.contains_key(&[2; 32]), "its last envelope went");
+        assert_eq!(s.used(), s.total_bytes + 3 * MAILBOX_COST + SENDER_COST);
+    }
+
+    /// A sender's envelope just fits its cap by its bytes, [`ENVELOPE_COST`]
+    /// and [`MAILBOX_COST`], and one byte more does not.
+    #[test]
+    fn a_senders_envelope_counts_its_bytes_and_both_costs() {
+        let config = RelayConfig {
+            max_sender_bytes: 2 * (40 + ENVELOPE_COST + MAILBOX_COST),
+            ..RelayConfig::default()
+        };
+        let full = Response::Error(ErrorCode::Full);
+        let state = counting_senders();
+        assert_eq!(send_to(&state, &config, 1, from(1, &[1; 3])), Response::Ok);
+        assert_eq!(send_to(&state, &config, 1, from(1, &[2; 4])), full, "one byte too many");
+        assert_eq!(send_to(&state, &config, 1, from(1, &[2; 3])), Response::Ok, "to the brim");
+        assert_eq!(state.lock().unwrap().senders[&[1; 32]], config.max_sender_bytes);
+    }
+
+    /// A V1 relay knows no sender: nothing is counted for one, whatever the
+    /// envelope's sender field says, and the cap of one does not apply.
+    #[test]
+    fn without_authenticated_senders_no_sender_is_counted() {
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_sender_bytes: sender_charge(from(1, b"a").len()),
+            ..RelayConfig::default()
+        };
+        for to in [10, 11, 12] {
+            assert_eq!(send_to(&state, &config, to, from(1, &[to])), Response::Ok);
+        }
+        let s = state.lock().unwrap();
+        assert!(s.senders.is_empty());
+        assert_eq!(s.used(), s.total_bytes + 3 * MAILBOX_COST);
+    }
+
+    /// The relay-wide cap counts each sender that holds an envelope: a SEND
+    /// that fits by its bytes and its mailbox but not with its new sender is
+    /// FULL, and fits from a sender already counted.
+    #[test]
+    fn the_cap_counts_each_sender_that_holds_an_envelope() {
+        let len = from(1, b"a").len();
+        let state = counting_senders();
+        let config = RelayConfig {
+            max_total_bytes: room(2 * len, 2, 2) + 2 * SENDER_COST - 1,
+            ..RelayConfig::default()
+        };
+        assert_eq!(send_to(&state, &config, 10, from(1, b"a")), Response::Ok);
+        assert_eq!(send_to(&state, &config, 11, from(2, b"b")), Response::Error(ErrorCode::Full));
+        assert!(!state.lock().unwrap().senders.contains_key(&[2; 32]), "the refused SEND counted no sender");
+        assert_eq!(send_to(&state, &config, 11, from(1, b"b")), Response::Ok, "no new sender");
+    }
+
+    /// A sender at its cap whose envelopes have expired in mailboxes nobody
+    /// reads is not held to them: the SEND drops the expired envelopes of
+    /// every mailbox first, as at the relay-wide cap.
+    #[test]
+    fn at_a_senders_cap_its_expired_envelopes_are_dropped() {
+        let state = counting_senders();
+        let one = sender_charge(from(1, b"a").len());
+        let config = RelayConfig {
+            max_sender_bytes: 2 * one,
+            ttl: Duration::from_secs(60),
+            ..RelayConfig::default()
+        };
+        assert_eq!(send_to(&state, &config, 10, from(1, b"a")), Response::Ok);
+        assert_eq!(send_to(&state, &config, 11, from(1, b"b")), Response::Ok);
+        assert_eq!(send_to(&state, &config, 12, from(1, b"c")), Response::Error(ErrorCode::Full));
+        // The refused SEND swept, and found nothing: let the interval pass.
+        state.lock().unwrap().last_sweep = None;
+        age_all(&state, 61);
+        assert_eq!(send_to(&state, &config, 12, from(1, b"c")), Response::Ok);
+        let s = state.lock().unwrap();
+        assert_eq!(s.senders, HashMap::from([([1; 32], one)]));
+        assert_eq!(mailbox_keys_of(&s), [[12; 32]]);
+    }
+
+    fn mailbox_keys_of(s: &State) -> Vec<Key> {
+        let mut keys: Vec<Key> = s.mailboxes.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Expiry in the mailbox a SEND or a FETCH touches gives the sender its
+    /// count back as a DELETE does, and a sender whose envelopes all expired
+    /// leaves the map.
+    #[test]
+    fn an_expired_envelope_no_longer_counts_for_its_sender() {
+        let state = counting_senders();
+        let config = RelayConfig {
+            ttl: Duration::from_secs(60),
+            ..RelayConfig::default()
+        };
+        assert_eq!(send_to(&state, &config, 10, from(1, b"a")), Response::Ok);
+        assert_eq!(send_to(&state, &config, 10, from(2, b"b")), Response::Ok);
+        age_all(&state, 61);
+        assert_eq!(send_to(&state, &config, 10, from(2, b"c")), Response::Ok);
+        let s = state.lock().unwrap();
+        assert_eq!(s.senders, HashMap::from([([2; 32], sender_charge(from(2, b"c").len()))]));
+        assert_eq!(s.total_bytes, charge(from(2, b"c").len()));
+    }
+
+    /// A configuration whose cap for one sender, or for the bundles, could
+    /// not hold one of the largest size starts nothing.
+    #[test]
+    fn caps_too_small_for_one_envelope_or_one_bundle_are_refused() {
+        let start = |config: RelayConfig| serve(TcpListener::bind("127.0.0.1:0").unwrap(), config);
+        for (config, ok) in [
+            (RelayConfig { max_sender_bytes: MIN_SENDER_BYTES - 1, ..RelayConfig::default() }, false),
+            (RelayConfig { max_sender_bytes: MIN_SENDER_BYTES, ..RelayConfig::default() }, true),
+            (RelayConfig { max_bundle_bytes: MIN_BUNDLE_BYTES - 1, ..RelayConfig::default() }, false),
+            (RelayConfig { max_bundle_bytes: MIN_BUNDLE_BYTES, ..RelayConfig::default() }, true),
+            (RelayConfig { max_total_bytes: MIN_TOTAL_BYTES - 1, ..RelayConfig::default() }, false),
+            (RelayConfig { max_total_bytes: MIN_TOTAL_BYTES, ..RelayConfig::default() }, true),
+        ] {
+            match start(config.clone()) {
+                Ok(relay) => {
+                    assert!(ok, "{config:?}");
+                    relay.stop();
+                }
+                Err(e) => {
+                    assert!(!ok, "{config:?}");
+                    assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+                }
+            }
+        }
+    }
+
+    fn put(state: &Mutex<State>, config: &RelayConfig, owner: u8, bundle: Vec<u8>) -> Response {
+        handle(
+            Request::PutBundle {
+                owner: [owner; 32],
+                bundle,
+            },
+            state,
+            config,
+        )
+        .unwrap()
+    }
+
+    /// The owners that have a bundle stored, sorted.
+    fn bundle_owners(state: &Mutex<State>) -> Vec<u8> {
+        let s = state.lock().unwrap();
+        // The two views of the store agree, and so does what it counts.
+        assert_eq!(s.bundles.by_owner.len(), s.bundles.order.len());
+        for (turn, owner) in &s.bundles.order {
+            assert_eq!(s.bundles.by_owner[owner].0, *turn);
+        }
+        let counted: usize = s.bundles.by_owner.values().map(|(_, b)| b.len() + BUNDLE_COST).sum();
+        assert_eq!(s.bundles.bytes, counted);
+        let mut owners: Vec<u8> = s.bundles.by_owner.keys().map(|k| k[0]).collect();
+        owners.sort_unstable();
+        owners
+    }
+
+    /// The bundles together stay under their cap: a PUT_BUNDLE past it is
+    /// stored, and the bundles put longest ago are dropped for it, as many
+    /// as it takes. Putting the stored bundle again counts as a put: that
+    /// owner is then the last to go. A bundle that replaces its owner's
+    /// counts once, by its new size.
+    #[test]
+    fn past_the_bundle_cap_the_bundles_put_longest_ago_go() {
+        let state = Mutex::new(State::default());
+        let config = RelayConfig {
+            max_bundle_bytes: 3 * (100 + BUNDLE_COST),
+            ..RelayConfig::default()
+        };
+        for owner in [1, 2, 3] {
+            assert_eq!(put(&state, &config, owner, vec![owner; 100]), Response::Ok);
+        }
+        assert_eq!(bundle_owners(&state), [1, 2, 3], "to the brim");
+        assert_eq!(put(&state, &config, 1, vec![1; 100]), Response::Ok, "the same bundle again");
+        assert_eq!(put(&state, &config, 4, vec![4; 100]), Response::Ok);
+        assert_eq!(bundle_owners(&state), [1, 3, 4], "2 was put longest ago");
+        assert_eq!(put(&state, &config, 3, vec![9; 100]), Response::Ok, "replaced: counts once");
+        assert_eq!(bundle_owners(&state), [1, 3, 4]);
+        assert_eq!(put(&state, &config, 5, vec![5; 101]), Response::Ok, "one byte more than one makes room for");
+        assert_eq!(bundle_owners(&state), [3, 5], "1 and 4 went");
+        assert_eq!(put(&state, &config, 3, vec![9; 3 * 100 + 2 * BUNDLE_COST]), Response::Ok);
+        assert_eq!(bundle_owners(&state), [3], "its own larger bundle: every other went, not itself");
+        {
+            let s = state.lock().unwrap();
+            assert_eq!(s.bundles.to_drop(&[3; 32], 3 * 100 + 2 * BUNDLE_COST, config.max_bundle_bytes), [[0u8; 32]; 0]);
+            assert_eq!(s.bundles.to_drop(&[6; 32], 0, config.max_bundle_bytes), [[3u8; 32]]);
+        }
+        let get = handle(Request::GetBundle { owner: [5; 32] }, &state, &config).unwrap();
+        assert_eq!(get, Response::NotFound);
+    }
+
+    /// The owner whose bundle was put longest ago replaces it with a larger
+    /// one that does not fit beside the others: the next longest ago goes
+    /// for it, not its own.
+    #[test]
+    fn a_larger_bundle_of_the_owner_put_longest_ago_drops_anothers() {
+        let state = Mutex::new(State::default());
+        let config = RelayConfig {
+            max_bundle_bytes: 3 * (100 + BUNDLE_COST),
+            ..RelayConfig::default()
+        };
+        for owner in [1, 2, 3] {
+            assert_eq!(put(&state, &config, owner, vec![owner; 100]), Response::Ok);
+        }
+        assert_eq!(put(&state, &config, 1, vec![1; 101]), Response::Ok);
+        assert_eq!(bundle_owners(&state), [1, 3]);
+        assert_eq!(state.lock().unwrap().bundles.get(&[1; 32]), Some(&vec![1; 101]));
+    }
+
+    /// With a database, a dropped bundle leaves the file in the commit that
+    /// stores the new one; a restart loads the rest in the order they were
+    /// first stored, and one with a lower cap drops the first stored.
+    #[test]
+    fn dropped_bundles_leave_the_database_and_a_lower_cap_drops_at_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("relay.db");
+        let cap = |bundles: usize| RelayConfig {
+            db: Some(db.clone()),
+            max_bundle_bytes: (bundles * (MAX_BUNDLE + BUNDLE_COST)).max(MIN_BUNDLE_BYTES),
+            ..RelayConfig::default()
+        };
+        let start = |config: RelayConfig| serve(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        let held = |relay: &RelayHandle| -> Vec<u8> {
+            let s = relay.state.lock().unwrap();
+            s.bundles.order.values().map(|k| k[0]).collect()
+        };
+        let relay = start(cap(3));
+        for owner in [9, 2, 7, 4] {
+            assert_eq!(put(&relay.state, &cap(3), owner, vec![owner; MAX_BUNDLE]), Response::Ok);
+        }
+        assert_eq!(held(&relay), [2, 7, 4]);
+        // The one put longest ago replaces its own: it stays, in the file too.
+        assert_eq!(put(&relay.state, &cap(3), 2, vec![8; MAX_BUNDLE]), Response::Ok);
+        assert_eq!(held(&relay), [7, 4, 2]);
+        relay.stop();
+        let relay = start(cap(9));
+        assert_eq!(held(&relay), [2, 7, 4], "9 left the file too; the rest in the order first stored");
+        let get = handle(Request::GetBundle { owner: [2; 32] }, &relay.state, &cap(9)).unwrap();
+        assert_eq!(get, Response::Bundle(vec![8; MAX_BUNDLE]));
+        relay.stop();
+        let relay = start(cap(1));
+        assert_eq!(held(&relay), [4], "the first stored went at the start");
+        relay.stop();
+        let relay = start(cap(9));
+        assert_eq!(held(&relay), [4], "and left the file");
+        relay.stop();
+    }
+
+    /// How often `needle` is in the relay's database file or its log.
+    fn on_disk(db: &std::path::Path, needle: &[u8]) -> usize {
+        ["", "-wal"]
+            .iter()
+            .map(|suffix| {
+                let mut file = db.as_os_str().to_owned();
+                file.push(suffix);
+                let bytes = std::fs::read(file).unwrap_or_default();
+                bytes.windows(needle.len()).filter(|w| *w == needle).count()
+            })
+            .sum()
+    }
+
+    /// With a database, the write-ahead log holds nothing of an envelope
+    /// once its DELETE is answered, once it expired in a mailbox that was
+    /// fetched from, and once the relay-wide sweep dropped it; a stored one
+    /// stays. (Nor does the database file, in a file this small:
+    /// `crate::disk` says what a larger one can keep.)
+    #[test]
+    fn a_deleted_or_expired_envelope_is_cut_from_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("relay.db");
+        let state = Mutex::new(State {
+            next_seq: 1,
+            time: fake(0),
+            disk: Some(Disk::open(&db).unwrap()),
+            ..State::default()
+        });
+        let ttl = Duration::from_secs(60);
+        let (stored, deleted, fetched, swept): (&[u8], &[u8], &[u8], &[u8]) =
+            (b"STORED-0123456789", b"DELETED-0123456789", b"FETCHED-0123456789", b"SWEPT-0123456789");
+        // A cap that holds exactly these four, each in a mailbox of its own.
+        let config = RelayConfig {
+            ttl,
+            max_total_bytes: room(stored.len() + deleted.len() + fetched.len() + swept.len(), 4, 4),
+            ..RelayConfig::default()
+        };
+        for (to, envelope) in [(1, deleted), (2, fetched), (3, swept)] {
+            assert_eq!(send_to(&state, &config, to, envelope.to_vec()), Response::Ok);
+        }
+        let seq = state.lock().unwrap().mailboxes[&[1; 32]].entries.keys().copied().next().unwrap();
+        assert!(on_disk(&db, deleted) > 0, "in the log, with each page written since");
+        let request = |req| handle(req, &state, &config).unwrap();
+        assert_eq!(request(Request::Delete { recipient: [1; 32], seqs: vec![seq] }), Response::Ok);
+        assert_eq!(on_disk(&db, deleted), 0);
+
+        age_all(&state, 61);
+        assert_eq!(request(Request::Fetch { recipient: [2; 32], max: 10 }), Response::Items(vec![]));
+        assert_eq!(on_disk(&db, fetched), 0);
+        assert!(on_disk(&db, swept) > 0, "nobody read that mailbox");
+
+        // The second SEND passes the cap unless the sweep makes room.
+        assert_eq!(send_to(&state, &config, 4, stored.to_vec()), Response::Ok);
+        let rest = deleted.len() + fetched.len() + swept.len() + ENVELOPE_COST + MAILBOX_COST;
+        assert_eq!(send_to(&state, &config, 5, vec![7; rest]), Response::Ok);
+        assert_eq!(on_disk(&db, swept), 0);
+        assert!(on_disk(&db, stored) > 0);
+        assert_eq!(mailbox_keys_of(&state.lock().unwrap()), [[4; 32], [5; 32]]);
+    }
+
+    /// A relay that starts on a database whose last relay was killed takes
+    /// what that one had deleted out of the log it left.
+    #[test]
+    fn a_start_cuts_the_log_a_killed_relay_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("relay.db");
+        let deleted: &[u8] = b"DELETED-0123456789";
+        let mut disk = Disk::open(&db).unwrap();
+        disk.store_envelope(1, &[1; 32], now_ms(), deleted, 2).unwrap();
+        disk.delete_envelopes(&[1; 32], &[1]).unwrap();
+        std::mem::forget(disk);
+        assert!(on_disk(&db, deleted) > 0);
+        let config = RelayConfig {
+            db: Some(db.clone()),
+            ..RelayConfig::default()
+        };
+        let relay = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        assert_eq!(on_disk(&db, deleted), 0);
+        relay.stop();
+    }
+
+    /// A PUT_BUNDLE past the cap whose commit fails is not answered, and
+    /// drops nothing from memory.
+    #[test]
+    fn a_put_that_cannot_be_stored_drops_no_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bundles = Bundles::default();
+        for owner in [1u8, 2] {
+            bundles.insert([owner; 32], vec![owner; 100]);
+        }
+        let state = Mutex::new(State {
+            bundles,
+            disk: Some(Disk::read_only(&dir.path().join("relay.db")).unwrap()),
+            ..State::default()
+        });
+        let config = RelayConfig {
+            max_bundle_bytes: 2 * (100 + BUNDLE_COST),
+            ..RelayConfig::default()
+        };
+        let put = Request::PutBundle {
+            owner: [3; 32],
+            bundle: vec![3; 100],
+        };
+        assert!(handle(put, &state, &config).is_err());
+        assert_eq!(bundle_owners(&state), [1, 2]);
+    }
+
+    /// The maps of senders and of bundles give back the room of those that
+    /// are gone, as the map of mailboxes does: what is counted for each
+    /// ([`SENDER_COST`], [`BUNDLE_COST`]) assumes it.
+    #[test]
+    fn the_maps_of_senders_and_bundles_give_back_room() {
+        let state = counting_senders();
+        let config = RelayConfig {
+            max_bundle_bytes: 200 * BUNDLE_COST,
+            ..RelayConfig::default()
+        };
+        for sender in 0..200u8 {
+            assert_eq!(send_to(&state, &config, sender, from(sender, b"a")), Response::Ok);
+        }
+        assert!(state.lock().unwrap().senders.capacity() >= 200);
+        for sender in 1..200u8 {
+            let seqs = state.lock().unwrap().mailboxes[&[sender; 32]].entries.keys().copied().collect();
+            handle(Request::Delete { recipient: [sender; 32], seqs }, &state, &config).unwrap();
+            let s = state.lock().unwrap();
+            let (room, held) = (s.senders.capacity(), s.senders.len());
+            assert!(room <= 4 * held, "room for {room} senders, {held} held");
+        }
+        assert_eq!(state.lock().unwrap().senders.len(), 1);
+
+        for owner in 0..200u8 {
+            assert_eq!(put(&state, &config, owner, vec![]), Response::Ok);
+        }
+        assert!(state.lock().unwrap().bundles.by_owner.capacity() >= 200);
+        // One more, under a cap that holds two.
+        let two = RelayConfig {
+            max_bundle_bytes: 2 * BUNDLE_COST,
+            ..RelayConfig::default()
+        };
+        assert_eq!(put(&state, &two, 250, vec![]), Response::Ok);
+        assert_eq!(bundle_owners(&state), [199, 250]);
+        let s = state.lock().unwrap();
+        let (room, held) = (s.bundles.by_owner.capacity(), s.bundles.by_owner.len());
+        assert!(room <= 4 * held, "room for {room} bundles, {held} held");
+    }
+
+    /// What a connection counts under: an IPv4 address as itself, also when
+    /// it arrives IPv4-mapped; any other IPv6 address as its /64.
+    #[test]
+    fn a_connection_counts_under_its_ipv4_address_or_its_ipv6_network() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for (from, as_) in [
+            ("192.0.2.7", "192.0.2.7"),
+            ("::ffff:192.0.2.7", "192.0.2.7"),
+            ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::"),
+            ("2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::"),
+            ("2001:db8:1:3::1", "2001:db8:1:3::"),
+            ("::1", "::"),
+            ("fe80::1", "fe80::"),
+        ] {
+            assert_eq!(counted_as(ip(from)), ip(as_), "{from}");
+        }
+    }
+
+    /// Addresses of one IPv6 /64 share one limit; another /64 has its own.
+    #[test]
+    fn the_addresses_of_one_ipv6_network_share_the_address_limit() {
+        let config = RelayConfig {
+            max_connections_per_address: 2,
+            ..RelayConfig::default()
+        };
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        let mut open = Open::default();
+        assert!(open.admit(ip("2001:db8::1"), &config));
+        assert!(open.admit(ip("2001:db8::2"), &config));
+        assert!(!open.admit(ip("2001:db8::3"), &config), "a third address of the same network");
+        assert!(open.admit(ip("2001:db8:0:1::3"), &config), "another network");
+        assert!(open.admit(ip("::ffff:192.0.2.1"), &config));
+        assert!(open.admit(ip("192.0.2.1"), &config));
+        assert!(!open.admit(ip("::ffff:192.0.2.1"), &config), "the same IPv4 address, both ways");
+        open.release(ip("2001:db8::2"));
+        assert!(open.admit(ip("2001:db8::3"), &config));
+        assert_eq!(open.per_address.len(), 3);
+        // A place is given back under the network it was counted under.
+        for address in ["2001:db8::1", "2001:db8::3", "2001:db8:0:1::3", "::ffff:192.0.2.1", "192.0.2.1"] {
+            open.release(ip(address));
+        }
+        assert!(open.per_address.is_empty());
+        assert_eq!(open.total, 0);
     }
 
     const DAY: u64 = 24 * 3600;
@@ -3068,8 +3890,8 @@ mod tests {
             Response::Ok
         );
         let on_disk = || {
-            let s = state.lock().unwrap();
-            s.disk.as_ref().unwrap().load(Duration::from_secs(60)).unwrap().envelopes.len()
+            let mut s = state.lock().unwrap();
+            s.disk.as_mut().unwrap().load(Duration::from_secs(60)).unwrap().envelopes.len()
         };
         let delete = |count: u64| {
             request(Request::Delete {

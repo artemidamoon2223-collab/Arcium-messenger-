@@ -217,6 +217,28 @@ fn ttl_secs_2592000_keeps_envelopes_thirty_days() {
     assert!(!stderr.contains("listening on"), "{stderr}");
 }
 
+/// A cap for one sender, or for the bundles, that could not hold one of the
+/// largest size is refused at the start, by name; the smallest that can is
+/// taken.
+#[test]
+fn caps_below_their_least_values_are_refused_by_name() {
+    for (flag, least, name) in [
+        ("--max-sender-bytes", 67_968, "max_sender_bytes"),
+        ("--max-bundle-bytes", 2_816, "max_bundle_bytes"),
+        ("--max-total-bytes", 68_416, "max_total_bytes"),
+    ] {
+        let below = (least - 1).to_string();
+        let (code, stderr) = exited(&[INSECURE, "--listen", "127.0.0.1:0", flag, &below]);
+        assert_eq!(code, Some(2), "{flag}: {stderr}");
+        assert!(stderr.contains(&format!("{name} must be at least {least}")), "{flag}: {stderr}");
+        let (_relay, line) = listening(&[INSECURE, "--listen", "127.0.0.1:0", flag, &least.to_string()]);
+        assert!(line.contains("listening on"), "{flag}: {line}");
+        let (code, stderr) = exited(&[INSECURE, "--listen", "127.0.0.1:0", flag, "many"]);
+        assert_eq!(code, Some(2), "{flag}: {stderr}");
+        assert!(stderr.contains(&format!("bad argument {flag}")), "{flag}: {stderr}");
+    }
+}
+
 /// The refusal comes before the key file is read and before the port is
 /// bound: with a key file that does not exist, and on a port another
 /// listener already holds, the relay still answers with the refusal (exit

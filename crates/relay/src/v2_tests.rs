@@ -416,6 +416,58 @@ fn persistence_works_under_v2() {
     again.stop();
 }
 
+/// Over TLS, with a database: what one authenticated sender has stored is
+/// capped across recipients, another sender is not held to it, a restart
+/// counts the stored envelopes for their senders again, and a recipient's
+/// DELETE makes room.
+#[test]
+fn a_senders_cap_holds_across_recipients_and_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob, carol) = (identity(1), identity(2), identity(3));
+    let one = env(&alice, b"1").len() + crate::server::ENVELOPE_COST + crate::server::MAILBOX_COST;
+    let config = RelayConfig {
+        db: Some(dir.path().join("relay.db")),
+        // Above the least a relay takes, and a whole number of envelopes.
+        max_sender_bytes: one * crate::server::MIN_SENDER_BYTES.div_ceil(one),
+        ..RelayConfig::default()
+    };
+    let fits = config.max_sender_bytes / one;
+    let full = |r: Result<(), ClientError>| matches!(r, Err(ClientError::Refused(ErrorCode::Full)));
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(config.clone(), &keys);
+    let mut a = authed(&addr, &alice);
+    // The first recipient is Carol; the others are keys nobody holds.
+    let to = |i: usize| {
+        if i == 0 {
+            return carol.pk;
+        }
+        let mut k = [0x40u8; 32];
+        k[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        k
+    };
+    // One byte of body each, so that every envelope counts the same.
+    let body = |i: usize| [b'a' + (i % 26) as u8];
+    for i in 0..fits {
+        a.send(to(i), env(&alice, &body(i))).unwrap();
+    }
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "a recipient of its own does not help");
+    a.send(to(0), env(&alice, &body(0))).unwrap();
+    let mut b = authed(&addr, &bob);
+    b.send(to(fits), env(&bob, b"!")).unwrap();
+    relay.stop();
+
+    let (relay, addr) = start_v2(config, &keys);
+    let mut a = authed(&addr, &alice);
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "counted again from the database");
+    // Carol deletes what Alice sent her, and Alice has room for one more.
+    let mut c = authed(&addr, &carol);
+    let (seq, _) = relay.stored(&carol.pk)[0];
+    c.delete(carol.pk, vec![seq]).unwrap();
+    a.send(to(fits), env(&alice, b"!")).unwrap();
+    assert!(full(a.send(to(fits + 1), env(&alice, b"?"))));
+    relay.stop();
+}
+
 /// V1 is unchanged: it answers AUTH with BAD_REQUEST, as an operation it
 /// does not know. The versions do not talk to each other.
 #[test]

@@ -160,9 +160,16 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   `DH(auth_sk, O)`, in constant time. A tag is valid on its connection only;
   one AUTH is checked per connection. An owner key with the top bit set is
   refused (X25519 ignores that bit).
-- Limits on both versions: at most 1024 open connections, 32 per IP address
+- Limits on both versions: at most 1024 open connections, 32 per address
   (`--max-connections`, `--max-connections-per-address`); one beyond is
-  closed at once. A V2 connection must finish its TLS handshake within 10 s
+  closed at once. An address here is an IPv4 address (also when it arrives
+  as an IPv4-mapped IPv6 address) or an IPv6 /64 network: a host is given
+  at least a /64 and can take any address in it, so counting each IPv6
+  address by itself would let one host take every place. Several hosts
+  behind one IPv4 address, or in one /64, share its 32 (so do all IPv4
+  clients that reach the relay through one NAT64 prefix). A host that was
+  given more than a /64 still takes every place: 32 of its /64 networks
+  times 32 are the 1024, and a /56 or a /48 is a common allocation. A V2 connection must finish its TLS handshake within 10 s
   and make a valid AUTH within 60 s after it, or it is closed, whatever it
   asked meanwhile (GET_BUNDLE is answered within that time). A read or a
   write that waits 60 s closes the connection, and so does a request that is
@@ -232,8 +239,9 @@ reading, deleting or replacing a mailbox's contents, and keeps everyone but
 the relay's operator from leaving an envelope that names another key as its
 sender. It does not hide how full a mailbox is: any key may authenticate and
 SEND as itself, and the count of SENDs accepted before FULL is the number of
-free places, unless the relay-wide cap (Retention, below) is reached first:
-the relay answers FULL for that too, and for a relay out of sequence
+free places, unless the relay-wide cap or the cap of that sender
+(Retention, below) is reached first:
+the relay answers FULL for those too, and for a relay out of sequence
 numbers, with the same byte, and such a FULL says nothing about this
 mailbox. That tells such a sender how many envelopes wait, and whether
 the owner kept or deleted the sender's own messages, not those "from" anyone
@@ -251,6 +259,16 @@ there, and so when the owner's rounds ran. What still shows:
 
 - FULL: a full mailbox answers new bytes FULL and stored bytes OK, so a
   sender who fills the mailbox still learns when the owner deletes (above).
+- FULL from a sender's own cap (Retention, below), a second way to the
+  same knowledge that needs no full mailbox: a stranger leaves one envelope
+  with the owner, fills the rest of its own cap with envelopes to a key of
+  its own, and then sends itself new bytes from time to time; the answer
+  is FULL until the owner's round deletes that one envelope, and OK after
+  it. Shown in the review of this change against the relay's request
+  handler. It tells the stranger when the owner deleted the stranger's own
+  envelope, exactly, without sending the owner anything more; nothing
+  about anyone else's envelopes. Closing it would mean giving a sender its
+  room back late or in coarse steps; not done.
 - Answer time, to the extent measured: release build, loopback TCP, a
   4-vCPU Linux VM, envelopes alike but for their last bytes, `relay` tests
   `send_answer_times_still_stored_versus_deleted` and
@@ -290,6 +308,13 @@ there, and so when the owner's rounds ran. What still shows:
   once (in a review of that change, release build, not on a deployed
   relay): 117 ms through 1,000,000 envelopes none of which had expired,
   679 ms when all had, and 412 ms to delete 500,000 rows from the database.
+  A sender at its own cap (Retention, below) causes that expiry too, at most
+  once a minute as well. With `--db`, every deletion of a stored envelope (a
+  DELETE, an expiry) is followed, under the lock, by a checkpoint that cuts
+  the database's write-ahead log (Retention, below): in one run on a server
+  (release build, 20,000 envelopes stored, not a deployed relay) a SEND and a
+  DELETE of one envelope took 0.84 to 0.87 ms together with it and 0.15 to
+  0.56 ms without; a disk that is slow to sync takes longer.
 - GET_BUNDLE needs no AUTH, so anyone learns whether a key has a bundle on
   this relay, and when it changes.
 - FETCH and FETCH_AFTER results carry each envelope's sequence number, which
@@ -490,13 +515,27 @@ envelopes, and all mailboxes together at most 1 GiB
 640 more, and 1792 for each mailbox that holds one: about what they take in
 the relay's memory beside the bytes, rounded up (`ENVELOPE_COST`,
 `MAILBOX_COST`), so that many small envelopes cannot take many times the
-memory the cap names. (Prekey bundles are not counted: tracker R-43.) A SEND
-beyond either is refused with FULL,
+memory the cap names. On V2 the cap also counts 448 for each sender that has
+an envelope stored (`SENDER_COST`), and the stored envelopes of one sender
+count at most 64 MiB (`RelayConfig::max_sender_bytes`, `--max-sender-bytes`;
+tracker R-54): each one its bytes and 2432 more, the two costs above as if
+every envelope had a mailbox of its own, since a sender chooses its
+recipients. The sender is the key the connection authenticated with, which
+the stored envelope names (section 3); V1 knows no sender and has no such
+cap. So one key holds at most a sixteenth of the default relay-wide cap,
+whatever recipients it sends to; whoever makes sixteen keys still fills it
+(a key costs nothing). The two caps are set apart: a relay whose
+`--max-total-bytes` is lowered to 64 MiB or less needs `--max-sender-bytes`
+lowered with it, or one key fills it again. A device at its own cap is
+refused for every contact, its receipts included, until recipients delete
+or its envelopes expire. A SEND
+beyond any of them is refused with FULL,
 never made room for by dropping an envelope younger than 7 days. An older
 one is dropped when its mailbox is next sent to or fetched from, and from
 every mailbox when a SEND to a mailbox that is not full would pass the
-relay-wide cap (at most once a minute), so envelopes for keys nobody reads
-hold that cap at most about a minute past their 7 days (tracker R-54);
+relay-wide cap or what its sender may hold (at most once a minute), so
+envelopes for keys nobody reads
+hold those caps at most about a minute past their 7 days (tracker R-54);
 until then they do. The capacity can be set lower (`--max-mailbox N`,
 `RelayConfig::max_mailbox`), never higher: 4096 is what one round's scan
 covers (`MAX_SCAN_ENVELOPES`), and `serve` refuses 0 or more than 4096 with
@@ -510,6 +549,61 @@ at most as many mailboxes as envelopes stored, not as keys ever sent to
 (tracker R-60). The relay-wide cap bounds that number: every envelope counts
 its cost, also an empty one, which V1 stores, and every mailbox counts its
 own.
+
+With `--db`, when an envelope is deleted or expires, SQLite's
+`secure_delete` overwrites its row in the database file, and the
+write-ahead log, which still holds the pages written when the envelope was
+stored, is checkpointed and cut to nothing before the deletion is answered,
+and once more at a start (a relay that was killed leaves its log as it
+was). Before this, `secure_delete` alone left such an envelope in the log
+until SQLite wrote over it. What remains:
+
+- The database file can still hold a copy. SQLite keeps what it moved
+  within a page in that page's unused space, which `secure_delete` does not
+  overwrite, until it uses the space again: the review of this change found
+  whole deleted envelopes of 150 bytes in `relay.db` after their DELETE was
+  answered, in 16 of 29 looks at a file under random SENDs and DELETEs (not
+  with envelopes of 60 bytes, or of 300 to 2500). Rewriting the file
+  (`VACUUM`) would remove them; not done.
+- The log is cut, not overwritten: the blocks it had are free space of the
+  file system, which may keep their bytes until it uses them again.
+- A cut does not wait for another connection that reads the file (a
+  backup, a `sqlite3` shell): every request would wait with it, under the
+  relay's one lock. Then, and on any other error, the relay says so on
+  stderr, the deletion stands, the log keeps what it held, and the cut is
+  tried again a minute later at the earliest, by the next deletion, expiry
+  or request for a mailbox that holds an envelope.
+
+So this narrows what a reader of the disk finds; it does not replace an
+encrypted disk (`docs/RELAY-DEPLOY.md`, section 1).
+
+**Bundles.** The relay keeps one bundle per owner key, up to 2048 bytes
+(`MAX_BUNDLE`), and all bundles together at most 256 MiB
+(`RelayConfig::max_bundle_bytes`, `--max-bundle-bytes`; tracker R-43),
+counting for each its bytes and 768 more (`BUNDLE_COST`, as the costs
+above). A bundle has no lifetime of its own. A PUT_BUNDLE that would pass
+the cap is still stored, and the bundles put longest ago are dropped for it,
+from memory and in the same commit from the database; putting the stored
+bundle again, which every round of a device does (section 6), counts as a
+put. So a device that has been away longest loses its bundle first: until
+it syncs again, GET_BUNDLE for it answers
+NOT_FOUND and nobody can start a conversation with it (the sender's device
+keeps the text and tries again each round). The bundle of a device that
+syncs is put back by its next round at the latest. The relay does not refuse the
+new bundle instead, because a device publishes its bundle first in every
+round and ends the round on a refusal: a full store would then stop every
+device. On V2 a PUT_BUNDLE needs AUTH as its owner, but any key can
+authenticate as itself, so whoever makes keys can still push out the
+bundles of devices that are away: about 95,000 puts of the largest size
+replace the whole default store, each on a connection of its own (one AUTH
+per connection), and done between two rounds of a device that syncs they
+push its bundle out too, until its next round. Which bundles are gone also
+tells whoever does this, by GET_BUNDLE, the order in which their owners
+last put one, also a put of an unchanged bundle: more than "when it
+changes" (section 3). The order is kept in memory only: after a restart it is
+the order the bundles were first stored in, until their owners put them
+again. A start with a lower cap than the file's bundles need drops the
+first stored.
 
 **Delivery does not depend on retention.** The sender keeps every text until
 the recipient's receipt arrives, and sends it again after
@@ -2387,6 +2481,11 @@ entry per logical message, never written by the ratchet.
 | how long a connection may hold its place: a TLS hello and a request sent a byte at a time are cut off at the deadline of the whole step, a V2 connection without a valid AUTH (asking for bundles, idle, or refused) at `auth_timeout`, one that stops asking after AUTH at `request_timeout`; one that goes on asking is served past both | `relay` `v2_tests::a_trickled_handshake_is_closed_at_the_deadline`, `v2_tests::a_connection_without_auth_is_closed_at_its_deadline`, `v2_tests::an_authenticated_connection_is_closed_when_a_request_takes_too_long`, `tests::a_trickled_request_is_closed_at_its_deadline`, `server::tests::a_connection_reads_and_writes_only_until_its_deadline` | runtime, local relay over TCP and TLS, scaled times |
 | a DELETE of 4096 numbers is handled, one of 4097 refused with TOO_LARGE, deleting nothing from memory or the database | `relay` `server::tests::a_delete_names_at_most_as_many_envelopes_as_a_mailbox_holds`, `tests::a_v1_relay_takes_long_frames_from_a_fresh_connection` | unit; runtime, local relay over TCP |
 | relay-wide expiry (tracker R-54): when a SEND to a mailbox that is not full would pass the relay-wide cap, the envelopes past the TTL of every mailbox are dropped, with their bytes and their rows in the database, and the SEND is stored; no sweep below or at the cap or for a SEND to a full mailbox; at most one sweep per minute, also when it finds nothing expired; a restart does not load the dropped envelopes again | `relay` `server::tests::at_the_cap_expired_envelopes_of_every_mailbox_are_dropped`, `server::tests::the_sweep_runs_at_most_once_per_interval`, `server::tests::a_sweep_that_finds_nothing_expired_still_uses_the_interval`, `tests::expired_envelopes_nobody_reads_free_the_relay_wide_cap`, `disk::tests::delete_rows_deletes_exactly_the_named_rows` | unit; runtime, local relay over TCP |
+| what one sender may hold on a V2 relay (tracker R-54): its stored envelopes count their bytes and both costs each, whatever mailboxes they are in; past the cap a SEND of new bytes is FULL for that sender only, adds no mailbox and counts no sender, while bytes already stored are answered OK; a DELETE or an expiry gives the room back, and a sender whose last envelope went is no longer held; at the cap the expired envelopes of every mailbox are dropped first; the relay-wide cap counts each sender that holds an envelope; a V1 relay counts none; over TLS with a database, the cap holds across recipients and a restart | `relay` `server::tests::a_sender_holds_no_more_than_its_cap_whatever_the_recipients`, `server::tests::a_senders_envelope_counts_its_bytes_and_both_costs`, `server::tests::at_a_senders_cap_its_expired_envelopes_are_dropped`, `server::tests::an_expired_envelope_no_longer_counts_for_its_sender`, `server::tests::the_cap_counts_each_sender_that_holds_an_envelope`, `server::tests::without_authenticated_senders_no_sender_is_counted`, `v2_tests::a_senders_cap_holds_across_recipients_and_a_restart` | unit; runtime, local relay over TLS |
+| the bundles together stay under their cap (tracker R-43): a PUT_BUNDLE past it is stored and the bundles put longest ago are dropped, as many as it takes and never the putter's own; putting the stored bundle again counts as a put; a replaced bundle counts once; a dropped bundle leaves the database in the same commit, a restart loads the rest in the order first stored, and a start with a lower cap drops the first stored; the memory stored bundles take is no more than is counted for them | `relay` `server::tests::past_the_bundle_cap_the_bundles_put_longest_ago_go`, `server::tests::a_larger_bundle_of_the_owner_put_longest_ago_drops_anothers`, `server::tests::dropped_bundles_leave_the_database_and_a_lower_cap_drops_at_the_start`, `server::tests::a_put_that_cannot_be_stored_drops_no_bundle`, `server::tests::the_maps_of_senders_and_bundles_give_back_room`, `disk::tests::bundles_are_dropped_with_the_put_and_loaded_in_the_order_stored`, `tests/memory.rs` | unit; a debug build on Linux x86-64, allocator bytes |
+| a cap for one sender, for the bundles or for all mailboxes that could not hold one of the largest size starts nothing, in the library and in the binary, which names the setting | `relay` `server::tests::caps_too_small_for_one_envelope_or_one_bundle_are_refused`, `tests/binary.rs` `caps_below_their_least_values_are_refused_by_name` | unit; the binary run on loopback |
+| connections are counted per IPv4 address, also one that arrives IPv4-mapped, and per IPv6 /64: addresses of one /64 share the limit, another /64 has its own | `relay` `server::tests::a_connection_counts_under_its_ipv4_address_or_its_ipv6_network`, `server::tests::the_addresses_of_one_ipv6_network_share_the_address_limit` | unit (the counting; no IPv6 connection is made) |
+| with a database, the write-ahead log holds nothing of an envelope once its DELETE is answered, once it expired in a mailbox that was fetched from and once the relay-wide sweep dropped it, while one still stored stays; before the log is cut it still holds a deleted envelope; a deletion that names nothing stored cuts nothing; a start takes expired envelopes, and what a killed relay had deleted, out of a log left behind; a cut that another reader of the file blocks fails at once, leaves the deletion standing and is tried again only later | `relay` `server::tests::a_deleted_or_expired_envelope_is_cut_from_the_log`, `disk::tests::a_deleted_envelope_is_cut_from_the_log`, `disk::tests::a_deletion_of_nothing_does_not_cut_the_log`, `disk::tests::loading_and_a_cut_take_expired_and_deleted_envelopes_out_of_a_log_left_behind`, `server::tests::a_start_cuts_the_log_a_killed_relay_left`, `disk::tests::a_cut_another_reader_blocks_fails_at_once_and_is_tried_again_later` | unit, on files of a few rows (the files' bytes are searched; the disk's free blocks are not; a larger database file can keep copies, section 3) |
 | before a V2 connection's AUTH is accepted (none, or a refused one), a frame longer than AUTH's 65 bytes is read at most 4 KiB at a time, not whole: the largest SEND, PUT_BUNDLE and DELETE are answered as when they were read whole (UNAUTHORIZED, or BAD_REQUEST for a frame that does not decode), the next request is read where it starts, the one AUTH is still accepted, and after it the same SEND is read whole and stored; a frame announcing more than 1 MiB closes the connection unanswered, before AUTH, after it and on V1; a V1 connection reads every frame whole; the app's first contact, bundle and largest text work both ways over V2 (tracker R-59) | `relay` `server::tests::without_a_valid_auth_a_long_frame_is_refused_unread`, `server::tests::a_frame_refused_unread_gets_the_answer_it_got_when_read_whole`, `server::tests::a_frame_announcing_more_than_max_frame_closes_the_connection`, `server::tests::after_a_valid_auth_long_frames_are_read_whole_and_handled`, `server::tests::a_v1_connection_reads_every_frame_whole`, `server::tests::the_frame_limit_before_auth_is_the_length_of_auth`, `v2_tests::long_frames_before_auth_are_refused_and_the_connection_goes_on`, `tests::a_v1_relay_takes_long_frames_from_a_fresh_connection`; `mobile-ffi` `tests::relay_v2::the_app_works_with_the_frame_limit_before_auth` | unit; runtime, local relay over TCP and TLS |
 | the V2 relay stores a SEND only from a connection authenticated as the envelope's sender: none without AUTH, none naming another key or too short to name one, none after a wrong AUTH, and a refused SEND is answered UNAUTHORIZED, not FULL (tracker R-9) | `relay` `v2_tests::a_send_is_stored_only_for_an_envelope_naming_the_authenticated_owner`, `v2_tests::without_auth_only_get_bundle_is_answered` | runtime, local V2 relay over TLS |
 | the app over a V2 relay: first contact, texts both ways, receipts; neither a connection without AUTH nor a third device (as itself, or claiming the owner's key) can read, delete or publish another device's mailbox or bundle (the reading half of R-9; how full a mailbox is stays visible); a forged message or handshake naming a pinned contact is refused by the relay, with or without the forger's own AUTH, and only the forger's own envelope is stored (R-9); a wrong TLS pin, a refused AUTH, a low-order auth key and a malformed connection string end the round with a network error and change nothing on the relay; a malformed V2 string is never tried as V1 | `tests::relay_v2` | runtime, local V2 relay over TLS |

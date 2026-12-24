@@ -124,6 +124,21 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 - The database (`relay.db`, with its `-wal` and `-shm` files) holds only
   undelivered envelopes and bundles; losing it delays delivery (senders
   retransmit) but loses no message. A backup is optional.
+- When a phone deletes an envelope, or the relay drops one past its
+  lifetime, its row in `relay.db` is overwritten and `relay.db-wal` is cut
+  to nothing before the deletion is answered; a `-wal` file left by a relay
+  that was killed is cut when the relay next starts. That narrows what the
+  disk holds, and does not empty it: `relay.db` can keep a stray copy of a
+  deleted envelope in unused space until SQLite reuses it, and the `-wal`
+  file is cut, not overwritten, so the disk's free space may still hold
+  such bytes. That is what the full-disk encryption of section 1 is for. A
+  backup or a snapshot of the files keeps whatever they held when it was
+  taken.
+- While another program reads `relay.db` (a backup tool, an open `sqlite3`
+  shell), the relay cannot cut the `-wal` file. It does not wait: it writes
+  "deleted envelopes may still be in the write-ahead log" to the journal,
+  goes on serving, and tries again a minute later at the earliest. Keep
+  such reads short.
 - A database belongs to one kind of relay. One a relay with `--keys` has
   served is refused by a relay started without them. One a relay without
   `--keys` has stored anything in (an envelope, even one deleted or expired
@@ -142,12 +157,34 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 
 ## 8. Limits to know
 
-- One thread per connection; at most 1024 connections, 32 per IP address
+- One thread per connection; at most 1024 connections, 32 per address
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
   mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
-  envelope's bytes and 640 more, and 1792 for each mailbox that holds one,
+  envelope's bytes and 640 more, 1792 for each mailbox that holds one and
+  448 for each sender that has one stored,
   about what they take in memory; so it holds fewer small envelopes than
   their bytes alone suggest. No rate limit on SENDs beyond those caps.
+- "Per address" means per IPv4 address, or per IPv6 /64 network (a host is
+  given at least a /64 and can use any address in it). Phones behind one
+  shared IPv4 address (a mobile carrier's, an office's) share its 32; raise
+  `--max-connections-per-address` if they are refused. A relay reached only
+  through a forwarder on its own host (an onion service, a local proxy)
+  sees every phone as one local address: there the limit has to be as high
+  as `--max-connections`, and no longer tells clients apart. This guide
+  does not cover such a setup. A host that was given more than a /64 (a
+  /56 or a /48 is common) can still take all 1024 places, from 32 of its
+  networks.
+- One sender's stored envelopes count at most 64 MiB (`--max-sender-bytes`):
+  each one its bytes and 2432 more. A phone past it is answered as if the
+  recipient's mailbox were full, keeps its texts and tries again later.
+  If you lower `--max-total-bytes` to 64 MiB or less, lower this with it,
+  or one key can fill the relay.
+- All bundles (the keys a phone publishes so that others can start a
+  conversation with it) take at most 256 MiB (`--max-bundle-bytes`), each
+  its bytes and 768 more: about 95,000 of the largest. Past that, the
+  bundles put longest ago are dropped; a phone publishes its bundle again in
+  every round, so only phones that have been away longest lose theirs, and
+  nobody can start a conversation with such a phone until it is back.
 - A connection that has not logged in (AUTH) is closed 60 s after its TLS
   handshake. One that has is closed when it sends nothing for 60 s, and when
   a request is not finished 120 s after the one before it. That does not
@@ -162,11 +199,15 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
   `Restart=on-failure` starts it again from the database.
 - Anyone with the connection string can fill the 1 GiB with keys made for
   the purpose, and since the costs count, with far less traffic than 1 GiB:
-  about 430,000 of the smallest envelopes, each to a key of its own. The
+  about 430,000 of the smallest envelopes, each to a key of its own. One
+  sender key holds at most 64 MiB of it, so that takes at least sixteen
+  sender keys, each on connections of its own; keys cost nothing. The
   relay then refuses every new envelope until those are 7
   days old; after that a refused SEND drops them (the relay looks at most
-  once a minute). A restart does not clear them when `--db` is set. Denial
-  of service is not prevented (tracker R-54).
+  once a minute). A restart does not clear them when `--db` is set. The
+  same person can push the bundles of phones that are away out of the
+  256 MiB by publishing bundles for keys made for the purpose. Denial
+  of service is not prevented (tracker R-54, R-43).
 - While the 1 GiB is full, each such look pauses every request for a time
   that grows with the envelopes stored (under a second per million
   envelopes in one test). Deleting 500,000 expired envelopes at once grew
@@ -230,7 +271,9 @@ What a longer lifetime means:
 - **The limits fill sooner.** Envelopes stay longer, so more of them wait at
   once: for phones that stay offline, and for keys nobody reads. A mailbox
   holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
-  at most `--max-total-bytes` (1 GiB by default, section 8). When either is
+  at most `--max-total-bytes` (1 GiB by default, section 8), of which one
+  sender's envelopes count at most `--max-sender-bytes` (64 MiB by
+  default). When any of them is
   reached, new envelopes are refused (FULL); the sender's phone keeps the text and
   tries again after a wait that grows. Whoever fills the relay-wide cap on
   purpose (section 8) holds it for the whole lifetime, not 7 days.

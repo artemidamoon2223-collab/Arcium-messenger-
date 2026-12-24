@@ -1,6 +1,6 @@
 //! `arcium-relay keygen --out FILE --address HOST:PORT`
 //!
-//! `arcium-relay --listen HOST:PORT (--keys FILE | --insecure-dev-only) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]`
+//! `arcium-relay --listen HOST:PORT (--keys FILE | --insecure-dev-only) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-sender-bytes N] [--max-bundle-bytes N] [--max-connections N] [--max-connections-per-address N]`
 //!
 //! `keygen` makes the relay's keys (an Ed25519 TLS key and an X25519 auth
 //! key), writes both secrets to a new FILE readable by its owner only (mode
@@ -21,10 +21,17 @@
 //! other value is refused. `--db FILE` keeps mailboxes and bundles in that
 //! SQLite file across restarts (created if missing); without it nothing is
 //! persisted. `--max-connections N` (default 1024) and
-//! `--max-connections-per-address N` (default 32) cap open connections; one
+//! `--max-connections-per-address N` (default 32) cap open connections, in
+//! all and from one address (an IPv4 address, or an IPv6 /64 network); one
 //! beyond either is closed at once. `--max-total-bytes N` caps what all mailboxes
-//! together take: each envelope's bytes and 640 more, and 1792 for each
-//! mailbox that holds one (default 1 GiB, at least 67968).
+//! together take: each envelope's bytes and 640 more, 1792 for each
+//! mailbox that holds one, and with `--keys` 448 for each sender that has
+//! one stored (default 1 GiB, at least 68416). `--max-sender-bytes N` caps,
+//! with `--keys`, what the stored envelopes of one sender count: each one's
+//! bytes and 2432 more (default 64 MiB, at least 67968). `--max-bundle-bytes
+//! N` caps what all bundles together take: each one's bytes and 768 more
+//! (default 256 MiB, at least 2816); past it the bundles put longest ago are
+//! dropped.
 //!
 //! Runs the untrusted store-and-forward relay until killed, or until it can
 //! no longer accept connections: then it exits with code 1, so that a service
@@ -40,7 +47,10 @@ use std::time::Duration;
 use relay::address::RelayAddress;
 use relay::auth::RelayKeys;
 use relay::protocol::DEFAULT_MAX_MAILBOX;
-use relay::server::{serve, serve_v2, RelayConfig, ENVELOPE_COST, MAILBOX_COST, MIN_TOTAL_BYTES};
+use relay::server::{
+    serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, MAILBOX_COST, MIN_BUNDLE_BYTES, MIN_SENDER_BYTES,
+    MIN_TOTAL_BYTES, SENDER_COST,
+};
 
 /// Without this flag (or `--keys`) the relay does not start: the only way to
 /// serve `RELAY_PROTOCOL_V1`.
@@ -75,6 +85,14 @@ fn main() -> ExitCode {
             "--max-total-bytes" => {
                 config.max_total_bytes =
                     value().parse().unwrap_or_else(|_| usage("--max-total-bytes"))
+            }
+            "--max-sender-bytes" => {
+                config.max_sender_bytes =
+                    value().parse().unwrap_or_else(|_| usage("--max-sender-bytes"))
+            }
+            "--max-bundle-bytes" => {
+                config.max_bundle_bytes =
+                    value().parse().unwrap_or_else(|_| usage("--max-bundle-bytes"))
             }
             "--max-connections" => {
                 config.max_connections =
@@ -191,15 +209,18 @@ fn usage(bad: &str) -> ! {
     eprintln!(
         "arcium-relay: bad argument {bad}\n\
          usage: arcium-relay keygen --out FILE --address HOST:PORT\n\
-         \x20      arcium-relay --listen HOST:PORT (--keys FILE | {INSECURE_FLAG}) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-connections N] [--max-connections-per-address N]\n\
+         \x20      arcium-relay --listen HOST:PORT (--keys FILE | {INSECURE_FLAG}) [--db FILE] [--log] [--canary TEXT] [--ttl-secs N] [--max-mailbox N] [--max-total-bytes N] [--max-sender-bytes N] [--max-bundle-bytes N] [--max-connections N] [--max-connections-per-address N]\n\
          keygen           write new relay keys to FILE (mode 0600, never over a file) and print the connection string for HOST:PORT\n\
          --keys FILE      serve RELAY_PROTOCOL_V2 (TLS, authenticated mailboxes) with these keys\n\
          {INSECURE_FLAG}  serve RELAY_PROTOCOL_V1 instead: no TLS, no authentication, anyone who reaches the port reads and deletes any mailbox; development and tests only\n\
          \x20                one of the two is required\n\
          --db FILE        keep mailboxes and bundles in this SQLite file across restarts\n\
          --max-mailbox N  envelopes per mailbox, 1 to {DEFAULT_MAX_MAILBOX} (default {DEFAULT_MAX_MAILBOX})\n\
-         --max-total-bytes N  bytes of all mailboxes together: each envelope's and {ENVELOPE_COST} more, and {MAILBOX_COST} per mailbox in use (default 1 GiB, at least {MIN_TOTAL_BYTES})\n\
-         --max-connections N, --max-connections-per-address N  open connections in all (default 1024) and per IP (default 32)"
+         --max-total-bytes N  bytes of all mailboxes together: each envelope's and {ENVELOPE_COST} more, {MAILBOX_COST} per mailbox in use, and with --keys {SENDER_COST} per sender with one stored (default 1 GiB, at least {MIN_TOTAL_BYTES})\n\
+         --max-sender-bytes N  with --keys, bytes the stored envelopes of one sender count: each one's and {} more (default 64 MiB, at least {MIN_SENDER_BYTES})\n\
+         --max-bundle-bytes N  bytes of all bundles together: each one's and {BUNDLE_COST} more (default 256 MiB, at least {MIN_BUNDLE_BYTES}); past it the bundles put longest ago are dropped\n\
+         --max-connections N, --max-connections-per-address N  open connections in all (default 1024) and per address: an IPv4 address or an IPv6 /64 (default 32)",
+        ENVELOPE_COST + MAILBOX_COST
     );
     std::process::exit(2);
 }

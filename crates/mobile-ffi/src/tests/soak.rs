@@ -51,7 +51,8 @@
 //! leaves out: the far-skip wait reads the real clock (`this_millis`), so
 //! clock jumps do not move it; the refusal limiter (at most one refusal to a
 //! contact per `REFUSAL_INTERVAL`) reads the real clock too, so the calm lifts
-//! it once per interval of its own clock ([`World::refusal_wait`]); a death
+//! it once per interval of its own clock ([`World::refusal_wait`]), and with
+//! it the restart limiter (`RESTART_INTERVAL`), which reads it as well; a death
 //! inside one store transaction, or at a point of the durable layer
 //! (`core-protocol`'s crash points are compiled into that crate's own tests
 //! only), is not reachable from here; an entry's
@@ -97,7 +98,7 @@
 use super::net_harness::*;
 use super::*;
 use crate::network::chat::{ChatEntry, ChatEntryState as S, ChatSessionState};
-use crate::network::{SyncReport, REFUSAL_INTERVAL};
+use crate::network::{SyncReport, REFUSAL_INTERVAL, RESTART_INTERVAL};
 use relay::protocol::{read_frame, write_frame, ErrorCode, Response};
 use relay::server::{serve, RelayConfig, RelayHandle};
 use std::collections::{BTreeMap, HashSet};
@@ -1366,14 +1367,20 @@ impl World {
     /// at once goes out in a later round, and the next lift can then come
     /// less than an interval after that send, which a real phone would not
     /// allow; it changes when a refusal leaves, not whether one does.
+    ///
+    /// The restart limiter (`NetworkMessenger::restart_due`, at most one
+    /// restart accepted from a contact per [`RESTART_INTERVAL`], the same ten
+    /// minutes, in real time too) is lifted with it, for the same reason.
     fn refusal_wait(&mut self) {
         let passed = self.elapsed >= self.refusal_due;
         if passed {
             self.refusal_due = self.elapsed + REFUSAL_INTERVAL.as_secs();
         }
+        const { assert!(REFUSAL_INTERVAL.as_secs() == RESTART_INTERVAL.as_secs()) };
         let interval = if passed { Duration::ZERO } else { REFUSAL_INTERVAL };
         for p in &self.phones {
             p.dev().net.set_refusal_interval(interval);
+            p.dev().net.set_restart_interval(interval);
         }
     }
 

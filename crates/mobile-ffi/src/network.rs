@@ -270,6 +270,11 @@ pub struct NetworkMessenger {
     /// In memory only: lost with the process, it is seen again at a later
     /// offer.
     overdue_seen: Mutex<HashSet<u64>>,
+    /// When each contact last replaced its session here or withdrew it, and
+    /// whether this device must start the next one
+    /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
+    /// new process has seen none yet. Goes with the contact.
+    restarts: Mutex<HashMap<[u8; 32], (Instant, bool)>>,
     /// Per session, messages that arrived after their key was gone (R-21),
     /// collected during a round and named to the peer in GONE messages at
     /// its end ([`Self::commit_gone`]). In memory only, and emptied after
@@ -343,6 +348,9 @@ struct Limits {
     /// How long a mailbox page may be worked through once the round's budget
     /// is spent, counted from when the page was read.
     page_grace: Duration,
+    /// Least time between two restarts of the session accepted from one
+    /// contact.
+    restart_interval: Duration,
 }
 
 impl Default for Limits {
@@ -353,12 +361,17 @@ impl Default for Limits {
             retransmit_cap: RETRANSMIT_CAP,
             far_skip_wait: FAR_SKIP_WAIT,
             page_grace: PAGE_GRACE,
+            restart_interval: RESTART_INTERVAL,
         }
     }
 }
 
 /// Least time between two refusals to one contact.
 pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Least time between two restarts of the session accepted from one contact
+/// ([`NetworkMessenger::restart_due`]).
+pub(crate) const RESTART_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// Time one sync round may spend on relay requests (L2). Checked before every
 /// page of a mailbox pass after its first and before every send. Each pass
@@ -844,6 +857,7 @@ impl NetworkMessenger {
             refused: Mutex::new(HashMap::new()),
             refusals: Mutex::new(Refusals::default()),
             overdue_seen: Mutex::new(HashSet::new()),
+            restarts: Mutex::new(HashMap::new()),
             gone: Mutex::new(HashMap::new()),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
@@ -999,6 +1013,20 @@ impl NetworkMessenger {
             retransmit_cap,
             ..*limits
         };
+    }
+
+    /// Test aid: the least time between two restarts accepted from one
+    /// contact ([`RESTART_INTERVAL`] otherwise).
+    #[cfg(test)]
+    pub(crate) fn set_restart_interval(&self, interval: Duration) {
+        self.limits.lock().expect("limits").restart_interval = interval;
+    }
+
+    /// Test aid: the least time between two restarts accepted from one
+    /// contact.
+    #[cfg(test)]
+    pub(crate) fn restart_interval(&self) -> Duration {
+        self.limits().restart_interval
     }
 
     /// Test aid: the time a page may be worked through past the budget

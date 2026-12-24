@@ -1242,7 +1242,8 @@ impl NetworkMessenger {
     /// (`sync_conversations`) starts a new session from the contact's current
     /// bundle, also with no text queued. The contact replaces its own copy of
     /// the old session once this device's first message under the new one
-    /// authenticates there. Until then texts sent here go out on the new
+    /// authenticates there, which it accepts at most once in ten minutes
+    /// (`RESTART_INTERVAL`). Until then texts sent here go out on the new
     /// session and wait for it, and what the contact sends under the old
     /// session cannot be read here: the contact's texts read `NotDelivered`
     /// there once it replaces the session. Texts marked `NotDelivered` are
@@ -1371,6 +1372,7 @@ impl NetworkMessenger {
         // id: its entries for this contact are never consulted again, and
         // the next round drops them (`prune_sent`).
         self.refused.lock().expect("refused").remove(&key);
+        self.restarts.lock().expect("restarts").remove(&key);
         // A new session with this contact has the same handle; its stored
         // waits went with the rest. (Not those of another contact's session
         // under the handle.)

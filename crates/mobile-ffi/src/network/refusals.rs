@@ -249,7 +249,13 @@ impl NetworkMessenger {
             report.dropped += 1;
             return Ok(());
         }
-        self.accept_withdrawal(peer, handle)
+        // A first message of the contact may follow at once: the two together
+        // are its one restart of the interval. If it had that one already,
+        // none makes a session until the interval is over.
+        let had_one = !self.restart_due(peer);
+        self.accept_withdrawal(peer, handle)?;
+        self.note_restart(*peer, had_one);
+        Ok(())
     }
 
     /// Acts on a refusal from the pinned contact `peer`. It counts only if

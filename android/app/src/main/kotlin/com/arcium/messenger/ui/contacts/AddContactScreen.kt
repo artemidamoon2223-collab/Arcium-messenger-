@@ -142,7 +142,6 @@ fun AddContactScreen(
                 )
             }
             // The card, its fingerprint and the confirmation: whom to trust.
-            RefuseCoveredTouches()
             state.error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("addError"))
             }

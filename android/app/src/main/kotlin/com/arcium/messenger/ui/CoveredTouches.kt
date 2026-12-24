@@ -97,7 +97,7 @@ internal fun usesPartialMark(dialog: Boolean, sdk: Int): Boolean = dialog || sdk
  */
 internal fun isCovered(flags: Int, partial: Boolean): Boolean {
     val marks = MotionEvent.FLAG_WINDOW_IS_OBSCURED or
-        if (partial) MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED else 0
+        0
     return flags and marks != 0
 }
 

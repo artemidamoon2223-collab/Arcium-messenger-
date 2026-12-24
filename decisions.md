@@ -3099,3 +3099,8 @@ D-510 2026-12-24 OWNER + AGENT (session `013Fd9vzZ4YuDGkN91aqXKhe`, "Arcium 1.37
 - Owner, in this chat: «Мереж 402» (a slip for «Мерж 402», the only merge the Builder had asked about). Fresh read before it: head `6044d952be446d47874caf2d7173260d9c930eb2`, all 6 check runs success (the 6 required), `mergeable_state` clean, no comments or reviews, base = `main` `139de63`. Marked ready, merged with a merge commit pinned to the head.
 - `main` = `52e7ec44bdb0f0ded5a0fbdd0f16bcc30e145f68`, parents `139de63`, `6044d95`; its tree equals the head's; 1 file. Branch kept.
 - Next: «Мерж 403», then #404 (D-509).
+
+D-511 2026-12-24 OWNER + AGENT (session `013Fd9vzZ4YuDGkN91aqXKhe`, "Arcium 1.37") — PR #403 merged (Android); «Мерж 404» given, #404 updated, its CI running
+- Owner, in this chat: «Мерж 403», then «Мерж 404». #403 had been updated by GitHub's merge of `main` and nothing else: head `0a1b1a78b6df9a65de93e6e81e3615c60910b96d`. `build` failed once (HTTP 429 from Maven Central, before any test) and succeeded when its failed job was run again; then all 10 check runs success, `mergeable_state` clean. Merged with a merge commit pinned to the head.
+- `main` = `f851af96442b61447d018a8c5e030776c03772ae`, parents `52e7ec4`, `0a1b1a7`; its tree equals the head's; 12 files. Branch kept.
+- #404: GitHub's merge of `main` (`fdd0d5d`), then `e15e3c7`: the one test line told to the Owner before «Мерж 404» (D-509), nothing else. Told to the Owner: it is merged on that word once every check is green; anything more than that line, or a red check, comes back to the Owner first.

@@ -13,7 +13,20 @@
 //! Stored as received: envelopes are end-to-end encrypted by the endpoints;
 //! their recipient keys, sizes and arrival times are not. Encrypting the disk
 //! is left to the host. The file (and SQLite's `-wal` and `-shm` beside it) is
-//! readable by its owner only, and `secure_delete` overwrites deleted rows.
+//! readable by its owner only. When an envelope is deleted or expires,
+//! `secure_delete` overwrites its row in the database file, and the
+//! write-ahead log, which still holds the pages written when it was stored,
+//! is checkpointed and cut to nothing before the deletion is answered
+//! ([`Disk::truncate_log`]); so is a log a relay that was killed left behind,
+//! when the relay next starts. What this does not give: SQLite can keep a
+//! copy of a row in the unused part of a page it rearranged, which
+//! `secure_delete` does not reach, until it uses that space again (a review
+//! of this change found whole deleted envelopes in the database file that
+//! way); the log is cut, not overwritten, so the blocks it had are free space
+//! of the file system, which may keep their bytes; and a cut that fails (the
+//! file is being read by another process) is tried again later, not at
+//! once. A replaced or dropped bundle (public data) may stay in the log
+//! until the next cut.
 //!
 //! While the disk refuses writes (full, failing), every SEND and DELETE, and
 //! every PUT_BUNDLE that changes a bundle, is refused this way until the disk
@@ -31,7 +44,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -43,12 +56,26 @@ const SCHEMA_VERSION: i64 = 1;
 /// The relay's durable state.
 pub(crate) struct Disk {
     conn: Connection,
+    /// An envelope was deleted since the write-ahead log was last cut
+    /// ([`Disk::truncate_log`]): the log may still hold its bytes.
+    log_holds_deleted: bool,
+    /// When a cut of the log last failed, if none has succeeded since.
+    cut_failed: Option<Instant>,
 }
+
+/// How long this connection waits for another one's lock, as SQLite's
+/// default for a connection made here. Not for the cut of the log
+/// ([`Disk::truncate_log`]).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How soon at the earliest a cut of the log that failed is tried again.
+pub(crate) const CUT_RETRY: Duration = Duration::from_secs(60);
 
 /// What [`Disk::load`] found: envelopes still within the TTL, with their age.
 pub(crate) struct Loaded {
     pub next_seq: u64,
     pub envelopes: Vec<(Key, u64, Duration, Vec<u8>)>,
+    /// In the order they were first stored.
     pub bundles: Vec<(Key, Vec<u8>)>,
 }
 
@@ -127,6 +154,7 @@ impl Disk {
                 "relay database: journal mode is {mode}, not WAL"
             )));
         }
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(io_err)?;
         conn.pragma_update(None, "synchronous", "FULL").map_err(io_err)?;
         conn.pragma_update(None, "secure_delete", "ON").map_err(io_err)?;
         conn.execute_batch(
@@ -160,7 +188,11 @@ impl Disk {
                 ))
             }
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            log_holds_deleted: false,
+            cut_failed: None,
+        })
     }
 
     /// Records that a V2 relay (authenticated mailboxes) serves this file.
@@ -203,13 +235,16 @@ impl Disk {
 
     /// Everything stored, without envelopes older than `ttl` (which are
     /// deleted from the file now). `next_seq` is never below 1 or below any
-    /// stored sequence number plus one.
-    pub(crate) fn load(&self, ttl: Duration) -> io::Result<Loaded> {
+    /// stored sequence number plus one. The next [`Disk::truncate_log`] cuts
+    /// the write-ahead log whatever was deleted here: a relay that was
+    /// killed may have left one that holds envelopes deleted in its run.
+    pub(crate) fn load(&mut self, ttl: Duration) -> io::Result<Loaded> {
         let now = now_ms();
         let cutoff = now.saturating_sub(ttl.as_millis().min(u64::MAX as u128) as u64);
         self.conn
             .execute("DELETE FROM envelopes WHERE stored_at_ms < ?1", params![cutoff as i64])
             .map_err(io_err)?;
+        self.log_holds_deleted = true;
         let mut next_seq: u64 = self
             .conn
             .query_row("SELECT value FROM meta WHERE key = 'next_seq'", [], |r| r.get::<_, i64>(0))
@@ -244,7 +279,10 @@ impl Disk {
             let age = Duration::from_millis(now.saturating_sub(stored_at));
             envelopes.push((key_of(recipient)?, seq, age, bytes));
         }
-        let mut stmt = self.conn.prepare("SELECT owner, bytes FROM bundles").map_err(io_err)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT owner, bytes FROM bundles ORDER BY rowid")
+            .map_err(io_err)?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)))
             .map_err(io_err)?;
@@ -253,6 +291,7 @@ impl Disk {
             let (owner, bytes) = row.map_err(io_err)?;
             bundles.push((key_of(owner)?, bytes));
         }
+        drop(stmt);
         Ok(Loaded {
             next_seq,
             envelopes,
@@ -330,15 +369,18 @@ impl Disk {
             return Ok(());
         }
         let tx = self.conn.transaction().map_err(io_err)?;
+        let mut deleted = 0;
         {
             let mut stmt = tx
                 .prepare("DELETE FROM envelopes WHERE seq = ?1 AND recipient = ?2")
                 .map_err(io_err)?;
             for seq in seqs {
-                stmt.execute(params![*seq as i64, &recipient[..]]).map_err(io_err)?;
+                deleted += stmt.execute(params![*seq as i64, &recipient[..]]).map_err(io_err)?;
             }
         }
-        tx.commit().map_err(io_err)
+        tx.commit().map_err(io_err)?;
+        self.log_holds_deleted |= deleted > 0;
+        Ok(())
     }
 
     /// Deletes the envelopes `rows` names, each by its recipient and number,
@@ -349,27 +391,84 @@ impl Disk {
             return Ok(());
         }
         let tx = self.conn.transaction().map_err(io_err)?;
+        let mut deleted = 0;
         {
             let mut stmt = tx
                 .prepare("DELETE FROM envelopes WHERE seq = ?1 AND recipient = ?2")
                 .map_err(io_err)?;
             for (recipient, seq) in rows {
-                stmt.execute(params![*seq as i64, &recipient[..]]).map_err(io_err)?;
+                deleted += stmt.execute(params![*seq as i64, &recipient[..]]).map_err(io_err)?;
             }
         }
+        tx.commit().map_err(io_err)?;
+        self.log_holds_deleted |= deleted > 0;
+        Ok(())
+    }
+
+    /// Takes deleted envelopes out of the write-ahead log, if one was deleted
+    /// since this last succeeded: moves the log's pages into the database
+    /// file and cuts the log to nothing (`wal_checkpoint(TRUNCATE)`). Without
+    /// it the log keeps the pages written when an envelope was stored for as
+    /// long as SQLite does not write over them, however the row was deleted.
+    /// Called after every deletion and after a load.
+    ///
+    /// It does not wait for another connection that is reading the file (a
+    /// backup, a shell): every request would wait with it. Then, and on any
+    /// other error, the deletion stays committed, the log keeps what it
+    /// held, and the cut is tried again by the first call made
+    /// [`CUT_RETRY`] or more later; the calls until then do nothing and
+    /// return no error, so the failure is reported once per try.
+    pub(crate) fn truncate_log(&mut self) -> io::Result<()> {
+        if !self.log_holds_deleted || self.cut_failed.is_some_and(|at| at.elapsed() < CUT_RETRY) {
+            return Ok(());
+        }
+        self.conn.busy_timeout(Duration::ZERO).map_err(io_err)?;
+        let cut = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+        let restored = self.conn.busy_timeout(BUSY_TIMEOUT);
+        let cut = match cut {
+            Ok(0) => restored.map_err(io_err),
+            Ok(_) => Err(io::Error::other(
+                "relay database: the write-ahead log is in use by another connection and was not cut",
+            )),
+            Err(e) => Err(io_err(e)),
+        };
+        self.log_holds_deleted = cut.is_err();
+        self.cut_failed = cut.is_err().then(Instant::now);
+        cut
+    }
+
+    /// Stores (or replaces) `owner`'s bundle and deletes the bundles of
+    /// `dropped`, in one transaction.
+    pub(crate) fn put_bundle(&mut self, owner: &Key, bytes: &[u8], dropped: &[Key]) -> io::Result<()> {
+        let tx = self.conn.transaction().map_err(io_err)?;
+        tx.execute(
+            "INSERT INTO bundles (owner, bytes) VALUES (?1, ?2)
+             ON CONFLICT(owner) DO UPDATE SET bytes = excluded.bytes",
+            params![&owner[..], bytes],
+        )
+        .map_err(io_err)?;
+        Self::delete_bundles_in(&tx, dropped)?;
         tx.commit().map_err(io_err)
     }
 
-    /// Stores (or replaces) `owner`'s bundle.
-    pub(crate) fn put_bundle(&mut self, owner: &Key, bytes: &[u8]) -> io::Result<()> {
-        self.conn
-            .execute(
-                "INSERT INTO bundles (owner, bytes) VALUES (?1, ?2)
-                 ON CONFLICT(owner) DO UPDATE SET bytes = excluded.bytes",
-                params![&owner[..], bytes],
-            )
-            .map(|_| ())
-            .map_err(io_err)
+    /// Deletes the bundles of `owners`, in one transaction.
+    pub(crate) fn delete_bundles(&mut self, owners: &[Key]) -> io::Result<()> {
+        if owners.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(io_err)?;
+        Self::delete_bundles_in(&tx, owners)?;
+        tx.commit().map_err(io_err)
+    }
+
+    fn delete_bundles_in(tx: &rusqlite::Transaction<'_>, owners: &[Key]) -> io::Result<()> {
+        let mut stmt = tx.prepare("DELETE FROM bundles WHERE owner = ?1").map_err(io_err)?;
+        for owner in owners {
+            stmt.execute(params![&owner[..]]).map_err(io_err)?;
+        }
+        Ok(())
     }
 
     /// Test aid: a database that refuses every write, as a full or failing
@@ -379,7 +478,11 @@ impl Disk {
         use rusqlite::OpenFlags;
         Self::open(path)?; // create the schema first
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(io_err)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            log_holds_deleted: false,
+            cut_failed: None,
+        })
     }
 }
 
@@ -425,7 +528,7 @@ mod tests {
         assert!(disk.holds_data().unwrap(), "an envelope");
 
         let mut disk = fresh("bundle.db");
-        disk.put_bundle(&[1; 32], b"b").unwrap();
+        disk.put_bundle(&[1; 32], b"b", &[]).unwrap();
         assert!(disk.holds_data().unwrap(), "a bundle");
 
         // What is left once every envelope a relay stored is deleted.
@@ -530,6 +633,165 @@ mod tests {
         let loaded = disk.load(Duration::from_secs(60)).unwrap();
         let left: Vec<(Key, u64)> = loaded.envelopes.iter().map(|e| (e.0, e.1)).collect();
         assert_eq!(left, vec![([2; 32], 2)]);
+    }
+
+    /// How often `needle` is in the database file and in its write-ahead
+    /// log.
+    fn copies(path: &Path, needle: &[u8]) -> (usize, usize) {
+        let count = |path: PathBuf| match std::fs::read(path) {
+            Ok(bytes) => bytes.windows(needle.len()).filter(|w| *w == needle).count(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("{e}"),
+        };
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        (count(path.to_owned()), count(wal.into()))
+    }
+
+    /// Once an envelope is deleted, by its recipient or as expired, and the
+    /// log is cut as the relay does after every deletion, the log holds
+    /// nothing of it. Before the cut the log still holds its bytes:
+    /// `secure_delete` alone does not reach it. Another envelope stays. (In
+    /// a file this small the database file holds no copy either; a larger
+    /// one can keep some in unused page space, see the module
+    /// documentation.)
+    #[test]
+    fn a_deleted_envelope_is_cut_from_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let mut disk = Disk::open(&path).unwrap();
+        let (gone, kept): (&[u8], &[u8]) = (b"GONE-0123456789-GONE", b"KEPT-0123456789-KEPT");
+        let total = |needle| {
+            let (db, wal) = copies(&path, needle);
+            db + wal
+        };
+        for (n, delete) in [(1u64, 0), (2, 1), (3, 0)] {
+            disk.store_envelope(n, &[1; 32], now_ms(), gone, n + 1).unwrap();
+            disk.store_envelope(n + 10, &[2; 32], now_ms(), kept, n + 11).unwrap();
+            assert!(total(gone) > 0);
+            if delete == 0 {
+                disk.delete_envelopes(&[1; 32], &[n, 99]).unwrap();
+            } else {
+                disk.delete_rows(&[([1; 32], n), ([9; 32], 99)]).unwrap();
+            }
+            assert!(copies(&path, gone).1 > 0, "the log still holds what was stored");
+            disk.truncate_log().unwrap();
+            assert_eq!(copies(&path, gone), (0, 0));
+            assert_eq!(std::fs::metadata(dir.path().join("relay.db-wal")).unwrap().len(), 0);
+            disk.delete_envelopes(&[2; 32], &[n + 10]).unwrap();
+            disk.truncate_log().unwrap();
+            disk.store_envelope(n + 20, &[2; 32], now_ms(), kept, n + 21).unwrap();
+            assert!(total(kept) > 0);
+        }
+        let loaded = disk.load(Duration::from_secs(60)).unwrap();
+        assert_eq!(loaded.envelopes.len(), 3);
+        assert!(loaded.envelopes.iter().all(|e| e.3 == kept));
+    }
+
+    /// A deletion that names nothing stored leaves the log as it is: nothing
+    /// to take out, and no checkpoint for whoever sends such requests.
+    #[test]
+    fn a_deletion_of_nothing_does_not_cut_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let wal = dir.path().join("relay.db-wal");
+        let mut disk = Disk::open(&path).unwrap();
+        disk.store_envelope(1, &[1; 32], now_ms(), b"a", 2).unwrap();
+        let before = std::fs::metadata(&wal).unwrap().len();
+        assert!(before > 0);
+        disk.delete_envelopes(&[2; 32], &[1, 99]).unwrap();
+        disk.delete_rows(&[([2; 32], 1)]).unwrap();
+        disk.truncate_log().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
+        // A deletion of nothing after one of something does not undo it.
+        disk.delete_envelopes(&[1; 32], &[1]).unwrap();
+        disk.delete_envelopes(&[2; 32], &[1, 99]).unwrap();
+        disk.delete_rows(&[([2; 32], 1)]).unwrap();
+        disk.truncate_log().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    }
+
+    /// While another connection reads the file, the log cannot be cut. The
+    /// cut then fails at once, without waiting for that reader, and is not
+    /// tried again before [`CUT_RETRY`]; the deletion stands. Once the
+    /// reader is gone, the next try takes the deleted envelope out.
+    #[test]
+    fn a_cut_another_reader_blocks_fails_at_once_and_is_tried_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let gone: &[u8] = b"GONE-0123456789-GONE";
+        let mut disk = Disk::open(&path).unwrap();
+        disk.store_envelope(1, &[1; 32], now_ms(), gone, 2).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let seen: i64 = reader.query_row("SELECT count(*) FROM envelopes", [], |r| r.get(0)).unwrap();
+        assert_eq!(seen, 1);
+        disk.delete_envelopes(&[1; 32], &[1]).unwrap();
+        let started = Instant::now();
+        assert!(disk.truncate_log().is_err());
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(copies(&path, gone).1 > 0, "not cut");
+        let left: i64 = disk.conn.query_row("SELECT count(*) FROM envelopes", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "the deletion stands");
+        disk.truncate_log().unwrap();
+        assert!(copies(&path, gone).1 > 0, "not tried again so soon");
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        disk.truncate_log().unwrap();
+        assert!(copies(&path, gone).1 > 0, "nor now: the time has not passed");
+        disk.cut_failed = disk.cut_failed.map(|at| at.checked_sub(CUT_RETRY).expect("an older instant"));
+        disk.truncate_log().unwrap();
+        assert_eq!(copies(&path, gone), (0, 0));
+        // A cut that succeeded ends the wait: the next deletion is cut at once.
+        assert!(disk.cut_failed.is_none());
+        disk.store_envelope(2, &[1; 32], now_ms(), gone, 3).unwrap();
+        disk.delete_envelopes(&[1; 32], &[2]).unwrap();
+        disk.truncate_log().unwrap();
+        assert_eq!(copies(&path, gone), (0, 0));
+        // Other connections are waited for again, as before the cut.
+        let timeout: i64 = disk.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        assert_eq!(timeout, 5000);
+    }
+
+    /// Loading, with the cut that follows it, takes out of both files what
+    /// expired while the relay was down, and what a relay that was killed
+    /// (its log never cut) had deleted.
+    #[test]
+    fn loading_and_a_cut_take_expired_and_deleted_envelopes_out_of_a_log_left_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let (old, deleted): (&[u8], &[u8]) = (b"OLD-0123456789-OLD", b"DELETED-0123456789");
+        let mut disk = Disk::open(&path).unwrap();
+        disk.store_envelope(1, &[1; 32], now_ms() - 120_000, old, 2).unwrap();
+        disk.store_envelope(2, &[1; 32], now_ms(), deleted, 3).unwrap();
+        disk.delete_envelopes(&[1; 32], &[2]).unwrap();
+        assert!(copies(&path, old).1 > 0 && copies(&path, deleted).1 > 0);
+        // Killed: the connection is never closed, so SQLite does not
+        // checkpoint, and the log stays as it is.
+        std::mem::forget(disk);
+        let mut disk = Disk::open(&path).unwrap();
+        assert!(copies(&path, deleted).1 > 0, "still in the log the killed relay left");
+        let loaded = disk.load(Duration::from_secs(60)).unwrap();
+        assert!(loaded.envelopes.is_empty());
+        disk.truncate_log().unwrap();
+        assert_eq!(copies(&path, old), (0, 0));
+        assert_eq!(copies(&path, deleted), (0, 0));
+    }
+
+    /// A bundle is replaced, and the bundles named with it deleted, in one
+    /// commit; the rest are loaded in the order they were first stored.
+    #[test]
+    fn bundles_are_dropped_with_the_put_and_loaded_in_the_order_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut disk = Disk::open(&dir.path().join("relay.db")).unwrap();
+        for owner in [5u8, 9, 1, 3] {
+            disk.put_bundle(&[owner; 32], &[owner], &[]).unwrap();
+        }
+        disk.put_bundle(&[1; 32], b"new", &[[5; 32], [7; 32]]).unwrap();
+        disk.delete_bundles(&[[3; 32]]).unwrap();
+        disk.delete_bundles(&[]).unwrap();
+        let loaded = disk.load(Duration::from_secs(60)).unwrap();
+        assert_eq!(loaded.bundles, vec![([9; 32], vec![9]), ([1; 32], b"new".to_vec())]);
     }
 
     /// Deleting numbers that are not stored, or another recipient's, changes

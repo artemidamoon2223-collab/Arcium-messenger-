@@ -62,7 +62,9 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// Do not start a session: wait for the peer's handshake (set when this
 /// device resolved a conflict, and by the switch to version 3 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
-/// once a session the peer holds exists, and by `reset_session`; the wait
+/// once a session the peer holds exists, by `reset_session`, and by a
+/// refusal of our session read past the round's budget
+/// (`restart_after_refusal`); the wait
 /// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
 /// queued for the contact once its clock reads a day or more from when
 /// this device first saw that the contact has updated, in either direction
@@ -80,9 +82,10 @@ const FLAG_HANDSHAKE_REFUSED: u8 = 8;
 /// until they send the contact a text or reset the session themselves.
 const FLAG_PEER_RESET: u8 = 32;
 /// Start a session with the contact at the next round even with no text
-/// queued: the user reset the session (`reset_session`), or the switch to
+/// queued: the user reset the session (`reset_session`), the switch to
 /// version 3 found this device's identity key the greater
-/// ([`switch_meta_writes`]). Cleared only once a session the contact holds
+/// ([`switch_meta_writes`]), or the contact refused our session in a round
+/// whose budget was spent (`restart_after_refusal`). Cleared only once a session the contact holds
 /// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
 /// then, a start that fails and a started session the contact refuses
 /// (`restart_after_refusal`) are followed by a new start at the next round;
@@ -301,9 +304,20 @@ pub struct Conversation {
     /// (after a reset, or after texts were given up), so the app heads it
     /// "Messages are queued:" only while a text is queued.
     pub note: String,
+    /// The received texts after the last entry seen, counted up to
+    /// [`MAX_UNREAD`]: that value means "this many or more".
     pub unread: u32,
     pub last: Option<ChatEntry>,
+    /// The number of the last entry seen ([`NetworkMessenger::mark_seen`]);
+    /// 0 if none was.
+    pub seen_seq: u64,
 }
+
+/// Where [`Conversation::unread`] stops counting. An entry says only inside
+/// its encrypted record whether it was received, so each one counted is read
+/// and decrypted, and a contact decides how many there are. The Kotlin side
+/// has the same number (`MAX_UNREAD`, `ChatViewModel.kt`).
+pub(crate) const MAX_UNREAD: u32 = 100;
 
 // ── Stored records ──────────────────────────────────────────────────────────
 //
@@ -673,13 +687,30 @@ pub(super) fn set_flag(
 /// if [`FLAG_RESTART`] is set (it stays set until the contact holds a
 /// session: after a reset, and on the device that starts the first session
 /// after the switch to version 3).
+///
+/// Once the round's `budget` is spent, no connection is opened here: the
+/// start is left to the next `sync_conversations` round whose first `sync`
+/// leaves budget, by [`FLAG_RESTART`], also with no text queued. That start
+/// is tried again at each round until the contact holds a session, as with a
+/// text queued: one request for the contact per round. A start made here goes
+/// ahead also while this device waits for the contact's session
+/// ([`FLAG_ACCEPT_ONLY`], beside a session of our own only if a conflict
+/// resolution was cut off); a later round would skip such a contact, so a
+/// start left to it ends that wait.
 pub(super) fn restart_after_refusal(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
+    budget: &Budget,
     report: &mut SyncReport,
 ) -> Result<(), CoreError> {
     messenger.retire_unconfirmed_session(peer, "refusal")?;
     crash_point("refusal_after_remove");
+    if !budget.left() {
+        messenger.update_meta(peer, |m| {
+            m.flags = (m.flags & !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT)) | FLAG_RESTART;
+        })?;
+        return messenger.forget_switch_seen(peer);
+    }
     messenger.update_meta(peer, |m| m.flags &= !FLAG_CONFLICT)?;
     let started = messenger.start_session(peer.to_vec());
     crash_point("refusal_after_restart");
@@ -892,14 +923,8 @@ impl NetworkMessenger {
         let key = peer_key(&peer)?;
         let card = self.require_contact(&key)?;
         let meta = self.meta(&key)?;
-        // Only the entries after the last one seen: the cost follows what is
-        // unread, not the length of the history.
-        let after_seen = self.entries_in(&key, meta.seen_seq + 1, meta.last_seq)?;
-        let unread = after_seen.iter().filter(|e| !e.outgoing).count() as u32;
-        let last = match after_seen.last() {
-            Some(e) => Some(e.public()),
-            None => self.newest_before(&key, meta.last_seq, 1)?.pop().map(|e| e.public()),
-        };
+        let unread = self.unread(&key, &meta)?;
+        let last = self.newest_before(&key, meta.last_seq, 1)?.pop().map(|e| e.public());
         Ok(Conversation {
             peer,
             name: meta.name.clone(),
@@ -911,6 +936,7 @@ impl NetworkMessenger {
             note: meta.note.clone(),
             unread,
             last,
+            seen_seq: meta.seen_seq,
         })
     }
 
@@ -1377,7 +1403,8 @@ impl NetworkMessenger {
     /// sent by a later round's `sync`, and the report carries the budget
     /// line once. The work on local state goes on for every contact. A
     /// start that a refusal causes inside a `sync` (`restart_after_refusal`)
-    /// is not checked against the budget.
+    /// is checked against that `sync`'s budget, and left to a later round
+    /// once it has passed.
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();
         if let Err(e) = self.sync_conversations_round(&mut report) {
@@ -1811,7 +1838,8 @@ impl NetworkMessenger {
 
     /// The withdrawal to send `peer` now, if any: one is owed
     /// ([`withdrawal_key`]) and this device still waits for the contact's
-    /// session (`FLAG_ACCEPT_ONLY`, set with the record). A reset ends that
+    /// session (`FLAG_ACCEPT_ONLY`, set with the record). A reset (or a
+    /// refusal of our session read past the round's budget) ends that
     /// wait, and the notice with it: the new session's handshake replaces
     /// whatever session the contact holds (option B), while a notice the
     /// contact read first would make it start one of its own beside ours.
@@ -1876,6 +1904,23 @@ impl NetworkMessenger {
         }
         out.sort_by_key(|e| e.seq);
         Ok(out)
+    }
+
+    /// The received entries after the last one seen, up to [`MAX_UNREAD`].
+    /// Reads entry by entry and stops there: the cost follows neither the
+    /// length of the history nor what a contact piled up. (This device's own
+    /// texts among them are read as well.)
+    fn unread(&self, peer: &[u8; 32], meta: &Meta) -> Result<u32, CoreError> {
+        let mut unread = 0;
+        for seq in meta.seen_seq + 1..=meta.last_seq {
+            if unread == MAX_UNREAD {
+                break;
+            }
+            #[cfg(test)]
+            test_hooks::unread_read();
+            unread += self.entries_in(peer, seq, seq)?.iter().filter(|e| !e.outgoing).count() as u32;
+        }
+        Ok(unread)
     }
 
     /// The entries of `peer` numbered `first..=last` that exist, by key,
@@ -2356,6 +2401,17 @@ pub(crate) mod test_hooks {
         static META_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_LIFT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static AFTER_START: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static UNREAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many entries the unread count of `conversation` read on this
+    /// thread since the last call; resets the count.
+    pub(crate) fn take_unread_reads() -> usize {
+        UNREAD_READS.with(|n| n.replace(0))
+    }
+
+    pub(super) fn unread_read() {
+        UNREAD_READS.with(|n| n.set(n.get() + 1));
     }
 
     /// Runs `f` once, on this thread, in the next `sync_conversations` round

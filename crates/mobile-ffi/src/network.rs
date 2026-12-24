@@ -335,6 +335,9 @@ struct Limits {
     /// How long a session sees messages far ahead in its chain, accepting
     /// nothing, before a far skip is tried (tracker R-14).
     far_skip_wait: Duration,
+    /// How long a mailbox page may be worked through once the round's budget
+    /// is spent, counted from when the page was read.
+    page_grace: Duration,
 }
 
 impl Default for Limits {
@@ -344,6 +347,7 @@ impl Default for Limits {
             round_budget: ROUND_BUDGET,
             retransmit_cap: RETRANSMIT_CAP,
             far_skip_wait: FAR_SKIP_WAIT,
+            page_grace: PAGE_GRACE,
         }
     }
 }
@@ -353,12 +357,22 @@ pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// Time one sync round may spend on relay requests (L2). Checked before every
 /// page of a mailbox pass after its first and before every send. Each pass
-/// still reads its first page and deletes what it processed, so a round
+/// still reads its first page, works through it for at most [`PAGE_GRACE`]
+/// and deletes what it processed, so a round
 /// that ran out ends within this budget plus a few request deadlines
-/// (the request in flight, each pass's first page and deletion). A
+/// (the request in flight, each pass's first page and deletion) and those
+/// two graces, plus the work on local state after the passes. A
 /// `sync_conversations` round has one such budget as a whole: that of its
 /// first `sync` (tracker R-67, `chat.rs`).
 pub(crate) const ROUND_BUDGET: Duration = Duration::from_secs(120);
+
+/// How long a page of the mailbox may be worked through past the round's
+/// budget, from when it was read. On a slow link, where the budget goes to the
+/// requests, a round still moves on by what it gets through in that time: 256
+/// texts, a whole page, took about 2 s in a debug build on a server, and were
+/// not timed on a phone. It bounds a page whose envelopes a contact made
+/// costly.
+pub(crate) const PAGE_GRACE: Duration = Duration::from_secs(10);
 
 /// Longest wait between two retransmissions of one message or handshake
 /// (L3). The wait starts at `retransmit_after` and doubles with every send.
@@ -420,6 +434,22 @@ impl Budget {
     /// reports that it was cut short.
     fn left(&self) -> bool {
         let left = Instant::now() < self.deadline;
+        if !left {
+            self.cut.set(true);
+        }
+        left
+    }
+
+    /// Until when the page just read may be worked through: the budget's end,
+    /// or `grace` from now if that is later.
+    fn page_end(&self, grace: Duration) -> Instant {
+        self.deadline.max(Instant::now() + grace)
+    }
+
+    /// Whether the page that ends at `end` may be worked through further. A
+    /// `false` is remembered, as by [`left`](Self::left).
+    fn page_left(&self, end: Instant) -> bool {
+        let left = Instant::now() < end;
         if !left {
             self.cut.set(true);
         }
@@ -965,6 +995,13 @@ impl NetworkMessenger {
         };
     }
 
+    /// Test aid: the time a page may be worked through past the budget
+    /// ([`PAGE_GRACE`]).
+    #[cfg(test)]
+    pub(crate) fn set_page_grace(&self, grace: Duration) {
+        self.limits.lock().expect("limits").page_grace = grace;
+    }
+
     /// Test aid: drop withdrawal notices as a build before D1 does.
     #[cfg(test)]
     pub(crate) fn set_ignore_withdrawals(&self, ignore: bool) {
@@ -1292,6 +1329,35 @@ pub(crate) mod scan_hook {
         HOOK.with(|h| {
             if let Some(f) = h.borrow_mut().as_mut() {
                 f(pass, page);
+            }
+        });
+    }
+}
+
+/// Lets a test act before each envelope a pass selects is processed.
+#[cfg(test)]
+pub(crate) mod envelope_hook {
+    use super::Pass;
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(Pass)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(f: impl FnMut(Pass) + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn run(pass: Pass) {
+        HOOK.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f(pass);
             }
         });
     }

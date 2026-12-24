@@ -281,6 +281,15 @@ fn a_round_spends_at_most_two_minutes_on_relay_requests() {
     assert_eq!(messenger().limits().round_budget, ROUND_BUDGET);
 }
 
+/// The time a page gets past the budget by its number, and as a new
+/// messenger takes it.
+#[test]
+fn a_page_is_worked_through_for_at_most_ten_seconds_past_the_budget() {
+    assert_eq!(PAGE_GRACE, Duration::from_secs(10));
+    assert_eq!(Limits::default().page_grace, PAGE_GRACE);
+    assert_eq!(messenger().limits().page_grace, PAGE_GRACE);
+}
+
 /// The step of a stored last sighting by its number: 59,999 ms after the
 /// stored one a sighting is not stored, 60,000 ms after it is.
 #[test]

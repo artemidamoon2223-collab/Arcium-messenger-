@@ -200,7 +200,8 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   it sends goes out on a connection authenticated as its sender;
   `start_session` (GET_BUNDLE only) makes none. A `sync` can open a second
   connection all the same: when it accepts a contact's refusal (section 6),
-  it starts the new session at once (`restart_after_refusal`), and that
+  it starts the new session at once while the round's budget lasts
+  (`restart_after_refusal`; past it, a later round does), and that
   `start_session` opens a connection of its own, without AUTH, for the one
   GET_BUNDLE, while the round's connection stays open; one more per refusal
   accepted in the round. No envelope goes out on it. The DH is `ArciumCore::identity_dh`, which
@@ -465,10 +466,8 @@ section 3a); a round stops starting requests after 120 s, except these.
 Each pass still reads its first page, so a round that ran out moves both
 passes on, and the next round continues with what is left. Each pass still
 sends its one DELETE for what it processed, so nothing processed comes back
-as a duplicate. A session's start that an accepted refusal causes
-(`restart_after_refusal`, section 6) is not checked against the budget: its
-connection and GET_BUNDLE start whenever the refusal is read. And the
-bundle's PUT, which opens every round, is not checked either: in the second
+as a duplicate. The bundle's PUT, which opens every round, is not checked
+against the budget either: in the second
 `sync` of a conversation round, whose budget ends with that round's, it can
 start past that end (section 7).
 
@@ -1232,9 +1231,12 @@ only the first can be accepted.
   abandoned, then the session removed (S2-B2 section 6a). It clears a
   conflict flag for that contact (a genuine conflict comes back under the
   new session once the contact's first message authenticates beside it) and
-  starts a new session from the contact's current bundle at once. Texts still queued go out in the new one; texts marked
-  `NotDelivered` are not sent again (the user can send them again). If the
-  new session cannot start then (no bundle, no relay, a crash), the next
+  starts a new session from the contact's current bundle at once, or, if the
+  round's budget is spent (section 7), ends any wait for the contact's
+  session and leaves the start to a later round: each round then tries it
+  until the contact holds a session, also with no text queued. Texts still queued go out in the new one; texts marked
+  `NotDelivered` are not sent again (the user can send them again). If a
+  new session tried at once cannot start (no bundle, no relay, a crash), the next
   queued text starts it. Each step repeats safely after a crash: the refusal
   stays on the relay until the round deletes it, and once the dead session is
   gone it no longer matches. Reason 4 is acted on the same way, one restart
@@ -1378,7 +1380,10 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
 - **One round: 120 s of relay requests**, counted from when the round's
   connection is open (and authenticated, on V2). The budget is checked before every
   page of a pass after its first, and before every send. When it runs out,
-  the pass stops after the page in hand, deletes what it processed, and the
+  the pass stops after the page in hand, or within it once the page has been
+  worked on for 10 s past the budget (`PAGE_GRACE`, counted from when the
+  page was read; at least one envelope is processed), deletes what it
+  processed, and the
   round's report carries the line `round budget exhausted: the rest follows
   in the next round`. That line is not a network error (it does not start
   with `network:`): the relay was reached, and the application neither shows
@@ -1388,7 +1393,9 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   can read is worked through over several rounds; once both passes reach the
   end, rounds start from the beginning again. A round that ran out ends
   within the budget plus a few request deadlines (the request in flight, each
-  pass's first page and deletion).
+  pass's first page and deletion) and the 10 s a page gets in each pass, plus
+  the work on local state after the passes, which is not bounded by time. One
+  envelope is never interrupted.
 - **One conversation round: the same 120 s as a whole** (tracker R-67). A
   `sync_conversations` round has one budget: that of its first `sync`,
   counted from when that `sync`'s connection is open, or from the round's
@@ -1406,11 +1413,13 @@ connection may take 60 s, plus up to 120 s for Tor's first start (section 3a).
   request in flight with its connection, plus, if the second `sync` started
   before the budget ran out, that `sync`'s connection and the few request
   deadlines a cut round takes. Before, each contact that needed a session
-  could add a connection and its request deadlines of its own. Two limits
-  remain. A start that a refusal causes inside a `sync`
-  (`restart_after_refusal`, section 6) is not checked against the budget, so
-  each refusal handled in one page can still add a connection and its
-  request. And a first `sync` that uses the whole budget in every round (a
+  could add a connection and its request deadlines of its own. A start
+  that a refusal causes inside a `sync` (`restart_after_refusal`, section 6)
+  is checked against that `sync`'s budget: past it the refused session is
+  still given up, no connection is opened, and the start is left to the
+  conversation pass of a later round, also with no text queued
+  (`FLAG_RESTART`). One limit
+  remains: a first `sync` that uses the whole budget in every round (a
   long backlog, a slow link, or a mailbox kept full, section 8) holds back
   those starts and fetches for as long as it does: they are delayed, not
   lost.
@@ -2320,11 +2329,15 @@ entry per logical message, never written by the ratchet.
   adds or removes one. Rounds, sends and the giving up of a session walk it
   instead of the history. A history written before it existed has none; it
   is built once, in one transaction, from the entries. The conversation list
-  reads the last entry and the entries not yet seen, not the history.
-  Listing a store namespace (the outbox, the inbox, the contacts) is still a
-  scan of the whole SQLite table on every call (`list_keys_with_prefix`), so
-  a round keeps a cost that grows with the store's size; it no longer
-  decrypts the history.
+  reads the last entry and the entries after the last one seen (`seen_seq`),
+  and of those only until it has counted 100 received ones (`MAX_UNREAD`):
+  `unread` then means "100 or more", and the app shows "99+". The app marks a
+  conversation seen only when its window holds every unread text; at 100 it
+  tells that by `seen_seq`, not by the count.
+  Listing a store namespace (the outbox, the inbox, the contacts) searches the
+  key index by a range (`list_keys_with_prefix`), so it costs what that
+  namespace holds, not what the store does. The outbox and the inbox are one
+  namespace each for all contacts.
 - **When a round runs (the Android app).** The core runs a round only when
   it is called. The app has one loop (`MessengerService.syncLoop`, shared by
   the open app and the background service): it calls `sync_conversations`,
@@ -2387,7 +2400,7 @@ entry per logical message, never written by the ratchet.
 | one recipient's full mailbox: the round goes on for everyone else, the wait and its doubling, order of the waiting texts, a refused receipt | `tests::send_refusal` | runtime, local relay holding 8 envelopes per mailbox; waits scaled down |
 | process death at each boundary | `tests::network_crash` (child `abort()`) | process crash |
 | request deadline against a trickling relay; round budget on a slow relay with every text received once; a cut round continuing past a page of kept envelopes; backoff to the cap | `tests::net_limits`, `relay` client tests | runtime, local sockets; time scaled down in tests |
-| a `sync_conversations` round has one budget as a whole: past it, no session start, no switch-wait fetch and no second `sync`, the budget line once, nothing lost (the next rounds start the sessions and deliver every text once); a start that ends past it is the round's last relay work; a second `sync` that starts in time ends with the round's budget; over a slow relay with eight starts due, the round opens connections only for the starts its budget leaves room for (at most five, not ten); a round whose first `sync` runs out reports the budget line once; the wait for an onion connection does not use the budget up (tracker R-67); not tested: a refusal's restart inside a `sync`, which the budget does not check | `tests::net_limits::a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do`, `tests::net_limits::a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work`, `tests::net_limits::the_second_sync_of_a_round_ends_with_the_rounds_budget`, `tests::net_limits::a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts`, `tests::net_limits::a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once`, `tests::switch::past_the_round_budget_the_switch_wait_fetches_nothing`, `tests::relay_onion::the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget` | runtime, local relay; time scaled down in tests |
+| a `sync_conversations` round has one budget as a whole: past it, no session start, no switch-wait fetch and no second `sync`, the budget line once, nothing lost (the next rounds start the sessions and deliver every text once); a start that ends past it is the round's last relay work; a second `sync` that starts in time ends with the round's budget; over a slow relay with eight starts due, the round opens connections only for the starts its budget leaves room for (at most five, not ten); a round whose first `sync` runs out reports the budget line once; the wait for an onion connection does not use the budget up (tracker R-67); a refusal read past the budget gives the session up and leaves the new start to the next round; a page of costly envelopes is cut within the page and finished by the next rounds, every text once | `tests::net_limits::a_conversation_round_past_its_budget_starts_nothing_and_the_next_rounds_do`, `tests::contact_cost::a_refusal_read_past_the_budget_leaves_the_new_start_to_the_next_round`, `tests::contact_cost::a_page_of_costly_envelopes_is_cut_and_the_next_rounds_finish_it`, `tests::net_limits::a_start_that_ends_past_the_budget_is_the_rounds_last_relay_work`, `tests::net_limits::the_second_sync_of_a_round_ends_with_the_rounds_budget`, `tests::net_limits::a_slow_relay_cannot_stretch_a_conversation_round_by_its_contacts`, `tests::net_limits::a_round_that_runs_out_in_its_first_sync_reports_the_budget_line_once`, `tests::switch::past_the_round_budget_the_switch_wait_fetches_nothing`, `tests::relay_onion::the_wait_for_an_onion_connection_does_not_use_up_a_conversation_rounds_budget` | runtime, local relay; time scaled down in tests |
 | replay, reorder, malformed, forged and cross-session receipts, replayed handshake, lost receipt, a replayed receipt not answered | `tests::network` V6 tests | runtime |
 | what a device keeps after it accepts a first contact (identity, signed prekey, prekey record) does not decrypt its first message again, and the session no longer uses the signed prekey; every confirmation of an own session replaces the one-time prekey in the confirming transaction, and nothing else does, and nothing is written if a record the replacement read changed before the commit (tracker R-6) | `what_a_device_keeps_after_a_first_contact_does_not_read_it_again`, `a_one_time_prekey_read_beside_a_session_that_wins_is_replaced`, `a_confirmation_of_an_own_session_replaces_the_prekey_and_nothing_else_does`; `core_protocol` `messaging::tests::beside`; the conflict test of `tests::chat` | runtime, in process; local relay over TCP |
 | signed-prekey rotation (tracker R-6): rotation at the start of a round, before the mailbox is read; no handshake read in a round whose PUT or whose record of the relay's acceptance failed (a rotation committed before the failure stays); a handshake built before one rotation answered under the previous key, one two rotations later refused (reason 3) and made again, its text `NotDelivered`; a restart under the previous key replacing the session and one past its grace refused and made again; a rotation whose publication failed still answering the bundle the relay kept serving after any absence; a late copy of the accepted handshake not refused after rotation; a copied store replacing a session only while its signed prekey is held, and at most once (also under its previous key); a store from an older build rotated at its first round, with and without the mark of option B; process deaths after the rotation and after the PUT rotating once; the rule ((E), (T) in both clock directions for keys of different ages, an unpublished key never aging), the record (V3, V2 read, strict parsing), every one-time-prekey writer dropping the previous key, the previous key answering only with its one-time prekey (also beside a session), two instances on one database creating and rotating once while the other holds its transaction | `tests::spk_rotation`, `tests::prekey_record`, `tests::legacy_upgrade::a_v2_prekey_record_is_rotated_on_the_first_round`, `tests::network_crash::a_device_killed_around_a_rotation_rotates_once_and_answers_the_served_bundle` | runtime, local relay over TCP; real process deaths; unit; two instances on one database stand in for two processes; device clocks not tested |

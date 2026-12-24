@@ -263,11 +263,10 @@ impl EncryptedStore {
         let ns_hash = self.keys.key_name_hash(prefix);
         let mut stmt = self
             .conn
-            .prepare("SELECT ek FROM kv WHERE substr(k, 1, ?1) = ?2 ORDER BY k")?;
+            .prepare(LIST_SQL)?;
+        let (first, last) = namespace_range(&ns_hash);
         let rows: Result<Vec<Vec<u8>>, _> = stmt
-            .query_map(params![NAME_HASH_LEN as i64, ns_hash.as_slice()], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })?
+            .query_map(params![first, last], |r| r.get::<_, Vec<u8>>(0))?
             .collect();
         let mut keys: Vec<String> = rows?
             .into_iter()
@@ -449,6 +448,19 @@ impl KeyMaterial {
 // `Transaction` dereferences to `Connection`, so both paths run exactly the same
 // statements and produce exactly the same on-disk encoding — there is no second
 // encoder to drift out of step with the first.
+
+/// The rows of one namespace, by a range of the primary key: SQLite seeks to
+/// the first one in the key's index and stops after the last. An expression
+/// on `k` (as `substr(k, 1, n) = ?`) would read the whole table's index.
+const LIST_SQL: &str = "SELECT ek FROM kv WHERE k BETWEEN ?1 AND ?2 ORDER BY k";
+
+/// The least and the greatest `kv.k` in the namespace hashed to `ns_hash`:
+/// every key is that hash and one more of the same length
+/// ([`KeyMaterial::storage_key`]).
+fn namespace_range(ns_hash: &[u8; NAME_HASH_LEN]) -> (Vec<u8>, Vec<u8>) {
+    let with = |rest: u8| [&ns_hash[..], &[rest; NAME_HASH_LEN]].concat();
+    (with(0), with(0xff))
+}
 
 fn put_row(
     conn: &Connection,
@@ -821,6 +833,57 @@ mod tests {
         let mut contacts = store.list_keys_with_prefix("contact:").unwrap();
         contacts.sort();
         assert_eq!(contacts, vec!["contact:alice", "contact:bob"]);
+    }
+
+    /// Listing one namespace reads that part of the key's index only, however
+    /// many rows other namespaces have.
+    #[test]
+    fn a_listing_searches_the_key_index_and_does_not_scan_it() {
+        let s = EncryptedStore::open_in_memory([1u8; 32]).unwrap();
+        let (first, last) = namespace_range(&[7; NAME_HASH_LEN]);
+        let plan: Vec<String> = s
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {LIST_SQL}"))
+            .unwrap()
+            .query_map(params![first, last], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(plan, ["SEARCH kv USING INDEX sqlite_autoindex_kv_1 (k>? AND k<?)"]);
+    }
+
+    /// The range holds exactly the keys that begin with the namespace's
+    /// hash, also at both ends and for a hash of only 0x00 or 0xff bytes,
+    /// where the next hash up does not exist.
+    #[test]
+    fn the_range_of_a_namespace_is_every_key_that_begins_with_its_hash() {
+        let s = EncryptedStore::open_in_memory([1u8; 32]).unwrap();
+        let mut below = [7; NAME_HASH_LEN];
+        below[NAME_HASH_LEN - 1] = 6;
+        let mut above = below;
+        above[NAME_HASH_LEN - 1] = 8;
+        let hashes = [[0; NAME_HASH_LEN], below, [7; NAME_HASH_LEN], above, [0xff; NAME_HASH_LEN]];
+        for (n, ns) in hashes.iter().enumerate() {
+            for rest in [0u8, 0x80, 0xff] {
+                let k = [&ns[..], &[rest; NAME_HASH_LEN]].concat();
+                s.conn
+                    .execute("INSERT INTO kv (k, ek, v) VALUES (?1, ?2, x'')", params![k, vec![n as u8, rest]])
+                    .unwrap();
+            }
+        }
+        for (n, ns) in hashes.iter().enumerate() {
+            let (first, last) = namespace_range(ns);
+            let found: Vec<Vec<u8>> = s
+                .conn
+                .prepare(LIST_SQL)
+                .unwrap()
+                .query_map(params![first, last], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let n = n as u8;
+            assert_eq!(found, [vec![n, 0], vec![n, 0x80], vec![n, 0xff]], "{ns:?}");
+        }
     }
 
     #[test]

@@ -778,6 +778,23 @@ impl Messenger {
         Ok(out)
     }
 
+    /// The committed outgoing message `id` of the session under `handle`, if
+    /// it is still pending ([`pending_outgoing`](Self::pending_outgoing)
+    /// lists it). One record is read, however many are pending.
+    pub fn pending_outgoing_one(
+        &self,
+        store: &EncryptedStore,
+        handle: u64,
+        id: &MessageId,
+    ) -> Result<Option<OutgoingMessage>, MessagingError> {
+        let peer = self.require_peer(store, handle)?;
+        match store.get(&outbox_key(&peer, id)) {
+            Ok(bytes) => Ok(Some(decode_outbox(&Zeroizing::new(bytes))?)),
+            Err(StorageError::NotFound) => Ok(None),
+            Err(e) => Err(MessagingError::Store(e)),
+        }
+    }
+
     /// The ids of every committed outgoing message not yet acknowledged, to
     /// every peer, in no particular order. Read from the store's key names
     /// alone: no outbox record is read or decrypted, so the cost grows with

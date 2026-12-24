@@ -51,7 +51,11 @@ impl NetworkMessenger {
     /// after the cursor ends the round with an error.
     ///
     /// The first page is always read; before each later one the round's
-    /// budget is checked, and a pass it stops returns `complete: false`.
+    /// budget is checked, and a pass it stops returns `complete: false`. The
+    /// page in hand is worked through also past the budget, but for no longer
+    /// than [`Limits::page_grace`] after it was read, however much one
+    /// envelope costs; the pass then ends in the middle of the page, as cut
+    /// short, after at least one envelope it selects.
     pub(super) fn scan(
         &self,
         conn: &mut Connection,
@@ -65,6 +69,7 @@ impl NetworkMessenger {
         let mut after = from;
         let mut complete = true;
         let mut seen = 0usize;
+        let mut processed = 0usize;
         let mut delete = Vec::new();
         'pages: for page in 0..MAX_SCAN_PAGES {
             // Out of time: stop after the page in hand and delete what was
@@ -88,6 +93,7 @@ impl NetworkMessenger {
             #[cfg(test)]
             scan_hook::run(pass, page);
             let last = items.len() < MIN_PAGE;
+            let page_end = budget.page_end(self.limits().page_grace);
             for (seq, bytes) in items {
                 if seq <= after {
                     return Err(CoreError::Network {
@@ -96,6 +102,10 @@ impl NetworkMessenger {
                     });
                 }
                 if seq > until {
+                    break 'pages;
+                }
+                if processed > 0 && !budget.page_left(page_end) {
+                    complete = false;
                     break 'pages;
                 }
                 after = seq;
@@ -109,12 +119,15 @@ impl NetworkMessenger {
                     Some(Envelope::Handshake { .. } | Envelope::UnsupportedHandshake { .. })
                 );
                 if handshake == (pass == Pass::Handshakes) {
+                    processed += 1;
+                    #[cfg(test)]
+                    envelope_hook::run(pass);
                     let fate = match env {
                         None => {
                             report.dropped += 1;
                             Fate::Delete
                         }
-                        Some(env) => self.process(env, report)?,
+                        Some(env) => self.process(env, budget, report)?,
                     };
                     match fate {
                         Fate::Delete => delete.push(seq),

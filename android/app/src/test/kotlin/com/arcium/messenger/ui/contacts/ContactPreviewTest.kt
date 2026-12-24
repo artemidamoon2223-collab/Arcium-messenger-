@@ -23,7 +23,7 @@ class ContactPreviewTest {
             val state = if (outgoing) ChatEntryState.DELIVERED else ChatEntryState.RECEIVED
             ChatEntry(1uL, outgoing, state, 1_700_000_000_000uL, byteArrayOf(), PlaintextText(it))
         }
-        return Conversation(ByteArray(32), "Bob", "fp", session, mismatch, false, false, "", 0u, last)
+        return Conversation(ByteArray(32), "Bob", "fp", session, mismatch, false, false, "", 0u, last, 0uL)
     }
 
     @Test

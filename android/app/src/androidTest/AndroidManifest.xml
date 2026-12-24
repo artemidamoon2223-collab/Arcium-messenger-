@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The test package plays another app on the phone
+  (TaskHijackInstrumentationTest): a plain framework activity that names the
+  messenger's package as its task affinity. In the test APK only.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="android.app.Activity"
+            android:exported="true"
+            android:taskAffinity="com.arcium.messenger" />
+    </application>
+</manifest>

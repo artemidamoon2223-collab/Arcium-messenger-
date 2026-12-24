@@ -45,13 +45,13 @@ pub struct RekeyStatus {
     pub pending_secret_held: bool,
     /// Whether the rekey is overdue (design section 8.5).
     pub overdue: bool,
-    /// Whether the offers that make the rekey overdue went unanswered,
-    /// whether or not the peer was heard since the last (same section).
-    pub offers_overdue: bool,
-    /// Whether an outstanding offer is stale at the `now` asked about: not
-    /// answered and not made again for two days though the peer was heard
-    /// (same section).
-    pub offer_stale: bool,
+    /// Whether an offer was made after those that make the rekey overdue,
+    /// and none was answered (same section).
+    pub offered_past_overdue: bool,
+    /// Whether the rekey is stalled at the `now` asked about: an offer due by
+    /// the clock for a day and not made, though the peer was heard (same
+    /// section).
+    pub stalled: bool,
     /// How many rekeys the session has completed: the number of mixing
     /// root steps its ratchet made (`pq_epoch`, design section 7).
     pub pq_epoch: u32,
@@ -80,8 +80,8 @@ impl Messenger {
             offer_outstanding: session.offer_outstanding(),
             pending_secret_held: session.pending_secret_held(),
             overdue: session.rekey_overdue(),
-            offers_overdue: session.offers_overdue(),
-            offer_stale: session.offer_stale(now),
+            offered_past_overdue: session.offered_past_overdue(),
+            stalled: session.rekey_stalled(now),
             pq_epoch: session.pq_epoch(),
         })
     }

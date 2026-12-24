@@ -1200,29 +1200,53 @@ fn the_rekey_is_overdue_after_three_unanswered_offers_once_the_peer_is_heard() {
     assert_eq!(ini(&a).offers_unanswered, 0);
 }
 
-/// An offer is stale two days after it was made, in either direction of the
-/// clock and not a second before, only once the peer was heard since, and
-/// only while it is outstanding; making it again and an accepted answer end
-/// it. One offer never makes the rekey overdue by the count.
+/// The rekey is stalled a day after an offer fell due by the clock and was
+/// not made, in either direction of the clock and not a second before, only
+/// once the peer was heard since the last one: two days after an outstanding
+/// offer, eight days after the session's start or a completed rekey. Making
+/// the offer and accepting its answer end it. One offer never makes the
+/// rekey overdue by the count.
 #[test]
-fn an_offer_neither_answered_nor_made_again_for_two_days_is_stale_once_the_peer_is_heard() {
+fn the_rekey_is_stalled_a_day_after_an_offer_was_due_and_not_made() {
     let (mut a, mut b) = established();
-    let t = T0 + WEEK;
-    assert!(!a.offer_stale(t + WEEK), "none made");
+    // No offer yet. The peer was heard: the session is established.
+    assert!(ini(&a).peer_heard && ini(&a).seed.is_none());
+    assert!(a.rekey_stalled(T0 + WEEK + DAY) && a.rekey_stalled(T0 - WEEK - DAY));
+    assert!(!a.rekey_stalled(T0 + WEEK + DAY - 1) && !a.rekey_stalled(T0 - WEEK - DAY + 1));
+    assert!(!b.rekey_stalled(T0 + WEEK + DAY), "only the initiator can know");
+
+    let t = T0 + WEEK + DAY;
     let _o1 = a.encrypt_offer(b"o", &AD, t).unwrap();
-    assert!(!a.offer_stale(t + 2 * DAY), "the peer is silent");
+    assert!(!a.rekey_stalled(t + 2 * DAY), "the peer is silent since the offer");
     let (h, c) = b.encrypt(b"here", &AD).unwrap();
     a.decrypt(&h, &c, &AD).unwrap();
-    assert!(a.offer_stale(t + 2 * DAY) && a.offer_stale(t - 2 * DAY));
-    assert!(!a.offer_stale(t + 2 * DAY - 1) && !a.offer_stale(t - 2 * DAY + 1));
+    assert!(a.rekey_stalled(t + 2 * DAY) && a.rekey_stalled(t - 2 * DAY));
+    assert!(!a.rekey_stalled(t + 2 * DAY - 1) && !a.rekey_stalled(t - 2 * DAY + 1));
     assert!(!a.rekey_overdue());
-    assert!(!b.offer_stale(t + 2 * DAY), "only the initiator can know");
 
     let (h2, c2) = a.encrypt_offer(b"o", &AD, t + 2 * DAY).unwrap();
-    assert!(!a.offer_stale(t + 2 * DAY) && !a.offer_stale(t + 4 * DAY), "made again, the peer silent since");
+    assert!(!a.rekey_stalled(t + 2 * DAY) && !a.rekey_stalled(t + 4 * DAY), "made again, the peer silent since");
     b.decrypt(&h2, &c2, &AD).unwrap();
     answer(&mut a, &mut b);
-    assert!(!a.offer_stale(t + 4 * DAY), "answered");
+    assert!(!a.rekey_stalled(t + 4 * DAY), "answered");
+    assert!(!a.rekey_stalled(t + 30 * DAY), "no offer is due while the secret is held");
+}
+
+/// `offered_past_overdue`: not at the third unanswered offer, from the fourth
+/// on whether or not the peer was heard, and not after an accepted answer.
+#[test]
+fn offers_past_the_third_are_told_from_the_third() {
+    let (mut a, mut b) = established();
+    let t = T0 + WEEK;
+    for n in 0..3 {
+        let _ = a.encrypt_offer(b"o", &AD, t + n * DAY).unwrap();
+        assert!(!a.offered_past_overdue());
+    }
+    let (h, c) = a.encrypt_offer(b"o", &AD, t + 3 * DAY).unwrap();
+    assert!(a.offered_past_overdue() && !a.rekey_overdue());
+    b.decrypt(&h, &c, &AD).unwrap();
+    answer(&mut a, &mut b);
+    assert!(!a.offered_past_overdue() && !b.offered_past_overdue());
 }
 
 /// A message that is not accepted does not count as the peer being heard.

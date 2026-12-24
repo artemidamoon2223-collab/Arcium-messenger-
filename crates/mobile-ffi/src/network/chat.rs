@@ -755,17 +755,16 @@ pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
 /// The note while the rekey of the session with the contact is overdue
 /// (docs/PQ-REKEY-V3-DESIGN.md, section 8.5): three or more offers of this
 /// device in a row stayed without an answer though the contact was heard
-/// from after the last of them, or an offer that was neither answered nor
-/// made again for two days, with the contact heard from. Whoever can drop or delay messages (the
+/// from after the last of them, or an offer was due for a day and not made,
+/// with the contact heard from. Whoever can drop or delay messages (the
 /// relay first of all) can cause that, and so can a contact that was
 /// offline for two days, until its answer arrives. The remedy is the
 /// user's: a reset starts the session again from a fresh first contact.
 /// Set at a round (`sync_conversations`) from the session's state. By the
 /// count of offers it stays until an answer is accepted or the session is
-/// another (or another note is written over it); by the age of one offer,
-/// until that offer is answered or made again. It shows on the session's
-/// initiator only, since only that device
-/// can know.
+/// another (or another note is written over it); by the clock, until the
+/// offer due is made or answered. It shows on the session's initiator only,
+/// since only that device can know.
 pub(crate) const NOTE_REKEY_OVERDUE: &str =
     "the keys of this chat have not been renewed for a while: if this note stays, reset the secure session";
 
@@ -1492,14 +1491,18 @@ impl NetworkMessenger {
                 // about a session that could not be started.
                 let status = self.core.rekey_status(handle, self.this_second())?;
                 let peers_session = status.has_received;
-                // Overdue now; or as this round made the offer again; or
-                // the offer was not made again for two days, as in rounds
-                // that never read the mailbox to its end. The first two
-                // keep the note, once set, until an answer is accepted or
-                // the session goes; the third only while it holds, since a
-                // backlog after an absence can cause it too.
+                // The note, by two rules. By the count: overdue now, or as
+                // this round made the offer again; then it stays until an
+                // answer is accepted or the session goes. (It stays past the
+                // third offer only: at the third, a note there is one the
+                // second rule set.)
                 let seen = self.overdue_seen.lock().expect("overdue_seen").remove(&handle);
-                let overdue = status.overdue || status.offer_stale || (seen && status.offers_overdue);
+                let past = status.offered_past_overdue;
+                // By the clock: an offer is due and was not made, as in
+                // rounds that break, or never read the mailbox to its end.
+                // Only while it holds, and set only in a round that reached
+                // the relay: a phone without a network makes no offer either.
+                let reached = opened.is_some();
                 let mut waited = false;
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
@@ -1507,8 +1510,10 @@ impl NetworkMessenger {
                         waited = m.flags & FLAG_SWITCH_WAIT != 0;
                         m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
-                    let stays = status.offers_overdue && m.note == NOTE_REKEY_OVERDUE;
-                    let note = if overdue || stays { NOTE_REKEY_OVERDUE } else { "" };
+                    let shown = m.note == NOTE_REKEY_OVERDUE;
+                    let by_count = status.overdue || (past && (seen || shown));
+                    let by_clock = status.stalled && (reached || shown);
+                    let note = if by_count || by_clock { NOTE_REKEY_OVERDUE } else { "" };
                     if m.note != note {
                         m.note = note.into();
                     }

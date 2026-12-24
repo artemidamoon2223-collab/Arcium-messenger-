@@ -632,6 +632,25 @@ fn a_phone_that_syncs_once_a_day_shows_the_note() {
     relay.stop();
 }
 
+/// Offers made day after day to a contact that is away, the fourth and later
+/// ones too, set no note: he was never heard.
+#[test]
+fn a_silent_contact_gets_offers_and_no_note() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let mut last = Vec::new();
+    for day in 0..6 {
+        alice.net.set_now(Some(T0 + WEEK + day * DAY));
+        round(&[&alice]);
+        let offer = carriers(&alice, &bob).0;
+        assert!(offer.len() == 1 && offer != last, "day {day}: a new offer");
+        assert_eq!(note(&alice, &bob), "", "day {day}");
+        last = offer;
+    }
+    relay.stop();
+}
+
 /// A relay that never lets a round read the mailbox to its end, and drops
 /// the offer, keeps the count of offers at one: an offer is not made again
 /// in a round cut short. The note shows all the same once the offer is two
@@ -666,36 +685,112 @@ fn an_offer_never_made_again_because_rounds_are_cut_short_shows_the_note() {
     relay.stop();
 }
 
-/// An honest case of a stale offer: Alice's phone was off for two days with
-/// an offer out, Bob wrote before he read it and is away since, and her
+/// An honest case of a stalled rekey: Alice's phone was off for two days
+/// with an offer out, Bob wrote before he read it and is away since, and her
 /// first round back is cut short by the backlog. The note goes with the
 /// first round that reads to the end, which makes the offer again; it does
-/// not wait for Bob.
+/// not wait for Bob. So also when that offer is the third in a row, after
+/// which the count alone would be enough once Bob is heard.
 #[test]
 fn a_note_from_a_backlog_goes_once_the_mailbox_is_read() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    for before in [1, 2] {
+        let (alice, bob) = talking_at_t0(&addr);
+        let mut now = T0 + WEEK;
+        for n in 0..before {
+            now = T0 + WEEK + n * DAY;
+            alice.net.set_now(Some(now));
+            round(&[&alice]);
+        }
+        let last = carriers(&alice, &bob).0;
+        assert_eq!(last.len(), 1);
+        lose(&addr, &relay, &bob, |_| true);
+        for i in 0..300 {
+            bob.send(&alice, &format!("m{i}"), "text");
+        }
+        let r = bob.sync();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        now += 2 * DAY;
+        let net = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
+        net.set_limits(Duration::from_secs(2), Duration::ZERO, Duration::from_secs(300));
+        net.set_now(Some(now));
+        let r = net.sync_conversations();
+        assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "cut short: {:?}", r.errors);
+        assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
+        alice.net.set_now(Some(now));
+        round(&[&alice]);
+        let again = carriers(&alice, &bob).0;
+        assert!(again.len() == 1 && again != last, "read to the end, so made again; Bob is away");
+        assert_eq!(note(&alice, &bob), "", "after {before} offers");
+    }
+    relay.stop();
+}
+
+/// Alice's phone has no way to the relay for days, with an offer out and Bob
+/// heard since. It makes no offer, but nobody stops one: no note. A note
+/// that a reached relay caused stays through such rounds.
+#[test]
+fn a_phone_without_a_connection_gets_no_note_and_loses_none() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = talking_at_t0(&addr);
     alice.net.set_now(Some(T0 + WEEK));
     round(&[&alice]);
-    let first = carriers(&alice, &bob).0;
     lose(&addr, &relay, &bob, |_| true);
-    for i in 0..300 {
-        bob.send(&alice, &format!("m{i}"), "text");
-    }
-    let r = bob.sync();
-    assert!(r.errors.is_empty(), "{:?}", r.errors);
-    let now = T0 + WEEK + 2 * DAY;
-    let net = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
-    net.set_limits(Duration::from_secs(2), Duration::ZERO, Duration::from_secs(300));
-    net.set_now(Some(now));
-    let r = net.sync_conversations();
-    assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "cut short: {:?}", r.errors);
+    say(&bob, &alice, "b2", "still here");
+    round(&[&bob, &alice]);
+    let offline = NetworkMessenger::new(alice.core.clone(), "127.0.0.1:1".into(), 0, 2000);
+    let try_round = |day: u64| {
+        offline.set_now(Some(T0 + WEEK + day * DAY));
+        let r = offline.sync_conversations();
+        assert!(!r.errors.is_empty(), "no connection");
+        assert!(status(&alice, &bob, T0 + WEEK + day * DAY).stalled, "day {day}");
+        note(&alice, &bob)
+    };
+    assert_eq!([2, 3, 5].map(try_round), ["", "", ""]);
+
+    // The connection is back, but breaks before the round makes the offer.
+    let proxy = Proxy::start(&addr);
+    let broken = NetworkMessenger::new(alice.core.clone(), proxy.addr.clone(), 0, 2000);
+    broken.set_now(Some(T0 + WEEK + 6 * DAY));
+    lose(&addr, &relay, &bob, |_| true); // The offer, sent again meanwhile.
+    say(&bob, &alice, "b3", "still here");
+    round(&[&bob]);
+    proxy.arm(5, Cut::Request); // DELETE never arrives.
+    assert!(!broken.sync_conversations().errors.is_empty() && proxy.fired());
     assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
-    alice.net.set_now(Some(now));
+    assert_eq!(try_round(7), NOTE_REKEY_OVERDUE, "kept");
+    relay.stop();
+}
+
+/// A relay that breaks every round once it passed Bob's texts lets no offer
+/// be made at all: a round makes it after the mailbox. There is no offer to
+/// count, and the note shows once one was due for a day, eight days after
+/// the session's start.
+#[test]
+fn an_offer_never_made_because_rounds_break_shows_the_note() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let proxy = Proxy::start(&addr);
+    let net = NetworkMessenger::new(alice.core.clone(), proxy.addr.clone(), 0, 2000);
+    for (after, want) in [(WEEK, ""), (WEEK + DAY - 1, ""), (WEEK + DAY, NOTE_REKEY_OVERDUE)] {
+        say(&bob, &alice, &format!("b-{after}"), "still here");
+        round(&[&bob]);
+        net.set_now(Some(T0 + after));
+        proxy.arm(5, Cut::Request); // DELETE never arrives: the round fails.
+        let r = net.sync_conversations();
+        assert!(!r.errors.is_empty() && proxy.fired(), "{r:?}");
+        assert_eq!(r.accepted, 1, "Bob's text is read");
+        let s = status(&alice, &bob, T0 + after);
+        assert!(s.offer_due && !s.offer_outstanding);
+        assert_eq!(note(&alice, &bob), want, "{after} s after the start");
+    }
+    // A round that goes through makes the offer, and the note goes.
+    alice.net.set_now(Some(T0 + WEEK + DAY));
     round(&[&alice]);
-    let again = carriers(&alice, &bob).0;
-    assert!(again.len() == 1 && again != first, "read to the end, so made again; Bob is away");
+    assert_eq!(carriers(&alice, &bob).0.len(), 1);
     assert_eq!(note(&alice, &bob), "");
     relay.stop();
 }

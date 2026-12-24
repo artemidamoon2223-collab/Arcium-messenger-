@@ -832,17 +832,17 @@ impl DurableSession {
         self.session.ratchet.rekey_overdue()
     }
 
-    /// Whether so many offers of this session went unanswered that its rekey
-    /// is overdue once the peer is heard (`DoubleRatchet::offers_overdue`;
-    /// same section). Reads state only.
-    pub fn offers_overdue(&self) -> bool {
-        self.session.ratchet.offers_overdue()
+    /// Whether this session offered again after its rekey could be overdue
+    /// (`DoubleRatchet::offered_past_overdue`; same section). Reads state
+    /// only.
+    pub fn offered_past_overdue(&self) -> bool {
+        self.session.ratchet.offered_past_overdue()
     }
 
-    /// Whether this session's outstanding rekey offer is stale at `now`
-    /// (`DoubleRatchet::offer_stale`; same section). Reads state only.
-    pub fn offer_stale(&self, now: u64) -> bool {
-        self.session.ratchet.offer_stale(now)
+    /// Whether this session's rekey is stalled at `now`
+    /// (`DoubleRatchet::rekey_stalled`; same section). Reads state only.
+    pub fn rekey_stalled(&self, now: u64) -> bool {
+        self.session.ratchet.rekey_stalled(now)
     }
 
     /// Whether this is a responder session exactly as a build before

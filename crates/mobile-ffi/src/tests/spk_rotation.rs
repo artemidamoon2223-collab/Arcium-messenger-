@@ -406,6 +406,9 @@ fn a_restart_under_the_previous_replaces_the_session_and_one_past_grace_is_made_
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = talking_at(&addr, T0);
+    // The restarts are weeks apart on the clock the test sets; the least
+    // time between two (`RESTART_INTERVAL`) reads the real one.
+    bob.net.set_restart_interval(std::time::Duration::ZERO);
 
     alice.net.reset_session(bob.pk.clone()).unwrap();
     round(&[&alice]);

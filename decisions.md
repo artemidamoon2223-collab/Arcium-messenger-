@@ -3094,3 +3094,8 @@ D-509 2026-12-24 OWNER + AGENT (session `013Fd9vzZ4YuDGkN91aqXKhe`, "Arcium 1.37
 - Order: «Мерж 402», «Мерж 403», «Мерж 404». #403 and #404 merge without a text conflict, but #403's `ContactPreviewTest` builds a `Conversation` without the field #404 adds: after #403 is merged, #404 gets `main` and that one line, and its CI again, before its merge.
 - Left, on the Owner's word: a guard or dialog for "Resolve" in a chat with a conflict; tracker rows for #403 and #404 (R-67, R-3); the threat checklist's "Time bounds" (a rules file); the scan's next queues (relay quotas, crypto and protocol findings, what needs a new format).
 - Not established: Android 8 to 10 and 12 and later, any phone, times on a phone, a deployed relay. Nothing merged.
+
+D-510 2026-12-24 OWNER + AGENT (session `013Fd9vzZ4YuDGkN91aqXKhe`, "Arcium 1.37") — PR #402 merged (tracker for #399 and #400)
+- Owner, in this chat: «Мереж 402» (a slip for «Мерж 402», the only merge the Builder had asked about). Fresh read before it: head `6044d952be446d47874caf2d7173260d9c930eb2`, all 6 check runs success (the 6 required), `mergeable_state` clean, no comments or reviews, base = `main` `139de63`. Marked ready, merged with a merge commit pinned to the head.
+- `main` = `52e7ec44bdb0f0ded5a0fbdd0f16bcc30e145f68`, parents `139de63`, `6044d95`; its tree equals the head's; 1 file. Branch kept.
+- Next: «Мерж 403», then #404 (D-509).

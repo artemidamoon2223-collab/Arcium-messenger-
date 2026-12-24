@@ -200,7 +200,8 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   it sends goes out on a connection authenticated as its sender;
   `start_session` (GET_BUNDLE only) makes none. A `sync` can open a second
   connection all the same: when it accepts a contact's refusal (section 6),
-  it starts the new session at once (`restart_after_refusal`), and that
+  it starts the new session at once while the round's budget lasts
+  (`restart_after_refusal`; past it, a later round does), and that
   `start_session` opens a connection of its own, without AUTH, for the one
   GET_BUNDLE, while the round's connection stays open; one more per refusal
   accepted in the round. No envelope goes out on it. The DH is `ArciumCore::identity_dh`, which
@@ -465,10 +466,8 @@ section 3a); a round stops starting requests after 120 s, except these.
 Each pass still reads its first page, so a round that ran out moves both
 passes on, and the next round continues with what is left. Each pass still
 sends its one DELETE for what it processed, so nothing processed comes back
-as a duplicate. A session's start that an accepted refusal causes
-(`restart_after_refusal`, section 6) is not checked against the budget: its
-connection and GET_BUNDLE start whenever the refusal is read. And the
-bundle's PUT, which opens every round, is not checked either: in the second
+as a duplicate. The bundle's PUT, which opens every round, is not checked
+against the budget either: in the second
 `sync` of a conversation round, whose budget ends with that round's, it can
 start past that end (section 7).
 
@@ -1232,9 +1231,12 @@ only the first can be accepted.
   abandoned, then the session removed (S2-B2 section 6a). It clears a
   conflict flag for that contact (a genuine conflict comes back under the
   new session once the contact's first message authenticates beside it) and
-  starts a new session from the contact's current bundle at once. Texts still queued go out in the new one; texts marked
-  `NotDelivered` are not sent again (the user can send them again). If the
-  new session cannot start then (no bundle, no relay, a crash), the next
+  starts a new session from the contact's current bundle at once, or, if the
+  round's budget is spent (section 7), leaves that to a later round, which
+  also ends a wait for the contact's session: each round then tries the
+  start until the contact holds a session, also with no text queued. Texts still queued go out in the new one; texts marked
+  `NotDelivered` are not sent again (the user can send them again). If a
+  new session tried at once cannot start (no bundle, no relay, a crash), the next
   queued text starts it. Each step repeats safely after a crash: the refusal
   stays on the relay until the round deletes it, and once the dead session is
   gone it no longer matches. Reason 4 is acted on the same way, one restart
@@ -2327,11 +2329,15 @@ entry per logical message, never written by the ratchet.
   adds or removes one. Rounds, sends and the giving up of a session walk it
   instead of the history. A history written before it existed has none; it
   is built once, in one transaction, from the entries. The conversation list
-  reads the last entry and the entries not yet seen, not the history.
-  Listing a store namespace (the outbox, the inbox, the contacts) is still a
-  scan of the whole SQLite table on every call (`list_keys_with_prefix`), so
-  a round keeps a cost that grows with the store's size; it no longer
-  decrypts the history.
+  reads the last entry and the entries after the last one seen (`seen_seq`),
+  and of those only until it has counted 100 received ones (`MAX_UNREAD`):
+  `unread` then means "100 or more", and the app shows "99+". The app marks a
+  conversation seen only when its window holds every unread text; at 100 it
+  tells that by `seen_seq`, not by the count.
+  Listing a store namespace (the outbox, the inbox, the contacts) searches the
+  key index by a range (`list_keys_with_prefix`), so it costs what that
+  namespace holds, not what the store does. The outbox and the inbox are one
+  namespace each for all contacts.
 - **When a round runs (the Android app).** The core runs a round only when
   it is called. The app has one loop (`MessengerService.syncLoop`, shared by
   the open app and the background service): it calls `sync_conversations`,

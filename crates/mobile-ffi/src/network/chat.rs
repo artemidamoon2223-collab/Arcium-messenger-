@@ -91,7 +91,7 @@ const FLAG_PEER_RESET: u8 = 32;
 /// (`NetworkMessenger::start_session`), so it leaves either nothing, which
 /// the next round starts again, or a session with its first message. So a
 /// crash or one failed fetch cannot end the attempts.
-pub(crate) const FLAG_RESTART: u8 = 64;
+const FLAG_RESTART: u8 = 64;
 /// The wait of [`FLAG_ACCEPT_ONLY`] was set by the switch to version 3
 /// ([`switch_meta_writes`]), not by a conflict resolution: it expires
 /// (owner's decision Р73 а, as Р63 б and Р64 б for version 2), so a contact the device with the
@@ -688,7 +688,13 @@ pub(super) fn set_flag(
 ///
 /// Once the round's `budget` is spent, no connection is opened here: the
 /// start is left to the next `sync_conversations` round whose first `sync`
-/// leaves budget, by [`FLAG_RESTART`], also with no text queued.
+/// leaves budget, by [`FLAG_RESTART`], also with no text queued. That start
+/// is tried again at each round until the contact holds a session, as with a
+/// text queued: one request for the contact per round. A start made here goes
+/// ahead also while this device waits for the contact's session
+/// ([`FLAG_ACCEPT_ONLY`], beside a session of our own only if a conflict
+/// resolution was cut off); a later round would skip such a contact, so a
+/// start left to it ends that wait.
 pub(super) fn restart_after_refusal(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -698,7 +704,9 @@ pub(super) fn restart_after_refusal(
     messenger.retire_unconfirmed_session(peer, "refusal")?;
     crash_point("refusal_after_remove");
     if !budget.left() {
-        return messenger.update_meta(peer, |m| m.flags = (m.flags & !FLAG_CONFLICT) | FLAG_RESTART);
+        return messenger.update_meta(peer, |m| {
+            m.flags = (m.flags & !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT)) | FLAG_RESTART;
+        });
     }
     messenger.update_meta(peer, |m| m.flags &= !FLAG_CONFLICT)?;
     let started = messenger.start_session(peer.to_vec());

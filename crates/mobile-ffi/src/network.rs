@@ -367,9 +367,10 @@ pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub(crate) const ROUND_BUDGET: Duration = Duration::from_secs(120);
 
 /// How long a page of the mailbox may be worked through past the round's
-/// budget, from when it was read. An ordinary page takes a small part of it,
-/// so on a slow link, where the budget goes to the requests, each round still
-/// moves on by a whole page. It bounds a page whose envelopes a contact made
+/// budget, from when it was read. On a slow link, where the budget goes to the
+/// requests, a round still moves on by what it gets through in that time: 256
+/// texts, a whole page, took about 2 s in a debug build on a server, and were
+/// not timed on a phone. It bounds a page whose envelopes a contact made
 /// costly.
 pub(crate) const PAGE_GRACE: Duration = Duration::from_secs(10);
 

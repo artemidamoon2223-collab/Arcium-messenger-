@@ -666,6 +666,40 @@ fn an_offer_never_made_again_because_rounds_are_cut_short_shows_the_note() {
     relay.stop();
 }
 
+/// An honest case of a stale offer: Alice's phone was off for two days with
+/// an offer out, Bob wrote before he read it and is away since, and her
+/// first round back is cut short by the backlog. The note goes with the
+/// first round that reads to the end, which makes the offer again; it does
+/// not wait for Bob.
+#[test]
+fn a_note_from_a_backlog_goes_once_the_mailbox_is_read() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    alice.net.set_now(Some(T0 + WEEK));
+    round(&[&alice]);
+    let first = carriers(&alice, &bob).0;
+    lose(&addr, &relay, &bob, |_| true);
+    for i in 0..300 {
+        bob.send(&alice, &format!("m{i}"), "text");
+    }
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let now = T0 + WEEK + 2 * DAY;
+    let net = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
+    net.set_limits(Duration::from_secs(2), Duration::ZERO, Duration::from_secs(300));
+    net.set_now(Some(now));
+    let r = net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "cut short: {:?}", r.errors);
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
+    alice.net.set_now(Some(now));
+    round(&[&alice]);
+    let again = carriers(&alice, &bob).0;
+    assert!(again.len() == 1 && again != first, "read to the end, so made again; Bob is away");
+    assert_eq!(note(&alice, &bob), "");
+    relay.stop();
+}
+
 /// A reset gives up every pending message of the session, a carrier
 /// included, and the session that replaces it starts at epoch 0 with
 /// nothing outstanding (the old one had completed a rekey).

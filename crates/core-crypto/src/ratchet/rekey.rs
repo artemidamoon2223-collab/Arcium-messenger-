@@ -348,8 +348,14 @@ impl DoubleRatchet {
     /// of the peer was accepted after the last of them. Only the initiator
     /// can know. Reads state only.
     pub fn rekey_overdue(&self) -> bool {
-        self.initiator()
-            .is_some_and(|(_, i)| i.offers_unanswered >= REKEY_OVERDUE_OFFERS && i.peer_heard)
+        self.offers_overdue() && self.initiator().is_some_and(|(_, i)| i.peer_heard)
+    }
+
+    /// Whether [`REKEY_OVERDUE_OFFERS`] or more offers in a row stayed
+    /// without an accepted answer, whether or not the peer was heard since.
+    /// Reads state only.
+    pub fn offers_overdue(&self) -> bool {
+        self.initiator().is_some_and(|(_, i)| i.offers_unanswered >= REKEY_OVERDUE_OFFERS)
     }
 
     /// Whether an outstanding offer went without an accepted answer and

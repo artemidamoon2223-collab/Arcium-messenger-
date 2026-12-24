@@ -23,5 +23,6 @@ internal fun contactPreview(c: Conversation): ContactPreview {
     if (c.identityMismatch) return ContactPreview.Warning("Keys on the relay do not match the verified card")
     if (c.session is ChatSessionState.Conflict) return ContactPreview.Warning("Session conflict")
     val last = c.last ?: return ContactPreview.Empty
+    if (last.text.value.startsWith("⚠")) return ContactPreview.Warning(last.text.value)
     return ContactPreview.Message(last.text.value, last.outgoing)
 }

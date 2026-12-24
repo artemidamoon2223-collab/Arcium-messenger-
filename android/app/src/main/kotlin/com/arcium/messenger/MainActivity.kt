@@ -71,6 +71,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     companion object {
         /**
          * What the launcher sends: this activity, `MAIN`, `LAUNCHER`, and no

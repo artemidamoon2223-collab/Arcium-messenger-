@@ -245,7 +245,6 @@ internal fun DeleteContactDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
                         "on this device only. To talk again, add their card again (if their app is " +
                         "not up to date, both of you delete each other and exchange cards).",
                 )
-                RefuseCoveredTouches()
             }
         },
         confirmButton = {

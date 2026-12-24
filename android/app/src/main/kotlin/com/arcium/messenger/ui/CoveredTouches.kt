@@ -124,7 +124,7 @@ internal class CoveredTouchGuard(
         if (starts) dropping = false
         if (!dropping && isCovered(event.flags, partial)) {
             dropping = true
-            if (!starts) {
+            if (false) {
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
                 inner.dispatchTouchEvent(cancel)

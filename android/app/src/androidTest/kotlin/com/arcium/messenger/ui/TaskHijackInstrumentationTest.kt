@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,10 +17,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Another app's screen cannot share the messenger's task: the activity has no
- * task affinity to name, and is the only instance and the root of its task.
- * On the CI emulator (Android 11) only; the versions the attack is known for
- * (Android 8 to 10) are not run.
+ * The activity has no task affinity for another app to name, and is the only
+ * instance and the root of its task.
+ *
+ * What guards the fix here is the first test, which reads the installed
+ * manifest. The CI emulator runs Android 11, which keeps the tasks of
+ * different apps apart by itself (it adds the app's uid to every affinity):
+ * there [aTaskAnotherAppPreparedIsNotUsed] and
+ * [aNotificationReturnsToTheSameScreen] pass without the fix as well. They
+ * show that the app still opens and returns as before. The versions the
+ * attack is known for (Android 8 to 10) are not run.
  */
 @RunWith(AndroidJUnit4::class)
 class TaskHijackInstrumentationTest {
@@ -65,6 +72,45 @@ class TaskHijackInstrumentationTest {
         )
         assertNull("an empty affinity reads as none", info.taskAffinity)
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TASK, info.launchMode)
+    }
+
+    /**
+     * Without it `setHideOverlayWindows` throws, and the app would not start
+     * on Android 12 and later, which CI does not run.
+     */
+    @Test
+    fun thePermissionToHideOtherAppsWindowsIsRequested() {
+        val requested = app.packageManager
+            .getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+        assertTrue(requested.orEmpty().contains("android.permission.HIDE_OVERLAY_WINDOWS"))
+    }
+
+    /**
+     * Tracker R-57, for an app that is already open: with one instance, a
+     * later start reaches the running activity, which must not take the
+     * other app's navigation fields as its intent.
+     */
+    @Test
+    fun aForeignStartOfTheRunningAppLeavesItsIntentAlone() {
+        val activity = instrumentation.startActivitySync(launcher()) as MainActivity
+        try {
+            waitUntil("the app on screen") { state(activity) == Lifecycle.State.RESUMED }
+            startHostile()
+            waitUntil("the app off screen") { !state(activity).isAtLeast(Lifecycle.State.RESUMED) }
+            app.startActivity(
+                launcher()
+                    .setData(Uri.parse("android-app://androidx.navigation/chat/zz"))
+                    .putExtra("android-support-nav:controller:deepLinkIds", intArrayOf(0, 1)),
+            )
+            waitUntil("the same screen again") { state(activity) == Lifecycle.State.RESUMED }
+            instrumentation.waitForIdleSync()
+            lateinit var intent: Intent
+            instrumentation.runOnMainSync { intent = Intent(activity.intent) }
+            assertNull(intent.data)
+            assertNull(intent.extras)
+        } finally {
+            finish(activity)
+        }
     }
 
     @Test

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Button
@@ -29,6 +30,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.lang.reflect.Proxy
 
 /**
  * [RefuseCoveredTouches]: touches the system marks as made under another
@@ -46,7 +48,10 @@ class CoveredTouchesInstrumentationTest {
 
     private var clicks = 0
 
-    private fun send(root: View, action: Int, x: Float, y: Float, down: Long, flags: Int) {
+    private fun send(root: View, action: Int, x: Float, y: Float, down: Long, flags: Int) =
+        root.dispatchTouchEvent(event(action, x, y, down, flags))
+
+    private fun event(action: Int, x: Float, y: Float, down: Long, flags: Int): MotionEvent {
         val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
         val at = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f }
         val event = MotionEvent.obtain(
@@ -54,8 +59,7 @@ class CoveredTouchesInstrumentationTest {
             0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, flags,
         )
         assertEquals("the event must carry the mark, or the test proves nothing", flags, event.flags and MARKS)
-        root.dispatchTouchEvent(event)
-        event.recycle()
+        return event
     }
 
     /** One tap on the middle of [tag], handed to the window that holds it. */
@@ -67,7 +71,13 @@ class CoveredTouchesInstrumentationTest {
         rule.runOnUiThread {
             val start = SystemClock.uptimeMillis()
             send(root, MotionEvent.ACTION_DOWN, x, y, start, down)
-            send(root, MotionEvent.ACTION_UP, x, y, start, up)
+        }
+        // As a finger does: what the press changed is laid out, and the
+        // finger moves a little, before it is lifted.
+        rule.waitForIdle()
+        rule.runOnUiThread {
+            send(root, MotionEvent.ACTION_MOVE, x + 1f, y + 1f, start, up)
+            send(root, MotionEvent.ACTION_UP, x + 1f, y + 1f, start, up)
         }
         rule.waitForIdle()
     }
@@ -131,6 +141,48 @@ class CoveredTouchesInstrumentationTest {
         assertEquals("the add-contact screen is guarded", true, noticed())
         tap("myFingerprint")
         assertEquals(false, noticed())
+    }
+
+    /**
+     * A window that comes up between press and release: the window under the
+     * guard is told the gesture was cancelled, and sees nothing more of it.
+     * Without the mark for "covered somewhere else" that mark changes nothing.
+     */
+    @Test
+    fun aGestureCoveredMidwayIsCancelledForTheWindow() {
+        fun seenWith(partial: Boolean, then: Int): List<Int> {
+            val seen = mutableListOf<Int>()
+            val window = Proxy.newProxyInstance(
+                Window.Callback::class.java.classLoader, arrayOf(Window.Callback::class.java),
+            ) { _, method, args ->
+                if (method.name == "dispatchTouchEvent") seen += (args[0] as MotionEvent).actionMasked
+                true
+            } as Window.Callback
+            val told = mutableListOf<Boolean>()
+            val guard = CoveredTouchGuard(window, partial) { told += it }
+            val start = SystemClock.uptimeMillis()
+            guard.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, 5f, 5f, start, 0))
+            guard.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, 5f, 5f, start, then))
+            guard.dispatchTouchEvent(event(MotionEvent.ACTION_UP, 5f, 5f, start, then))
+            assertEquals(seen.last() == MotionEvent.ACTION_CANCEL, told == listOf(true))
+            return seen
+        }
+        val cancelled = listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)
+        val whole = listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)
+        assertEquals(cancelled, seenWith(partial = true, then = FULL))
+        assertEquals(cancelled, seenWith(partial = true, then = PARTIAL))
+        assertEquals(cancelled, seenWith(partial = false, then = FULL))
+        assertEquals(whole, seenWith(partial = false, then = PARTIAL))
+        assertEquals(whole, seenWith(partial = true, then = 0))
+    }
+
+    /** Below Android 11 the app's own cursor handles set the partial mark over the activity's window. */
+    @Test
+    fun thePartialMarkCountsInDialogsAndFromAndroid11() {
+        assertEquals(true, usesPartialMark(dialog = true, sdk = 26))
+        assertEquals(false, usesPartialMark(dialog = false, sdk = 26))
+        assertEquals(false, usesPartialMark(dialog = false, sdk = 29))
+        assertEquals(true, usesPartialMark(dialog = false, sdk = 30))
     }
 
     private companion object {

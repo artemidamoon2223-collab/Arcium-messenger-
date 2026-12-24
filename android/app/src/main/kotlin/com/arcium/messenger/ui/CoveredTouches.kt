@@ -3,6 +3,7 @@ package com.arcium.messenger.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
@@ -28,14 +29,19 @@ internal const val COVERED_TEXT =
 
 /**
  * While this is on screen, the window it is in (the activity's, or the
- * dialog's own) drops every touch made while another app's window covers it,
- * and says so here. For what cannot be undone or decides whom the user
- * trusts: such a window can hide what is being pressed, or show something
- * else in its place.
+ * dialog's own) drops every touch made while another window covers it, and
+ * says so here. On the confirmation dialogs and the add-contact screen: such
+ * a window can hide what is being pressed, or show something else in its
+ * place.
  *
  * Not for every screen: an app that dims or tints the whole display covers
  * it too (below Android 12, where [android.view.Window.setHideOverlayWindows]
- * does not exist), and would leave the messenger unusable.
+ * does not exist), and would leave the messenger unusable. The chat's
+ * "Resolve" button and the settings are not guarded.
+ *
+ * Which marks count is [usesPartialMark]'s. What sets none is not seen: a
+ * window the system trusts (an accessibility service's), and one that goes
+ * away just before the touch.
  */
 @Composable
 internal fun RefuseCoveredTouches() {
@@ -44,7 +50,8 @@ internal fun RefuseCoveredTouches() {
     DisposableEffect(view) {
         val window = checkNotNull(windowOf(view)) { "no window to guard" }
         val before = window.callback
-        val guard = CoveredTouchGuard(before) { covered -> refused = covered }
+        val partial = usesPartialMark(view.parent is DialogWindowProvider, Build.VERSION.SDK_INT)
+        val guard = CoveredTouchGuard(before, partial) { covered -> refused = covered }
         window.callback = guard
         onDispose {
             guard.active = false
@@ -73,21 +80,38 @@ private tailrec fun activityOf(context: Context): Activity? = when (context) {
 }
 
 /**
- * Whether another app's window covered ours where the touch was made, or
- * (Android 10 and later; earlier versions do not tell) anywhere else.
+ * Whether the mark "a window covers ours somewhere, not where the touch was
+ * made" counts. Before Android 11 the system sets it for the app's own
+ * windows as well: a text cursor's handle or a selection toolbar over the
+ * activity would then stop every touch on the add-contact screen. So below
+ * Android 11 it counts only in a dialog's window, which has none of those
+ * above it; there, a window that covers the fingerprint and not the button is
+ * not seen on the add-contact screen. (The mark's bit exists on every
+ * supported version; its name is public from Android 10.)
  */
-internal fun isCovered(flags: Int): Boolean =
-    flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
+internal fun usesPartialMark(dialog: Boolean, sdk: Int): Boolean = dialog || sdk >= Build.VERSION_CODES.R
+
+/**
+ * Whether a window covered ours where the touch was made, or, with
+ * [partial], anywhere else.
+ */
+internal fun isCovered(flags: Int, partial: Boolean): Boolean {
+    val marks = MotionEvent.FLAG_WINDOW_IS_OBSCURED or
+        if (partial) MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED else 0
+    return flags and marks != 0
+}
 
 /**
  * Passes everything to [inner] except a gesture with a covered touch in it.
  * From the first such event to the end of the gesture nothing reaches the
  * window; what it had already seen of the gesture is cancelled, so a window
  * that comes up between press and release does not complete a click.
- * [onTouch] is told at the start of a gesture and when one is dropped.
+ * [onTouch] is told when a gesture is dropped, and when one that was not
+ * ends (not when it starts: what it shows would move under the finger).
  */
 internal class CoveredTouchGuard(
     private val inner: Window.Callback,
+    private val partial: Boolean,
     private val onTouch: (covered: Boolean) -> Unit,
 ) : Window.Callback by inner {
 
@@ -98,7 +122,7 @@ internal class CoveredTouchGuard(
         if (!active) return inner.dispatchTouchEvent(event)
         val starts = event.actionMasked == MotionEvent.ACTION_DOWN
         if (starts) dropping = false
-        if (!dropping && isCovered(event.flags)) {
+        if (!dropping && isCovered(event.flags, partial)) {
             dropping = true
             if (!starts) {
                 val cancel = MotionEvent.obtain(event)
@@ -107,10 +131,12 @@ internal class CoveredTouchGuard(
                 cancel.recycle()
             }
             onTouch(true)
-        } else if (starts) {
-            onTouch(false)
         }
-        return dropping || inner.dispatchTouchEvent(event)
+        if (dropping) return true
+        val ends = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        val handled = inner.dispatchTouchEvent(event)
+        if (ends) onTouch(false)
+        return handled
     }
 
     // Default methods of the Java interface: `by inner` does not forward them.

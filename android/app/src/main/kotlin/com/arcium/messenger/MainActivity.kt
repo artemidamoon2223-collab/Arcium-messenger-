@@ -39,10 +39,11 @@ class MainActivity : ComponentActivity() {
         // recent-apps preview (tracker R-18 a). The user cannot screenshot
         // their own chats either.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        // Android 12 and later: other apps' floating windows are hidden while
-        // this window is visible, so none can cover a button or a fingerprint.
-        // Earlier versions cannot; there, RefuseCoveredTouches guards what
-        // cannot be undone.
+        // Android 12 and later: other apps' ordinary floating windows and
+        // toasts are hidden while this window is visible (not a window of an
+        // accessibility service). Earlier versions cannot; on every version
+        // RefuseCoveredTouches guards the confirmation dialogs and the
+        // add-contact screen.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         // Messages are synced while the app is visible (MessengerService), and

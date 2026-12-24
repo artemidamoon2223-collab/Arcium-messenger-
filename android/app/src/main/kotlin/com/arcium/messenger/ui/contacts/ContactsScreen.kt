@@ -112,7 +112,7 @@ internal fun PreviewLine(preview: ContactPreview) {
             is ContactPreview.Warning -> {
                 Icon(
                     Icons.Default.Warning,
-                    contentDescription = "Warning",
+                    contentDescription = "Warning from the app",
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(16.dp).testTag("previewWarning"),
                 )

@@ -3118,3 +3118,6 @@ D-513 2026-12-24 OWNER + AGENT (session `013Fd9vyimSSYdfgf1Cen8WV`, "Arcium 1.38
 - Told to the Owner as not done or new: keys cost nothing (sixteen fill the relay); bundles of devices that are away can be pushed out; a new exact way for a stranger to learn when an owner's round deleted the stranger's envelope (sender-cap oracle, documented, not closed: a design decision); the database file can keep copies of deleted envelopes in unused page space (predates the change); a relay behind its own Tor sees one address (an Owner decision when Tor is deployed); GET_BUNDLE rate limit not done.
 - Order: «Мерж 405», «Мерж 406» (independent files; either order). After #406 merges, on the Owner's word: tracker rows for it (R-54, R-43, R-28, R-9's note, R-85, the log).
 - Not established: a deployed relay, a real IPv6 connection, the app at the sender cap, any phone. Nothing merged.
+
+D-514 2026-12-24 AGENT (session `013Fd9vyimSSYdfgf1Cen8WV`, "Arcium 1.38") — PR #406: CI green
+- Head `fef8f110cbc62022cbcafc510353fc824e85308e`: all 9 check runs success, including the 6 required. #405 unchanged (6 of 6 success on `7e03820`). Both drafts; nothing merged. Merge only on «Мерж 405», «Мерж 406».

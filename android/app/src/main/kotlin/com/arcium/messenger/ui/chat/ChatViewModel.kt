@@ -125,8 +125,8 @@ internal fun loadWindow(count: Int, fetch: (before: ULong?, limit: UInt) -> List
  * Rust stops counting at [MAX_UNREAD], which then means "this many or more".
  * From there on the count cannot decide, and the window holds every unread
  * entry only if it begins no later than the entry after [seenSeq], the last
- * one seen (`Conversation.seenSeq`). (In a damaged store whose entry right
- * after that one is missing, this stays false and the count stays.)
+ * one seen (`Conversation.seenSeq`). (In a damaged store that holds no entry
+ * up to the one after [seenSeq], this stays false and the count stays.)
  */
 internal fun showsAllUnread(entries: List<ChatEntry>, unread: UInt, seenSeq: ULong): Boolean =
     if (unread < MAX_UNREAD.toUInt()) {

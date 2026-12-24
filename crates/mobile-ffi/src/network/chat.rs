@@ -62,7 +62,9 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// Do not start a session: wait for the peer's handshake (set when this
 /// device resolved a conflict, and by the switch to version 3 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
-/// once a session the peer holds exists, and by `reset_session`; the wait
+/// once a session the peer holds exists, by `reset_session`, and by a
+/// refusal of our session read past the round's budget
+/// (`restart_after_refusal`); the wait
 /// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
 /// queued for the contact once its clock reads a day or more from when
 /// this device first saw that the contact has updated, in either direction
@@ -704,9 +706,10 @@ pub(super) fn restart_after_refusal(
     messenger.retire_unconfirmed_session(peer, "refusal")?;
     crash_point("refusal_after_remove");
     if !budget.left() {
-        return messenger.update_meta(peer, |m| {
+        messenger.update_meta(peer, |m| {
             m.flags = (m.flags & !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT)) | FLAG_RESTART;
-        });
+        })?;
+        return messenger.forget_switch_seen(peer);
     }
     messenger.update_meta(peer, |m| m.flags &= !FLAG_CONFLICT)?;
     let started = messenger.start_session(peer.to_vec());
@@ -1835,7 +1838,8 @@ impl NetworkMessenger {
 
     /// The withdrawal to send `peer` now, if any: one is owed
     /// ([`withdrawal_key`]) and this device still waits for the contact's
-    /// session (`FLAG_ACCEPT_ONLY`, set with the record). A reset ends that
+    /// session (`FLAG_ACCEPT_ONLY`, set with the record). A reset (or a
+    /// refusal of our session read past the round's budget) ends that
     /// wait, and the notice with it: the new session's handshake replaces
     /// whatever session the contact holds (option B), while a notice the
     /// contact read first would make it start one of its own beside ours.

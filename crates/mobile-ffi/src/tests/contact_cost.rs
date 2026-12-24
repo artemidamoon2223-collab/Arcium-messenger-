@@ -4,10 +4,12 @@
 
 use std::time::Duration;
 
+use core_storage::StorageError;
+
 use super::net_harness::*;
-use super::restart::{meet, round, rounds, say, session, talking, waiting};
+use super::restart::{key, meet, round, rounds, say, session, talking, waiting};
 use crate::messaging_api::outbox_reads;
-use crate::network::chat::{test_hooks, ChatSessionState, MAX_UNREAD};
+use crate::network::chat::{switch_seen_key, test_hooks, ChatSessionState, MAX_UNREAD};
 use crate::network::wire::{client_id, Envelope, Payload};
 use crate::network::{envelope_hook, NetworkMessenger, Pass, BUDGET_EXHAUSTED};
 
@@ -15,6 +17,7 @@ use crate::network::{envelope_hook, NetworkMessenger, Pass, BUDGET_EXHAUSTED};
 const FLAG_ACCEPT_ONLY: u8 = 4;
 const FLAG_CONFLICT: u8 = 16;
 const FLAG_RESTART: u8 = 64;
+const FLAG_SWITCH_WAIT: u8 = 128;
 
 /// A contact piles up more unread texts than the count shows. The count
 /// stops at its cap, and so do the entries read for it: opening the contact
@@ -182,8 +185,9 @@ fn a_round_cut_within_a_page_goes_on_behind_what_it_kept() {
 
 /// The handshake pass is cut the same way: three handshakes of strangers lie
 /// ahead of Alice's, and her first message ahead of them all. With no time
-/// left each round takes one handshake, and her message is not read as one
-/// without a handshake before hers was reached; then the session opens.
+/// left each round takes one handshake. Her message is read without its
+/// handshake and kept, and read again once hers was reached: then the session
+/// opens.
 #[test]
 fn a_cut_handshake_pass_goes_on_and_loses_no_first_message() {
     let relay = start_relay();
@@ -274,7 +278,9 @@ fn a_refusal_read_past_the_budget_leaves_the_new_start_to_the_next_round() {
     alice.net.clear_flags_for_test(&bob.pk, FLAG_RESTART);
     // What a conflict resolution cut off by a crash leaves beside a session
     // of our own: the start this refusal causes must not wait for Bob's.
-    alice.net.set_flags_for_test(&bob.pk, FLAG_CONFLICT | FLAG_ACCEPT_ONLY);
+    alice.net.set_flags_for_test(&bob.pk, FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT);
+    let seen = switch_seen_key(&key(&bob));
+    alice.core.store.lock().unwrap().put(&seen, &1u64.to_be_bytes()).unwrap();
     let handshakes = waiting(&relay, &bob).0;
 
     let spent = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
@@ -284,6 +290,11 @@ fn a_refusal_read_past_the_budget_leaves_the_new_start_to_the_next_round() {
     assert_eq!(waiting(&relay, &alice).1, 0, "the refusal was read");
     assert_eq!(session(&alice, &bob), ChatSessionState::None, "given up, and none started");
     assert_eq!(waiting(&relay, &bob).0, handshakes, "nothing sent");
+    let left = alice.core.store.lock().unwrap().get(&seen);
+    assert!(matches!(left, Err(StorageError::NotFound)), "the wait ended, and its record with it");
+    let hex: String = bob.pk.iter().map(|b| format!("{b:02x}")).collect();
+    let meta = alice.core.store.lock().unwrap().get(&format!("chat-meta:v1/{hex}")).unwrap();
+    assert_eq!(meta[17], FLAG_RESTART, "of the stored flags, only the new start is left");
 
     round(&[&alice]);
     assert_eq!(

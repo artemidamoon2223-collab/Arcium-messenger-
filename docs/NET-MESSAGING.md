@@ -1232,9 +1232,9 @@ only the first can be accepted.
   conflict flag for that contact (a genuine conflict comes back under the
   new session once the contact's first message authenticates beside it) and
   starts a new session from the contact's current bundle at once, or, if the
-  round's budget is spent (section 7), leaves that to a later round, which
-  also ends a wait for the contact's session: each round then tries the
-  start until the contact holds a session, also with no text queued. Texts still queued go out in the new one; texts marked
+  round's budget is spent (section 7), ends any wait for the contact's
+  session and leaves the start to a later round: each round then tries it
+  until the contact holds a session, also with no text queued. Texts still queued go out in the new one; texts marked
   `NotDelivered` are not sent again (the user can send them again). If a
   new session tried at once cannot start (no bundle, no relay, a crash), the next
   queued text starts it. Each step repeats safely after a crash: the refusal

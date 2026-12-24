@@ -600,12 +600,16 @@ fn three_unanswered_offers_with_the_peer_heard_set_the_note_and_an_answer_clears
 /// relay drops every offer. The note shows from the round that makes the
 /// fourth offer (three went unanswered, and Bob was heard after the third),
 /// also in the one round of a day in which Bob wrote nothing, until his
-/// answer is accepted.
+/// answer is accepted. On the last day a session with Carol is started, so
+/// the round has a second `sync`: the note stays through it.
 #[test]
 fn a_phone_that_syncs_once_a_day_shows_the_note() {
     let relay = start_relay();
     let addr = relay.addr().to_string();
     let (alice, bob) = talking_at_t0(&addr);
+    let carol = Device::new(&addr, 3);
+    meet(&alice, &carol);
+    round(&[&carol]); // Carol's bundle on the relay.
     let deaf_text = |n: u64| {
         lose(&addr, &relay, &bob, |_| true);
         say(&bob, &alice, &format!("day-{n}"), "still here");
@@ -616,6 +620,9 @@ fn a_phone_that_syncs_once_a_day_shows_the_note() {
         alice.net.set_now(Some(now));
         if day != 4 {
             deaf_text(day);
+        }
+        if day == 5 {
+            say(&alice, &carol, "c1", "hello carol");
         }
         round(&[&alice]);
         assert_eq!(carriers(&alice, &bob).0.len(), 1, "day {day}: an offer is out");
@@ -750,9 +757,16 @@ fn a_phone_without_a_connection_gets_no_note_and_loses_none() {
     };
     assert_eq!([2, 3, 5].map(try_round), ["", "", ""]);
 
-    // The connection is back, but breaks before the round makes the offer.
+    // The relay is reached again, but fails each round before the mailbox is
+    // read: still nobody stops an offer alone.
     let proxy = Proxy::start(&addr);
     let broken = NetworkMessenger::new(alice.core.clone(), proxy.addr.clone(), 0, 2000);
+    broken.set_now(Some(T0 + WEEK + 6 * DAY));
+    proxy.arm(1, Cut::Request); // PUT_BUNDLE, the round's first request.
+    assert!(!broken.sync_conversations().errors.is_empty() && proxy.fired());
+    assert_eq!(note(&alice, &bob), "");
+
+    // Now each round breaks once it read Bob's text.
     broken.set_now(Some(T0 + WEEK + 6 * DAY));
     lose(&addr, &relay, &bob, |_| true); // The offer, sent again meanwhile.
     say(&bob, &alice, "b3", "still here");
@@ -761,6 +775,46 @@ fn a_phone_without_a_connection_gets_no_note_and_loses_none() {
     assert!(!broken.sync_conversations().errors.is_empty() && proxy.fired());
     assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
     assert_eq!(try_round(7), NOTE_REKEY_OVERDUE, "kept");
+    relay.stop();
+}
+
+/// The offer due can be made by the second `sync` of a round, which runs
+/// after the notes were set: here the first one breaks after it read Bob's
+/// text, and a session with Carol is started in between. The note goes in
+/// the same round, and the fourth offer a day later does not bring it back
+/// for Bob, who is away.
+#[test]
+fn a_note_goes_in_the_round_whose_second_sync_makes_the_offer() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let carol = Device::new(&addr, 3);
+    meet(&alice, &carol);
+    round(&[&carol]); // Carol's bundle on the relay.
+    for day in 0..2 {
+        alice.net.set_now(Some(T0 + WEEK + day * DAY));
+        round(&[&alice]);
+    }
+    lose(&addr, &relay, &bob, |_| true);
+    say(&bob, &alice, "b2", "still here");
+    round(&[&bob]);
+    let second = carriers(&alice, &bob).0;
+
+    let proxy = Proxy::start(&addr);
+    let net = NetworkMessenger::new(alice.core.clone(), proxy.addr.clone(), 0, 2000);
+    say(&alice, &carol, "c1", "hello carol");
+    net.set_now(Some(T0 + WEEK + 3 * DAY));
+    proxy.arm(5, Cut::Request); // The first `sync`'s DELETE never arrives.
+    let r = net.sync_conversations();
+    assert!(!r.errors.is_empty() && proxy.fired() && r.accepted == 1, "{r:?}");
+    let third = carriers(&alice, &bob).0;
+    assert!(third.len() == 1 && third != second, "made in the second sync");
+    assert_eq!(note(&alice, &bob), "");
+    for day in 4..7 {
+        alice.net.set_now(Some(T0 + WEEK + day * DAY));
+        round(&[&alice]);
+        assert_eq!(note(&alice, &bob), "", "day {day}");
+    }
     relay.stop();
 }
 

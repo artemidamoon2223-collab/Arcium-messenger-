@@ -803,8 +803,8 @@ prevent this without putting the offer and the answer into every message
   again, which clears "heard"), the note stays until an answer is accepted
   or the session is another, or another note of the conversation is written
   over it; then it comes back once the peer is heard. Set because the rekey
-  is stalled, only in a round that opened its connection to the relay, it
-  stays until the offer due is made or answered. Its wording is the code PR's. The remedy is the user's, as for
+  is stalled, only in a round that accepted a new message (of any contact),
+  it stays until the offer due is made or answered. Its wording is the code PR's. The remedy is the user's, as for
   every session: a reset starts the session again from a fresh first
   contact, whose own ML-KEM secret a relay cannot remove without stopping
   the session. That secret is new to a thief only if the ML-KEM prekey it
@@ -820,16 +820,20 @@ prevent this without putting the offer and the answer into every message
   and the count never reaches three with the peer heard. Nor is one that
   passes the offer and its answer and then drops everything the initiator
   sends: the secret is held and not mixed in, and no new offer is due (rule
-  A). The initiator's own texts then stay undelivered, which is all that
-  shows. And an offer due by the message count alone, never made, is
-  flagged only by the clock, on the eighth day.
+  A). What shows then is only that texts stay undelivered, the initiator's
+  and, since her receipts are dropped too, the peer's. And an offer due by the message count alone, never made, is
+  flagged only by the clock, on the eighth day. A relay that breaks rounds
+  until just before each of these limits, drops two offers and passes the
+  answer to the third ahead of any other message can so slow a rekey to
+  about twelve days with no note.
 - False alarms. A peer that was offline for two days and returns is flagged
   from its first message until its answer arrives, which is normally the
   next round; if it goes away again without reading its mailbox, until it
   is back. A device that opens after two days or more, and whose round
   breaks or does not get through its mailbox, can show the note until a
   round does: that one reads the answer waiting there, or makes the offer.
-  A device that cannot reach the relay sets no note for that.
+  A device that cannot reach the relay, or whose relay fails before the
+  mailbox is read, sets no note for that.
   Steps of the clock can make three offers within minutes
   (8.4). And an old message of the peer that arrives late, or is read from
   a stored skipped key, counts as the peer being heard.

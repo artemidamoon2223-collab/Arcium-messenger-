@@ -812,7 +812,7 @@ fn a_rekey_payload_without_a_control_block_is_answered_and_changes_nothing() {
 }
 
 /// A carrier that arrives again is answered again at most once a minute,
-/// as a text is (`receipt_again`): the first delivery draws a receipt; the
+/// as a text is (`commit_answers`): the first delivery draws a receipt; the
 /// first repeat in that minute another; further repeats in that minute
 /// none; the first in the next minute one, then none. No repeat draws an
 /// answer.

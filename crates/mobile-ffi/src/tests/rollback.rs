@@ -13,7 +13,7 @@
 //!
 //! Both devices read a fixed minute, so a receipt for a message the contact
 //! sent again is limited to one per minute here as in use
-//! (`NetworkMessenger::receipt_again`), whenever the tests run.
+//! (`NetworkMessenger::commit_answers`), whenever the tests run.
 
 use super::net_harness::*;
 use crate::network::wire::{client_id, Envelope};

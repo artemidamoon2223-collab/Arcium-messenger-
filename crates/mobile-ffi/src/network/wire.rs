@@ -473,6 +473,25 @@ pub mod client_id {
         [&[TEXT][..], app_id].concat()
     }
 
+    /// The receipt committed for `ids`, which the peer sent again, in the
+    /// round `round` > 0: as [`receipt`] with, in place of an id, the id
+    /// itself if there is one, and otherwise the SHA-256 of them all.
+    pub fn receipts(ids: &[[u8; 32]], round: u64) -> Vec<u8> {
+        match ids {
+            [id] => receipt(id, round),
+            _ => receipt(&hash_of(ids), round),
+        }
+    }
+
+    fn hash_of(ids: &[[u8; 32]]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for id in ids {
+            h.update(id);
+        }
+        h.finalize().into()
+    }
+
     /// The receipt for `id`. `round` > 0 names a later receipt for the same
     /// message, sent because the peer sent the message again.
     pub fn receipt(id: &[u8; 32], round: u64) -> Vec<u8> {
@@ -488,12 +507,7 @@ pub mod client_id {
     /// so naming them again commits nothing new. `round` > 0 names a later
     /// GONE for the same ids, sent because the peer sent one of them again.
     pub fn gone(ids: &[[u8; 32]], round: u64) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        for id in ids {
-            h.update(id);
-        }
-        let mut out = [&[GONE][..], &h.finalize()[..]].concat();
+        let mut out = [&[GONE][..], &hash_of(ids)[..]].concat();
         if round > 0 {
             out.extend_from_slice(&round.to_be_bytes());
         }

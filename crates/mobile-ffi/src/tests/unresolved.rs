@@ -51,7 +51,7 @@ fn handle(of: &Device) -> u64 {
 
 /// Every `COMMIT` on `d`'s store fails while the returned connection holds
 /// its read transaction; reads still work. `release` ends it.
-fn block_commits(d: &Device) -> Connection {
+pub(super) fn block_commits(d: &Device) -> Connection {
     block_commits_at(&d.path)
 }
 
@@ -65,7 +65,7 @@ fn block_commits_at(path: &str) -> Connection {
     reader
 }
 
-fn release(reader: Connection) {
+pub(super) fn release(reader: Connection) {
     reader.execute_batch("ROLLBACK").unwrap();
 }
 

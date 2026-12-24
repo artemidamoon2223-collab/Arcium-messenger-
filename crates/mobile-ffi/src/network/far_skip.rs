@@ -343,6 +343,7 @@ impl NetworkMessenger {
                 Ok(Received::Accepted(message)) => {
                     report.accepted += 1;
                     self.far_progress(handle, report);
+                    self.contact_heard(handle, &message.plaintext);
                     crash_point("after_accept");
                     #[cfg(test)]
                     far_hook::run(far_hook::Stage::BeforeSettle, handle);

@@ -814,6 +814,29 @@ impl ArciumCore {
         }
     }
 
+    /// What tells the session under `session_id` from an earlier or later one
+    /// with the same contact, which has the same id: the
+    /// [`handshake_identity`] of the handshake it came from, this device's
+    /// own or the contact's. `None` without a session. All zeros if the
+    /// handshake of a responder session was not recorded (a build before
+    /// [`accepted_handshake_key`]) or cannot be read.
+    pub(crate) fn session_origin(&self, session_id: u64) -> Result<Option<[u8; 32]>, CoreError> {
+        let Some(peer) = self.session_peer(session_id)? else {
+            return Ok(None);
+        };
+        if let Some(own) = self.initiator_handshake(session_id)? {
+            return Ok(Some(handshake_identity(&own)));
+        }
+        let store = self.store.lock().map_err(|_| CoreError::Storage {
+            msg: "mutex poisoned".into(),
+        })?;
+        match store.get(&accepted_handshake_key(&peer)) {
+            Ok(bytes) => Ok(Some(bytes.as_slice().try_into().unwrap_or_default())),
+            Err(StorageError::NotFound | StorageError::Decryption) => Ok(Some([0; 32])),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Whether `identity` is the [`handshake_identity`] of the handshake
     /// this device's latest responder session with `peer` came from (as
     /// [`Self::is_accepted_handshake`], from the identity instead of the

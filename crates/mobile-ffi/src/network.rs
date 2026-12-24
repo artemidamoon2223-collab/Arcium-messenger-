@@ -275,13 +275,32 @@ pub struct NetworkMessenger {
     /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
     /// new process has seen none yet. Goes with the contact.
     restarts: Mutex<HashMap<[u8; 32], (Instant, bool)>>,
-    /// Per session, messages that arrived after their key was gone (R-21),
-    /// collected during a round and named to the peer in GONE messages at
-    /// its end ([`Self::commit_gone`]). In memory only, and emptied after
-    /// every round: a message not named (a crash, a round that failed) is
-    /// sent again by the peer and found again. A session given up in the
-    /// round names none ([`Self::forget_forgotten_notes`]).
+    /// Per session, messages this round found that arrived after their key
+    /// was gone (R-21), to be named to the peer in GONE messages. In memory
+    /// only, and emptied after every round: what a round that did not fail
+    /// before [`Self::commit_answers`] found goes to `noted` there, and the
+    /// rest is sent again by the peer and found again. A session given up in
+    /// the round names none ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
+    /// Per session, messages accepted before that arrived again in this round
+    /// although their receipt had left the outbox. In memory only, and
+    /// emptied after every round, as `gone` is; what a round that did not
+    /// fail found goes to `noted`.
+    again: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
+    /// Per session and kind of answer, the messages found in earlier rounds
+    /// (`again`, `gone`) and not answered yet because the waits of
+    /// [`Self::answer_due`] were not over, oldest first, each once, at most
+    /// [`NOTED_PER_SESSION`] ([`Self::commit_answers`]). In memory only: a
+    /// message forgotten with the process is found again when the contact
+    /// sends it again. They go with the session; each list names the one it
+    /// belongs to (`ArciumCore::session_origin`), since another process on
+    /// this database can replace the session unseen here.
+    noted: Mutex<HashMap<(u64, Answer), Noted>>,
+    /// Per session and kind of answer, the minute of the last answer to
+    /// messages that arrived again and how many went since the contact last
+    /// sent something new ([`Self::answer_due`]). In memory only: a new
+    /// process starts with none.
+    answered: Mutex<HashMap<(u64, Answer), Answered>>,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]
     /// (R-21). Such a message is named when it arrives again: a late text
@@ -291,8 +310,8 @@ pub struct NetworkMessenger {
     /// other's GONE messages round after round; a fault that delivers one
     /// twice draws one GONE more. A message named stays noted, so it is
     /// named again at its next arrival (its GONE lost, or a round that
-    /// failed before committing it), at most once a minute
-    /// ([`Self::name_gone`]). In memory only: a restart forgets them, and
+    /// failed before committing it), when the session's waits allow it
+    /// ([`Self::answer_due`]). In memory only: a restart forgets them, and
     /// the texts are found again on their next two arrivals; deleting the
     /// contact or giving the session up clears the session's notes.
     forgotten_seen: Mutex<HashMap<u64, VecDeque<[u8; 32]>>>,
@@ -365,6 +384,42 @@ impl Default for Limits {
         }
     }
 }
+
+/// The answers to messages that arrive again ([`NetworkMessenger::answer_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Answer {
+    /// A receipt for messages accepted before.
+    Receipt,
+    /// A GONE for messages beyond recall.
+    Gone,
+}
+
+/// The answers of one kind on one session so far (`answered`).
+#[derive(Default)]
+struct Answered {
+    /// The session (`ArciumCore::session_origin`).
+    origin: [u8; 32],
+    /// The minute of the last answer.
+    last: u64,
+    /// How many went since the contact last sent something new.
+    times: u32,
+}
+
+/// Messages of one session that wait for an answer (`noted`).
+#[derive(Default)]
+struct Noted {
+    /// The session they were found on (`ArciumCore::session_origin`).
+    origin: [u8; 32],
+    ids: Vec<[u8; 32]>,
+}
+
+/// Longest wait, in minutes, between two answers of one kind on one session
+/// ([`NetworkMessenger::answer_due`]).
+pub(crate) const ANSWER_CAP_MINUTES: u64 = 60;
+
+/// Messages of one session that wait for an answer of one kind, at most
+/// ([`NetworkMessenger::commit_answers`]): four answers' worth.
+pub(crate) const NOTED_PER_SESSION: usize = 4 * wire::MAX_RECEIPT_IDS;
 
 /// Least time between two refusals to one contact.
 pub(crate) const REFUSAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -830,6 +885,8 @@ impl NetworkMessenger {
         // Nor the messages found beyond recall in a round that failed before
         // naming them: the contact sends them again, and they are found again.
         self.gone.lock().expect("gone").clear();
+        // Nor, for the same reason, the messages to receipt again.
+        self.again.lock().expect("again").clear();
         *self.far_round.lock().expect("far_round") = FarRound::default();
         report.errors.extend(relay_refusals.line());
         (report, deadline)
@@ -859,6 +916,9 @@ impl NetworkMessenger {
             overdue_seen: Mutex::new(HashSet::new()),
             restarts: Mutex::new(HashMap::new()),
             gone: Mutex::new(HashMap::new()),
+            again: Mutex::new(HashMap::new()),
+            noted: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashMap::new()),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
             far_round: Mutex::new(FarRound::default()),
@@ -1221,7 +1281,8 @@ impl NetworkMessenger {
         }
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
-        self.commit_gone(report);
+        self.commit_answers(Answer::Gone, report);
+        self.commit_answers(Answer::Receipt, report);
         let sessions = self.sessions()?;
         // The rekey of version 3: after this round's messages, before the
         // outbox is published (`rekey`).
@@ -1254,7 +1315,7 @@ impl NetworkMessenger {
     }
 
     /// Minutes since the Unix epoch: the round of a receipt or GONE sent
-    /// again, so each is sent again at most once a minute.
+    /// again, and what the waits between them count ([`Self::answer_due`]).
     fn this_minute(&self) -> u64 {
         #[cfg(test)]
         if let Some(minute) = *self.minute.lock().expect("minute") {

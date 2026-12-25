@@ -241,8 +241,9 @@ Android contact-card and add-contact code. Specification:
   established session is accepted per contact within `RESTART_INTERVAL`
   (`restart_due` in `network/inbox.rs`); a withdrawal notice and the first
   message that follows it count as that one restart together. The limit is
-  kept in memory, so a new process accepts one at once. A withdrawal is
-  always accepted, but if the contact already had its restart within the
+  kept in memory, so a new process accepts one at once. A withdrawal
+  notice that meets the conditions above is accepted also within the
+  interval, but if the contact already had its restart within the
   interval, its first messages make no session until the interval is over
   (`must_wait_for_ours`). A change must not add a way for a contact to
   replace a session that passes neither check.

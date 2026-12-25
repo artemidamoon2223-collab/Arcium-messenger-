@@ -12,8 +12,8 @@ citation, an **experimental finding** with its provenance, or a **proposal that
 is not implemented**. The three are labelled separately throughout and must not
 be collapsed. This skill keeps no per-mechanism copy of Arcium's current
 state: `references/arcium-integration-map.md` says where to read it, carries
-the commands to re-derive it, and keeps one dated status, that of the
-proposed stages.
+the commands to re-derive it; it records no status for the proposed stages
+either.
 
 ## This skill authorizes nothing
 

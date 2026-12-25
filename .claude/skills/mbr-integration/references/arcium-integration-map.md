@@ -85,8 +85,11 @@ namespace nobody added to it. Read it there and keep no copy of it here.
 Dependency order, not priority. No stage is authorized by this file.
 
 Which stages exist is not recorded here: read it from the code and the
-specifications where part 1 points (S2-B2 §3, §5, §6 for S1 to S4; the
-explicit-states row for S5; the last grep of part 1 for S6 and S7).
+specifications where part 1 points (the transaction and durability rows for
+S1; S2-B2 §3, §5, §6 for S2 to S4; the explicit-states row for S5, whose
+shape differs from this proposal and is not to be cited as S5; the last grep
+of part 1 for S6 and S7; for S8 nothing in part 1 points to code, so do not
+claim it).
 
 | # | stage | modules | prerequisite |
 |---|---|---|---|

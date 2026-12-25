@@ -113,7 +113,7 @@ while the intended methods remained.
 
 ## The proof boundary
 
-The table is a reading of the workflows, not a record of any run; re-derive
+The CI cells are a reading of the workflows, not a record of any run; re-derive
 it with the commands at the top before citing a cell.
 
 | level | x86_64 | arm64-v8a |

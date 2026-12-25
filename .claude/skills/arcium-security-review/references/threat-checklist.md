@@ -61,21 +61,27 @@ at); in `network/`, `rekey.rs` (the carriers of the version-3 rekey).
   costs a decapsulation under a prekey pair, and the relay can supply any
   number of them. Is every such decapsulation still counted per contact and
   pair (`failed_first.rs`), nothing more decapsulated for that contact under
-  that pair past `FAILED_FIRST_BOUND`, and the pair rotated early? A new
+  that pair past `FAILED_FIRST_BOUND`, and the pair rotated early, at most
+  once per `SIGNED_PREKEY_PERIOD_SECS` (the relay can drive the count)? A new
   path that decapsulates must count too.
 - **Version floor.** A contact's floor is raised only in the transactions
   that make a session and lowered only by `delete_contact`
   (`version_floor.rs`, `docs/PQ-VERSION-FLOOR-DESIGN.md`). A change must
-  not start a session below it, lower it anywhere else, or let a bundle the
-  relay serves decide the version.
+  not start or answer a session below it, lower it anywhere else, raise it
+  from a bundle or handshake that has not verified, or send anything but
+  the handshake and its OPEN on a session started below this build's own
+  version before the contact confirms it.
 - **Rekey carriers.** An offer or an answer of the version-3 rekey travels
   in a durable message of its own (`network/rekey.rs`,
   `docs/PQ-REKEY-V3-DESIGN.md`): at most one carrier of a kind is pending
   per session, the newest replacing, and none is made on a session that
   has not received. Whoever drops or delays messages can keep a rekey from
-  finishing; the user is told by `NOTE_REKEY_OVERDUE` (`network/chat.rs`).
-  A change must keep that note reachable and must not clear it without an
-  accepted answer or a new session.
+  finishing; the user of the device that started the session is told by
+  `NOTE_REKEY_OVERDUE` (`network/chat.rs`, whose comment gives its two
+  rules). A change must keep that note reachable and must not clear it
+  earlier than those rules do: set by the count of unanswered offers, only
+  on an accepted answer or another session; set by the clock, also when
+  the offer due is made.
 - **KDF and domain separation.** Every HKDF `info` label and domain constant
   serves one purpose; a new derivation reuses none. Truncation width and byte
   order are deliberate — see the module notes in `session_handle.rs` and
@@ -235,8 +241,11 @@ Android contact-card and add-contact code. Specification:
   established session is accepted per contact within `RESTART_INTERVAL`
   (`restart_due` in `network/inbox.rs`); a withdrawal notice and the first
   message that follows it count as that one restart together. The limit is
-  kept in memory, so a new process accepts one at once. A change must not
-  add a path that replaces a session without asking it.
+  kept in memory, so a new process accepts one at once. A withdrawal is
+  always accepted, but if the contact already had its restart within the
+  interval, its first messages make no session until the interval is over
+  (`must_wait_for_ours`). A change must not add a way for a contact to
+  replace a session that passes neither check.
 - **Forged or replayed refusals and handshakes.** A refusal restarts first
   contact (`take_refusal` → `restart_after_refusal`) only if its tag checks for
   the sender's pinned key and ours and it names the handshake of our own
@@ -317,17 +326,19 @@ Specification: `docs/NET-MESSAGING.md`.
   `REFUSAL_INTERVAL` (`network/refusals.rs`). A new automatic reply to
   something the relay can replay needs such a bound.
 - **Relay resource limits.** What one client can make the relay hold is
-  bounded in `crates/relay/src/server.rs` (`RelayConfig`; `serve` refuses a byte or connection limit below its
-  smallest value): stored bytes per sender (`max_sender_bytes`, not applied
-  on V1); all bundles together (`max_bundle_bytes`,
+  bounded in `crates/relay/src/server.rs` (`RelayConfig`; `serve` refuses values out of range): all stored
+  envelopes together (`max_total_bytes`) and per mailbox (`max_mailbox`);
+  stored bytes per sender (`max_sender_bytes`, not applied on V1); all
+  bundles together (`max_bundle_bytes`,
   the ones put longest ago dropped first); open connections in all and per
   address (`max_connections`, `max_connections_per_address`, an IPv6
   address counted as its /64 network, `counted_as`); the bytes held of a
   frame before a valid AUTH (`PRE_AUTH_FRAME`); and the age of an envelope
-  (`ttl`, `--ttl-secs`). A change must keep each limit checked before the
-  relay holds what it bounds, and must not claim more for them than the
-  module does: they bound one sender or one address, not many, and clients
-  that arrive through one forwarder (an onion service) share one address.
+  (`ttl`, `--ttl-secs`). A change must keep each size and connection limit
+  checked before the relay keeps what it bounds, and must not claim more
+  for them than the module does: the per-sender and per-address limits do
+  not bound someone with many keys or addresses, and clients that arrive
+  through one forwarder (an onion service) share one address.
 - **Retransmission identity.** A retransmission carries identical bytes and so
   the same message id.
 - **Time bounds.** One relay request is bounded as a whole by
@@ -514,7 +525,8 @@ before the work starts (`CLAUDE.md`, the ladder, rung 3).
 - **Guard and settings.** Does a change to `guard.py` or `settings.json`
   let a merge, a write to `main`, a deploy or a protection change through
   without asking, or widen what runs without a prompt? Does `qc.py` still
-  give every path its classes and owner gate (`self-test`, the pinned
+  give every path its classes, and the owner gate where its class has one
+  (`self-test`, the pinned
   `EXPECTED` of its tests)?
 - **Whose text is an order.** Does the change make text from another chat,
   a GitHub event, a page, a journal record or a subagent's report count as

@@ -96,7 +96,9 @@ here.
   program, devnet included; below it, the steps of that later devnet deploy,
   which needs open network and a toolchain the agent sandbox does not have.
 - `docs/RELAY-DEPLOY.md` — running one `arcium-relay` (V2, with `--db` and
-  `--keys`) on a rented Linux server, and configuring the app for it.
+  `--keys`) on a rented Linux server, and configuring the app for it. The guide
+  does not say whether its steps were run; do not cite it as evidence that
+  they were.
 - `docs/RELAY-PRODUCTION-DESIGN.md` — why the production relay is built as it
   is (persistence, TLS with a pinned key, mailbox authentication) and what it
   left open; its sections 1 and 2 describe the relay before that work.
@@ -111,8 +113,8 @@ here.
 - `docs/SECURITY-REVIEW-2026-12-15-attack-surface.md` — a read-only snapshot
   review of the attack surface, protocol states and mode combinations at
   the commit it names; leads, like the tracker.
-- Models (ProVerif, and simulations for the rekey), each directory with the
-  design it belongs to:
+- Models (ProVerif, and simulations for the rekey), each directory's README naming its
+  design:
   `docs/pq-handshake-v2-proverif/`, `docs/pq-rekey-v3-models/`,
   `docs/withdrawal-notice-proverif/`. A model checks what it models, not the
   code.

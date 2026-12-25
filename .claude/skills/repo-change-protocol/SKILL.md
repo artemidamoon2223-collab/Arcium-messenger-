@@ -89,10 +89,11 @@ Open it as a draft; it is marked ready only as part of an instructed merge
 `CLAUDE.md` sets what else a PR carries and what comes before it; it is
 not repeated here, so read it there: the `Готово, когда` line written before
 the work, and the final output lines of its commands quoted word for word
-(«Команды проверки»); the line `Rung N: <classes>`, with the classes and
-required reviews taken from `python3 -B .claude/qc/qc.py classify <base>`,
-the review blocks, and the fresh-context reviewer where the ladder asks for
-one («Ревью и CI»); and the stop after two failed attempts at a fix («Две
+(«Команды проверки»); the line `Rung N: <classes>`, with the classes from
+`python3 -B .claude/qc/qc.py classify <base>`; the reviews, from its
+`required_reviews`, the review rule and the ladder together, with their
+result blocks and the fresh-context reviewer where one is asked for
+(«Ревью и CI»); and the stop after two failed attempts at a fix («Две
 попытки»).
 
 Leave the merge decision to the owner.

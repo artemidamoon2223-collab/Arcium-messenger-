@@ -755,8 +755,9 @@ impl NetworkMessenger {
         let also: Vec<Vec<u8>> = ids.iter().map(|id| client_id::receipt(id, 0)).collect();
         match self.core.send_committed_also(handle, &client_id::receipts(ids, 0), &also, &payload)? {
             SendResult::Sent { .. } => Ok(()),
-            // Not reached: the records of all these ids are committed
-            // together and never deleted, so each would have a receipt.
+            // Another instance on this store committed the receipt for the
+            // same messages since they were checked: the next round finds
+            // that they have one.
             _ => Err(CoreError::Storage {
                 msg: "a receipt for these messages was committed before".into(),
             }),

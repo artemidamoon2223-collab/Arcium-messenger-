@@ -1224,7 +1224,12 @@ section is how the network layer moves it (`network/rekey.rs`).
     about 24 rounds with something to receipt.
   - It grows by this device's clock, so also while the phone sleeps. A
     clock set forward gives a contact at most the 512 KiB that may be saved,
-    once; one set back gives nothing.
+    each time it is; one set back gives nothing.
+  - An answer to a repeat waits for more room than a first receipt, since it
+    leaves theirs: about 13 minutes from an empty room if the contact sends
+    nothing new, longer while new texts use the room as fast as it grows. So
+    a sender whose receipts were lost can wait beyond what "Answers to
+    repeats", below, says.
   - It is per contact, so contacts together draw as many times as much; and
     it is a share of the default cap, more on a relay whose operator lowered
     that one.

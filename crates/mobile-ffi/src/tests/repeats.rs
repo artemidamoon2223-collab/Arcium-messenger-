@@ -407,6 +407,85 @@ fn an_answer_that_failed_to_commit_goes_in_the_next_round() {
     relay.stop();
 }
 
+/// When the store cannot be read as a round's finds are noted, it is not
+/// known which session they are of. Messages to receipt again are kept all
+/// the same and answered later; one beyond recall is kept only beside
+/// notes, which name the session, and is otherwise found again when the
+/// contact sends it again.
+#[test]
+fn finds_of_a_round_whose_session_cannot_be_read() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob, _) = delivered(&addr);
+    let handle = crate::local_session_handle(alice.pk.clone()).unwrap();
+    let waiting = |kind| bob.net.answers_noted(handle, kind);
+    let commit = |kind, minute: u64| {
+        bob.net.set_minute(Some(minute));
+        let mut report = SyncReport::default();
+        bob.net.commit_answers(kind, &mut report);
+        report.errors.len()
+    };
+    let unreadable = |kind| {
+        let blocked = super::unresolved::block_reads(&bob);
+        let errors = commit(kind, M);
+        super::unresolved::release(blocked);
+        errors
+    };
+    bob.net.note_repeats(handle, vec![[1; 32], [2; 32]]);
+    assert_eq!((unreadable(Answer::Receipt), waiting(Answer::Receipt)), (1, 2), "kept");
+    assert_eq!((commit(Answer::Receipt, M), waiting(Answer::Receipt)), (0, 0));
+    assert_eq!(receipts_again(&bob), 1, "one receipt for both");
+
+    bob.net.note_gone(handle, vec![[3; 32]]);
+    assert_eq!((unreadable(Answer::Gone), waiting(Answer::Gone)), (1, 0), "not kept alone");
+    bob.net.note_gone(handle, vec![[3; 32]]);
+    assert_eq!((commit(Answer::Gone, M), waiting(Answer::Gone)), (0, 0), "answered");
+    bob.net.note_gone(handle, vec![[4; 32]]);
+    assert_eq!((commit(Answer::Gone, M), waiting(Answer::Gone)), (0, 1), "within the wait");
+    bob.net.note_gone(handle, vec![[5; 32]]);
+    assert_eq!((unreadable(Answer::Gone), waiting(Answer::Gone)), (1, 2), "beside the other");
+    assert_eq!((commit(Answer::Gone, M + 1), waiting(Answer::Gone)), (0, 0));
+    relay.stop();
+}
+
+/// Finds noted while the session could not be read, under the session of
+/// earlier notes, go with them: another process replaced the session, and a
+/// GONE of theirs on the new one could give up a text that can still be
+/// read.
+#[test]
+fn finds_of_an_unread_session_are_not_answered_on_the_next_one() {
+    use super::restart::{handle, talking};
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking(&addr);
+    let other = crate::network::NetworkMessenger::new(bob.core.clone(), addr.clone(), 0, 2000);
+    let alices = handle(&alice);
+    bob.net.set_minute(Some(M));
+    let gone = |id: u8, blocked: bool| {
+        bob.net.note_gone(alices, vec![[id; 32]]);
+        let lock = blocked.then(|| super::unresolved::block_reads(&bob));
+        let mut report = SyncReport::default();
+        bob.net.commit_answers(Answer::Gone, &mut report);
+        if let Some(lock) = lock {
+            super::unresolved::release(lock);
+        }
+        assert_eq!(report.errors.is_empty(), !blocked, "{report:?}");
+        bob.net.answers_noted(alices, Answer::Gone)
+    };
+    assert_eq!([gone(1, false), gone(2, false), gone(3, true)], [0, 1, 2]);
+    alice.net.reset_session(bob.pk.clone()).unwrap();
+    assert!(alice.net.sync_conversations().errors.is_empty());
+    assert_eq!(other.sync_conversations().sessions_accepted, 1);
+    bob.net.set_minute(Some(M + 100));
+    let mut report = SyncReport::default();
+    bob.net.commit_answers(Answer::Gone, &mut report);
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(bob.net.answers_noted(alices, Answer::Gone), 0, "dropped");
+    let pending = bob.core.pending_outgoing(alices).unwrap();
+    assert!(!pending.iter().any(|m| m.client_message_id.starts_with(b"g")), "and not named");
+    relay.stop();
+}
+
 /// Another messenger on the same database gives the session up, or replaces
 /// it by the contact's next one. What this one had noted belongs to the old
 /// session: it is dropped, without an error, and never named on the new one,

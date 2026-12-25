@@ -240,8 +240,8 @@ pub struct NetworkMessenger {
     /// is sent once more, and the backoff starts again. Each round drops the
     /// entries nothing reads any more ([`Self::prune_sent`]; tracker R-22).
     last_sent: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
-    /// Recipients the relay last refused to store an envelope for (a full
-    /// mailbox): when, and how many times in a row. Nothing is sent to one
+    /// Recipients the relay last refused to store an envelope for (FULL, for
+    /// what `outbox`'s `send_to` lists): when, and how many times in a row. Nothing is sent to one
     /// while its wait runs; the wait is that of a retransmission
     /// ([`Self::retransmit_wait`]). The first envelope the relay stores for
     /// the recipient removes it. In memory only, like `last_sent`.
@@ -267,8 +267,8 @@ pub struct NetworkMessenger {
     refusals: Mutex<Refusals>,
     /// Sessions whose rekey was overdue as their offer was made again
     /// (`rekey`), until the next `sync_conversations` sets the note from it.
-    /// In memory only: lost with the process, it is seen again at a later
-    /// offer.
+    /// In memory only: after the process died the note is set again once the
+    /// contact is heard (a note already up stays).
     overdue_seen: Mutex<HashSet<u64>>,
     /// When each contact last replaced its session here or withdrew it, and
     /// whether this device must start the next one
@@ -294,7 +294,8 @@ pub struct NetworkMessenger {
     /// message forgotten with the process is found again when the contact
     /// sends it again. They go with the session; each list names the one it
     /// belongs to (`ArciumCore::session_origin`), since another process on
-    /// this database can replace the session unseen here.
+    /// this database can replace the session unseen here. If that could not
+    /// be read, see [`Self::note_unplaced`].
     noted: Mutex<HashMap<(u64, Answer), Noted>>,
     /// Per session and kind of answer, the minute of the last answer to
     /// messages that arrived again and how many went since the contact last
@@ -408,9 +409,24 @@ struct Answered {
 /// Messages of one session that wait for an answer (`noted`).
 #[derive(Default)]
 struct Noted {
-    /// The session they were found on (`ArciumCore::session_origin`).
-    origin: [u8; 32],
+    /// The session they were found on (`ArciumCore::session_origin`);
+    /// `None` while that could not be read
+    /// ([`NetworkMessenger::note_unplaced`]).
+    origin: Option<[u8; 32]>,
     ids: Vec<[u8; 32]>,
+}
+
+impl Noted {
+    /// Adds `found` in id order, each message once, up to
+    /// [`NOTED_PER_SESSION`] in all.
+    fn add(&mut self, mut found: Vec<[u8; 32]>) {
+        found.sort_unstable();
+        found.dedup();
+        let known: HashSet<[u8; 32]> = self.ids.iter().copied().collect();
+        found.retain(|id| !known.contains(id));
+        found.truncate(NOTED_PER_SESSION.saturating_sub(self.ids.len()));
+        self.ids.append(&mut found);
+    }
 }
 
 /// Longest wait, in minutes, between two answers of one kind on one session

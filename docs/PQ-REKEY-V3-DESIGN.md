@@ -804,7 +804,9 @@ prevent this without putting the offer and the answer into every message
   or the session is another, or another note of the conversation is written
   over it; then it comes back once the peer is heard. Set because the rekey
   is stalled, only in a round that accepted a new message (of any contact),
-  it stays until the offer due is made or answered. Its wording is the code PR's. The remedy is the user's, as for
+  it stays until the offer due is made or answered. The making of the offer
+  drops it, in whatever kind of round, before a later offer could make it
+  pass for one set by the count (tracker R-96). Its wording is the code PR's. The remedy is the user's, as for
   every session: a reset starts the session again from a fresh first
   contact, whose own ML-KEM secret a relay cannot remove without stopping
   the session. That secret is new to a thief only if the ML-KEM prekey it

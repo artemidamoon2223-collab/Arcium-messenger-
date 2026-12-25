@@ -50,14 +50,14 @@ impl NetworkMessenger {
     /// next round recovers it first, as for any send.)
     pub(super) fn rekey_pass(&self, sessions: &[([u8; 32], u64)], read_to_end: bool, report: &mut SyncReport) {
         let now = self.this_second();
-        for (_, handle) in sessions {
-            if let Err(e) = self.rekey_session(*handle, now, read_to_end) {
+        for (peer, handle) in sessions {
+            if let Err(e) = self.rekey_session(peer, *handle, now, read_to_end) {
                 report.errors.push(format!("renewing a session's keys: {e}"));
             }
         }
     }
 
-    fn rekey_session(&self, handle: u64, now: u64, read_to_end: bool) -> Result<(), CoreError> {
+    fn rekey_session(&self, peer: &[u8; 32], handle: u64, now: u64, read_to_end: bool) -> Result<(), CoreError> {
         // The outbox is listed before the state is read. Rounds are not
         // serialized: a carrier another round commits after the listing is
         // not in it, so it is never given up here as unneeded; one it
@@ -82,16 +82,33 @@ impl NetworkMessenger {
             crash_point("rekey_after_answer");
         }
         if status.offer_due && (read_to_end || !status.offer_outstanding) {
+            // At most three offers unanswered, and the contact silent since a
+            // third: the count has not set the note since an answer was last
+            // accepted, so one that shows was set by the clock (or is left
+            // from before that answer), and this offer ends what it says.
+            // Dropped here, before the offer: the conversation may not be
+            // updated before a fourth offer is out (a round that ends early,
+            // another process), and the note would then pass for one set by
+            // the count, which stays (tracker R-96). A failure is reported
+            // and does not keep the offer from being made.
+            let mut dropped = Ok(());
+            if !status.overdue && !status.offered_past_overdue {
+                #[cfg(test)]
+                chat::test_hooks::before_note_drop();
+                dropped = self.drop_rekey_note(peer);
+            }
             // Making the offer clears "the contact was heard", so a rekey
             // overdue until now no longer reads as overdue after it: noted
             // for the conversation, which is updated after this pass
-            // (tracker R-49).
-            if status.overdue {
+            // (tracker R-49). Read again after the drop: another round may
+            // have heard the contact since, and set the note by the count.
+            if self.core.rekey_status(handle, now)?.overdue {
                 self.overdue_seen.lock().expect("overdue_seen").insert(handle);
             }
             let payload = Payload::Rekey.encode_behind(Prefix::Offer)?;
             self.core.send_carrier(handle, Carrier::Offer { now }, &payload)?;
             crash_point("rekey_after_offer");
+            dropped?;
         }
         Ok(())
     }

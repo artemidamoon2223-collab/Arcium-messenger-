@@ -1608,15 +1608,23 @@ impl NetworkMessenger {
 
     /// Clears the note of an overdue rekey with `peer` if neither of its
     /// rules holds any more: this round's second `sync`, after the notes were
-    /// set, may have made the offer that was due, or read the answer. (Left
-    /// there, a note set by the clock would pass for one set by the count
-    /// once a fourth offer is out.)
+    /// set, may have read the answer. (A note set by the clock goes as the
+    /// offer due is made, `rekey_session`.)
     fn drop_ended_rekey_note(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
         if self.meta(peer)?.note != NOTE_REKEY_OVERDUE || !self.has_session_with(peer)? {
             return Ok(());
         }
         let status = self.core.rekey_status(handle_of(peer), self.this_second())?;
         if status.overdue || status.offered_past_overdue || status.stalled {
+            return Ok(());
+        }
+        self.drop_rekey_note(peer)
+    }
+
+    /// Clears the note of an overdue rekey with `peer`, if it shows. Whether
+    /// it may go is the caller's to know.
+    pub(super) fn drop_rekey_note(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
+        if self.meta(peer)?.note != NOTE_REKEY_OVERDUE {
             return Ok(());
         }
         self.update_meta(peer, |m| {
@@ -2444,6 +2452,7 @@ pub(crate) mod test_hooks {
         static META_RETIRE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_LIFT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static AFTER_START: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        static BEFORE_NOTE_DROP: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static UNREAD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -2465,6 +2474,19 @@ pub(crate) mod test_hooks {
 
     pub(super) fn after_start() {
         if let Some(f) = AFTER_START.with(|h| h.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    /// Runs `f` once, on this thread, in the next rekey pass that makes an
+    /// offer, after it read the session's state and before it drops a note
+    /// the clock set.
+    pub(crate) fn set_before_note_drop(f: impl FnOnce() + 'static) {
+        BEFORE_NOTE_DROP.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(in crate::network) fn before_note_drop() {
+        if let Some(f) = BEFORE_NOTE_DROP.with(|h| h.borrow_mut().take()) {
             f();
         }
     }

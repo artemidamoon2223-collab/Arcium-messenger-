@@ -632,10 +632,15 @@ impl Messenger {
     /// and differs from `client_id` and from the others
     /// ([`MessagingError::InvalidClientMessageId`] otherwise).
     ///
-    /// [`abandon_outgoing`](Self::abandon_outgoing) rewrites only the record
-    /// of `client_id`: the others then read as acknowledged. Giving up the
-    /// session rewrites them all when the outbox record cannot be read, and
-    /// only that of `client_id` otherwise.
+    /// Giving the message up ([`abandon_outgoing`](Self::abandon_outgoing),
+    /// [`forget_peer`](Self::forget_peer), the switch) marks only the record
+    /// of `client_id` abandoned, since the outbox record names no other: the
+    /// others then read [`SendOutcome::AlreadyAcknowledged`], though nothing
+    /// acknowledged the message. (`forget_peer` and the switch rewrite them
+    /// all if the outbox record cannot be read.) So this is for messages
+    /// whose fate the caller does not read from `also`: the network layer
+    /// uses it for receipts, where that answer means "was receipted once" and
+    /// a repeated message is receipted again.
     pub fn send_also_as(
         &mut self,
         store: &mut EncryptedStore,

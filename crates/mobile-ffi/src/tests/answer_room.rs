@@ -8,7 +8,7 @@ use crate::network::chat::ChatEntryState;
 use crate::network::wire::{client_id, ids_envelope_len, ids_fitting, Envelope, Payload, BUCKETS, MAX_RECEIPT_IDS};
 use crate::network::{
     ids_a_size_below, relay_charge, Answer, SyncReport, ANSWER_CARRIER_CHARGE, ANSWER_ROOM_AT_START,
-    ANSWER_ROOM_PER_WINDOW, ANSWER_ROOM_SAVED, ANSWER_WINDOW,
+    ANSWER_ROOM_FOR_RECEIPTS, ANSWER_ROOM_PER_WINDOW, ANSWER_ROOM_SAVED, ANSWER_WINDOW,
 };
 use crate::SendResult;
 use relay::server::RelayHandle;
@@ -81,6 +81,7 @@ fn the_figures_of_the_room() {
     assert_eq!([1, 4, 5, 252, 256].map(ids_envelope_len), [256, 256, 512, 8192, 16384]);
     assert_eq!(BUCKETS.map(ids_fitting), [4, 12, 28, 60, 124, 252, 256, 256]);
     assert_eq!(ids_a_size_below(), 252);
+    assert_eq!(ANSWER_ROOM_FOR_RECEIPTS, 16_128);
     assert_eq!((relay_charge(256), relay_charge(8192), ANSWER_CARRIER_CHARGE), (2688, 10_624, 4480));
     // A receipt for all it can name costs this device less than a
     // thirty-sixth of what its messages cost the contact at the least.
@@ -249,8 +250,8 @@ fn opens_and_rekey_payloads_draw_no_more_than_texts() {
 }
 
 /// The cheap way of R-97: the same old messages again and again, which cost
-/// the contact no new room. The answers to them stop with the room, and none
-/// goes while a first receipt waits for it.
+/// the contact no new room. The answers to them stop with the room and leave
+/// that of six first receipts, and none goes while a first receipt waits.
 #[test]
 fn answers_to_repeats_stop_with_the_room() {
     let relay = start_relay();
@@ -265,7 +266,7 @@ fn answers_to_repeats_stop_with_the_room() {
         })
         .collect();
     for kind in [Answer::Receipt, Answer::Gone] {
-        bob.net.set_answer_room(a, 2 * relay_charge(16384) + relay_charge(8192));
+        bob.net.set_answer_room(a, 2 * relay_charge(16384) + relay_charge(8192) + ANSWER_ROOM_FOR_RECEIPTS);
         let mut drawn = Vec::new();
         for minute in 0..6 {
             // Something new from Alice each minute keeps the waits short.
@@ -279,6 +280,7 @@ fn answers_to_repeats_stop_with_the_room() {
             drawn.extend(take_all(&addr, &relay, &alice, &bob));
         }
         assert_eq!(drawn, [16384, 16384, 8192], "{kind:?}");
+        assert_eq!(bob.net.answer_room(a), ANSWER_ROOM_FOR_RECEIPTS, "{kind:?}: left for first receipts");
         bob.net.forget_forgotten_notes(a);
     }
 
@@ -294,6 +296,21 @@ fn answers_to_repeats_stop_with_the_room() {
     bob.net.set_answer_room(a, relay_charge(512));
     sync(&bob);
     assert_eq!(take_all(&addr, &relay, &alice, &bob), [512], "the first receipt, then nothing");
+
+    // With enough room for an answer to a repeat, none goes while a first
+    // receipt waits: 125 texts wait for one of 8192 bytes.
+    bob.net.set_answer_room(a, 0);
+    bob.net.set_minute(Some(6_000));
+    for n in 5..130 {
+        text(&addr, &alice, &bob, n);
+    }
+    sync(&bob);
+    bob.net.settle_inbox(a, &mut SyncReport::default()).unwrap();
+    bob.net.note_repeats(a, ids[..1].to_vec());
+    bob.net.commit_receipts(&mut SyncReport::default());
+    bob.net.set_answer_room(a, ANSWER_ROOM_FOR_RECEIPTS + relay_charge(256));
+    bob.net.commit_answers(Answer::Receipt, &mut SyncReport::default());
+    assert_eq!(bob.net.answers_noted(a, Answer::Receipt), 1, "noted, not answered");
     relay.stop();
 }
 
@@ -355,6 +372,14 @@ fn the_room_is_per_contact_and_outlives_the_session() {
     assert_eq!(bob.net.answer_room(a), 1000, "a clock that reads less gives nothing and takes nothing");
     bob.net.set_room_clock(Some(u64::MAX));
     assert_eq!(bob.net.answer_room(a), ANSWER_ROOM_SAVED);
+
+    // Without the test's clock it is the device's, which goes on while a
+    // phone sleeps, not one that counts from the start of the process: from
+    // 0 to now is far more than two days.
+    bob.net.set_room_clock(Some(0));
+    bob.net.set_answer_room(a, 0);
+    bob.net.set_room_clock(None);
+    assert_eq!(bob.net.answer_room(a), ANSWER_ROOM_SAVED);
     relay.stop();
 }
 
@@ -384,6 +409,45 @@ fn two_days_of_spending_stay_within_a_fourteenth_of_the_cap() {
         assert!(spent + cost > ANSWER_ROOM_SAVED + ANSWER_ROOM_PER_WINDOW - cost, "{cost}: {spent}, and no less");
         assert!(14 * spent < relay::server::DEFAULT_MAX_SENDER_BYTES as u64);
     }
+    relay.stop();
+}
+
+/// A message receipted after it was noted for the round's receipt (the
+/// application marked it read, or another instance on this store) is left
+/// out of it: the others get theirs, and it gets no second one.
+#[test]
+fn a_message_receipted_meanwhile_is_left_out() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = pair(&addr);
+    let a = handle(&alice);
+    bob.net.set_answer_room(a, 0);
+    for n in 0..3 {
+        text(&addr, &alice, &bob, n);
+    }
+    sync(&bob);
+    bob.net.set_answer_room(a, ANSWER_ROOM_AT_START);
+    let mut report = SyncReport::default();
+    bob.net.settle_inbox(a, &mut report).unwrap();
+    let ids: Vec<Vec<u8>> =
+        bob.net.received_texts(alice.pk.clone()).unwrap().into_iter().map(|t| t.message_id).collect();
+    assert!(bob.net.mark_read(alice.pk.clone(), ids[1].clone()).unwrap());
+    bob.net.commit_receipts(&mut report);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(bob.net.answer_room(a), ANSWER_ROOM_AT_START - 2 * relay_charge(256));
+    let sent = |n: usize| {
+        let id: [u8; 32] = ids[n].as_slice().try_into().unwrap();
+        match bob.core.prior_send(&key(&alice), &client_id::receipt(&id, 0)).unwrap() {
+            Some(SendResult::AlreadyPending { message }) => message.message_id,
+            other => panic!("text {n}: {other:?}"),
+        }
+    };
+    assert_eq!(sent(0), sent(2), "one receipt for the two others");
+    assert_ne!(sent(0), sent(1));
+    alice.net.sync();
+    sync(&bob);
+    alice.net.sync();
+    assert_eq!(alice.undelivered(&bob), 0);
     relay.stop();
 }
 

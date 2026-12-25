@@ -316,8 +316,6 @@ pub struct NetworkMessenger {
     /// ([`Self::answer_room`]; tracker R-97). In memory only: a new process
     /// starts each contact at [`ANSWER_ROOM_AT_START`].
     rooms: Mutex<HashMap<u64, AnswerRoom>>,
-    /// What the clock of [`Self::answer_room`] counts from.
-    started: Instant,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]
     /// (R-21). Such a message is named when it arrives again: a late text
@@ -512,6 +510,12 @@ pub(crate) const ANSWER_ROOM_AT_START: u64 = 64 * 1024;
 pub(crate) const fn relay_charge(len: usize) -> u64 {
     (len + relay::server::ENVELOPE_COST + relay::server::MAILBOX_COST) as u64
 }
+
+/// The room for answers that answers to repeats leave for the receipts of new
+/// messages: six for one message each. Whoever writes the mailbox can repeat
+/// old messages, or make ones that look late, and would otherwise keep the
+/// room empty when a new message comes.
+pub(crate) const ANSWER_ROOM_FOR_RECEIPTS: u64 = 6 * relay_charge(wire::BUCKETS[0]);
 
 /// What a carrier of a rekey answer counts ([`relay_charge`]).
 pub(crate) const ANSWER_CARRIER_CHARGE: u64 = relay_charge(wire::ANSWER_CARRIER_ENVELOPE);
@@ -945,7 +949,7 @@ impl NetworkMessenger {
                     .iter()
                     .any(|(m, _)| m.as_slice() == id.as_slice())
             {
-                if self.answer_ids(handle, 1) == 0 {
+                if self.answer_ids(handle, 1, 0) == 0 {
                     return Ok(false);
                 }
                 if matches!(self.receipt(handle, &id, 0)?, SendResult::Sent { .. }) {
@@ -1042,7 +1046,6 @@ impl NetworkMessenger {
             answered: Mutex::new(HashMap::new()),
             owed: Mutex::new(HashMap::new()),
             rooms: Mutex::new(HashMap::new()),
-            started: Instant::now(),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
             far_round: Mutex::new(FarRound::default()),
@@ -1473,14 +1476,18 @@ impl NetworkMessenger {
         self.spend_room(handle, bytes);
     }
 
-    /// Milliseconds since this messenger was made, by a clock that is never
-    /// set: what the room for answers grows by.
+    /// What the room for answers grows by: this device's clock
+    /// ([`Self::this_millis`]), which goes on while the device sleeps (an
+    /// `Instant` does not, and a phone that sleeps most of the time would
+    /// give a contact almost no room). A clock set forward gives at most
+    /// [`ANSWER_ROOM_SAVED`] at once; one set back gives nothing, and the
+    /// room grows on from there. No contact sets it.
     fn room_clock(&self) -> u64 {
         #[cfg(test)]
         if let Some(ms) = *self.room_now.lock().expect("room_now") {
             return ms;
         }
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        self.this_millis()
     }
 
     /// The room left, in bytes ([`relay_charge`]), for answers to the contact
@@ -1514,15 +1521,17 @@ impl NetworkMessenger {
     /// most [`wire::MAX_RECEIPT_IDS`]); if the room does not allow the
     /// largest envelope, as many as the size below it holds; 0 if it allows
     /// neither. The room of an answer to a rekey offer that the session owes
-    /// is left for it, so that receipts cannot hold a rekey up.
-    pub(super) fn answer_ids(&self, handle: u64, waiting: usize) -> usize {
+    /// is left for it, so that receipts cannot hold a rekey up; and
+    /// `leave` besides ([`ANSWER_ROOM_FOR_RECEIPTS`] for an answer to
+    /// repeats).
+    pub(super) fn answer_ids(&self, handle: u64, waiting: usize, leave: u64) -> usize {
         let all = waiting.min(wire::MAX_RECEIPT_IDS);
         let owes_answer = self
             .core
             .rekey_status(handle, self.this_second())
             .is_ok_and(|status| status.answer_owed);
         let kept = if owes_answer { ANSWER_CARRIER_CHARGE } else { 0 };
-        let room = self.answer_room(handle).saturating_sub(kept);
+        let room = self.answer_room(handle).saturating_sub(kept + leave);
         [all, all.min(ids_a_size_below())]
             .into_iter()
             .find(|ids| *ids > 0 && relay_charge(wire::ids_envelope_len(*ids)) <= room)
@@ -1543,7 +1552,8 @@ impl NetworkMessenger {
     }
 
     /// Milliseconds since the Unix epoch, 0 before it: the far-skip waits
-    /// (tracker R-14), which go on across a restart. Not monotonic: a clock
+    /// (tracker R-14), which go on across a restart, and the room for answers
+    /// ([`Self::room_clock`]). Not monotonic: a clock
     /// set forward shortens a wait, one set back before a chain's first
     /// sighting starts it again (docs/NET-MESSAGING.md section 8).
     fn this_millis(&self) -> u64 {

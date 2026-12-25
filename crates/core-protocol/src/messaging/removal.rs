@@ -211,7 +211,8 @@ impl Messenger {
     /// [`abandon_outgoing`](Self::abandon_outgoing), so [`send`](Self::send)
     /// and [`prior_send`](Self::prior_send) report it
     /// [`Abandoned`](super::SendOutcome::Abandoned), never acknowledged:
-    /// only a receipt acknowledges. For an outbox record that cannot be read,
+    /// only a receipt acknowledges. (Not so for the further ids of a message
+    /// sent by [`send_also_as`](Self::send_also_as): see there.) For an outbox record that cannot be read,
     /// the message id is taken from its key, and every send-id record of the
     /// peer naming that id is rewritten as abandoned. Each pending incoming
     /// message, deleted unread, leaves a `seen:` record for its id (taken

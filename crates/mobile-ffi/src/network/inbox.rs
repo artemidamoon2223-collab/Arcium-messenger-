@@ -523,7 +523,7 @@ impl NetworkMessenger {
 
     /// Applies every accepted message still in the inbox that the network
     /// layer, not the application, consumes.
-    pub(super) fn settle_inbox(&self, handle: u64, report: &mut SyncReport) -> Result<(), CoreError> {
+    pub(crate) fn settle_inbox(&self, handle: u64, report: &mut SyncReport) -> Result<(), CoreError> {
         for m in self.core.pending_committed(handle)? {
             self.settle(handle, &m.message_id, &m.plaintext, report)?;
         }
@@ -695,9 +695,9 @@ impl NetworkMessenger {
         handle: u64,
         owed: &[([u8; 32], Hold)],
     ) -> Result<Vec<([u8; 32], Hold)>, CoreError> {
-        if self.core.session_peer(handle)?.is_none() {
+        let Some(peer) = self.core.session_peer(handle)? else {
             return Ok(Vec::new());
-        }
+        };
         let mut owed = owed.to_vec();
         // Stable: within texts, and within the rest, the order found.
         owed.sort_by_key(|(_, hold)| *hold == Hold::Text);
@@ -707,16 +707,26 @@ impl NetworkMessenger {
             let count = if free {
                 wire::MAX_RECEIPT_IDS
             } else {
-                self.answer_ids(handle, left.len())
+                self.answer_ids(handle, left.len(), 0)
             };
             if count == 0 {
                 break;
             }
             let (named, rest) = left.split_at(count);
-            let ids: Vec<[u8; 32]> = named.iter().map(|(id, _)| *id).collect();
-            self.receipts(handle, &ids)?;
-            if !free {
-                self.spend_room(handle, relay_charge(wire::ids_envelope_len(count)));
+            // One receipted since it was noted (`mark_read`, or another
+            // instance on this store) is left out: naming it again would
+            // refuse the whole receipt.
+            let mut ids: Vec<[u8; 32]> = Vec::with_capacity(count);
+            for (id, _) in named {
+                if self.core.prior_send(&peer, &client_id::receipt(id, 0))?.is_none() {
+                    ids.push(*id);
+                }
+            }
+            if !ids.is_empty() {
+                self.receipts(handle, &ids)?;
+                if !free {
+                    self.spend_room(handle, relay_charge(wire::ids_envelope_len(ids.len())));
+                }
             }
             for (id, hold) in named {
                 match hold {
@@ -736,27 +746,21 @@ impl NetworkMessenger {
     /// again under the receipt id of each (`ArciumCore::send_committed_also`),
     /// so that each reads as receipted wherever that is asked
     /// (`owe_receipt`, `receipt_again`, `mark_read`). Its own id is made of
-    /// all of them; if that one is taken (the same messages were receipted
-    /// together before, and the records of it were lost: a store put back),
-    /// one with this minute is used.
+    /// all of them.
     fn receipts(&self, handle: u64, ids: &[[u8; 32]]) -> Result<(), CoreError> {
         if let [id] = ids {
             return self.receipt(handle, id, 0).map(|_| ());
         }
         let payload = Payload::Receipt(ids.to_vec()).encode()?;
         let also: Vec<Vec<u8>> = ids.iter().map(|id| client_id::receipt(id, 0)).collect();
-        for round in [0, self.this_minute() + 1] {
-            let sent = self
-                .core
-                .send_committed_also(handle, &client_id::receipts(ids, round), &also, &payload)?;
-            if matches!(sent, SendResult::Sent { .. }) {
-                return Ok(());
-            }
+        match self.core.send_committed_also(handle, &client_id::receipts(ids, 0), &also, &payload)? {
+            SendResult::Sent { .. } => Ok(()),
+            // Not reached: the records of all these ids are committed
+            // together and never deleted, so each would have a receipt.
+            _ => Err(CoreError::Storage {
+                msg: "a receipt for these messages was committed before".into(),
+            }),
         }
-        // Not reported as receipted: the next minute has an id of its own.
-        Err(CoreError::Storage {
-            msg: "a receipt for these messages was committed before".into(),
-        })
     }
 
     /// Whether an answer of `kind` to messages that arrived again may be
@@ -899,10 +903,11 @@ impl NetworkMessenger {
         // first receipt waits for that room (`commit_receipts`): answers to
         // repeats, which are smaller, would take it as it grows, and whoever
         // repeats old messages could keep the receipt back.
+        // And some room is always left for the first receipts to come.
         if self.owed.lock().expect("owed").contains_key(&handle) {
             return Ok(());
         }
-        ids.truncate(self.answer_ids(handle, ids.len()));
+        ids.truncate(self.answer_ids(handle, ids.len(), ANSWER_ROOM_FOR_RECEIPTS));
         if ids.is_empty() {
             return Ok(());
         }
@@ -1009,9 +1014,8 @@ impl NetworkMessenger {
     /// ([`Self::commit_answers`]).
     ///
     /// Only a message that was answered when it was accepted is answered
-    /// again: a text, an OPEN or a rekey carrier, whose receipt `settle`
-    /// committed under
-    /// `client_id::receipt(id, 0)`. A receipt, or a payload this build does
+    /// again: a text, an OPEN or a rekey carrier, whose receipt
+    /// `commit_receipts` committed, found under `client_id::receipt(id, 0)`. A receipt, or a payload this build does
     /// not know, was never answered, so its duplicate is not either: a
     /// replayed receipt changes nothing (docs/NET-MESSAGING.md, section 5).
     /// Send-id records are never deleted, so the check holds for messages

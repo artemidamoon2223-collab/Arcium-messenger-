@@ -492,8 +492,8 @@ pub mod client_id {
         [&[TEXT][..], app_id].concat()
     }
 
-    /// The receipt committed for `ids`, which the peer sent again, in the
-    /// round `round` > 0: as [`receipt`] with, in place of an id, the id
+    /// The receipt committed for `ids`: with `round` 0 the first for each of
+    /// them, with `round` > 0 one because the peer sent them again. As [`receipt`] with, in place of an id, the id
     /// itself if there is one, and otherwise the SHA-256 of them all.
     pub fn receipts(ids: &[[u8; 32]], round: u64) -> Vec<u8> {
         match ids {

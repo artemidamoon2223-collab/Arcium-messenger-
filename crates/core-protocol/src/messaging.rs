@@ -615,7 +615,42 @@ impl Messenger {
         client_id: &[u8],
         plaintext: &[u8],
     ) -> Result<SendOutcome, MessagingError> {
-        if client_id.is_empty() || client_id.len() > MAX_CLIENT_MESSAGE_ID_LEN {
+        self.send_also_as(store, our_identity_pk, handle, client_id, &[], plaintext)
+    }
+
+    /// [`send`](Self::send) for one message that stands for several logical
+    /// messages: `client_id` and each of `also`. The first call commits, with
+    /// the message, a send-id record for each of them, all naming that one
+    /// message, so [`prior_send`](Self::prior_send) and a later `send` under
+    /// any of the ids report what became of it. A later call under
+    /// `client_id` returns what the first committed and writes nothing, as
+    /// `send` does, whatever `also` says then.
+    ///
+    /// Nothing is committed ([`MessagingError::Conflict`]) if one of `also`
+    /// has a send-id record already: the caller leaves out what was sent
+    /// before. Each of `also` is 1 to [`MAX_CLIENT_MESSAGE_ID_LEN`] bytes
+    /// and differs from `client_id` and from the others
+    /// ([`MessagingError::InvalidClientMessageId`] otherwise).
+    ///
+    /// [`abandon_outgoing`](Self::abandon_outgoing) rewrites only the record
+    /// of `client_id`: the others then read as acknowledged. Giving up the
+    /// session rewrites them all when the outbox record cannot be read, and
+    /// only that of `client_id` otherwise.
+    pub fn send_also_as(
+        &mut self,
+        store: &mut EncryptedStore,
+        our_identity_pk: [u8; 32],
+        handle: u64,
+        client_id: &[u8],
+        also: &[Vec<u8>],
+        plaintext: &[u8],
+    ) -> Result<SendOutcome, MessagingError> {
+        let valid = |id: &[u8]| !id.is_empty() && id.len() <= MAX_CLIENT_MESSAGE_ID_LEN;
+        if !valid(client_id)
+            || also.iter().enumerate().any(|(at, id)| {
+                !valid(id) || id.as_slice() == client_id || also[..at].contains(id)
+            })
+        {
             return Err(MessagingError::InvalidClientMessageId);
         }
         self.require_resolved(handle)?;
@@ -627,11 +662,21 @@ impl Messenger {
         let (mut session, _) = self.load(store, our_identity_pk, handle)?;
         let staged = session.stage_encrypt(plaintext).map_err(stage_error)?;
         let (message, side) = sent_records(&peer, client_id, &staged)?;
+        let mut side = Vec::from(side);
+        let mut artifact_keys = vec![index_key];
+        for id in also {
+            let key = sendid_key(&peer, id);
+            side.push(
+                SideWrite::insert(key.clone(), encode_id_record(SENDID_MAGIC, &message.message_id))
+                    .map_err(MessagingError::SideWrite)?,
+            );
+            artifact_keys.push(key);
+        }
         #[cfg(test)]
         race_hook::run();
         match session.commit_with(&mut S1CheckpointStore::new(store), staged, &side) {
             Ok(_) => Ok(SendOutcome::Sent(message)),
-            Err(e) => Err(self.commit_error(handle, message.generation, vec![index_key], None, e)),
+            Err(e) => Err(self.commit_error(handle, message.generation, artifact_keys, None, e)),
         }
     }
 

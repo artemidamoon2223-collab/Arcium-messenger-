@@ -583,8 +583,8 @@ fn a_round_reports_what_its_sync_took() {
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert_eq!(
         (r.published, r.fetched, r.accepted, r.sessions_accepted),
-        (2, 3, 2, 1),
-        "{r:?}"
+        (1, 3, 2, 1),
+        "one receipt for the OPEN and the text: {r:?}"
     );
     assert!(chat(&bob, &alice).contains(&(true, S::Pending, "queued by bob".into())));
     relay.stop();

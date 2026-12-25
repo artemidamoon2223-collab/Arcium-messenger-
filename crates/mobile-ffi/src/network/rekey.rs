@@ -76,9 +76,16 @@ impl NetworkMessenger {
                 self.core.abandon_outgoing(handle, m.message_id)?;
             }
         }
-        if status.answer_owed {
+        // An answer is made only within the room for answers to the contact
+        // (tracker R-97): the contact decides how many offers it makes, and
+        // each answer is an envelope that counts for this device on the
+        // relay. Without room the answer stays owed in the state, and the
+        // next rounds ask again.
+        if status.answer_owed && self.answer_room(handle) >= ANSWER_CARRIER_CHARGE {
             let payload = Payload::Rekey.encode_behind(Prefix::Answer)?;
-            self.core.send_carrier(handle, Carrier::Answer, &payload)?;
+            if self.core.send_carrier(handle, Carrier::Answer, &payload)?.is_some() {
+                self.spend_room(handle, ANSWER_CARRIER_CHARGE);
+            }
             crash_point("rekey_after_answer");
         }
         if status.offer_due && (read_to_end || !status.offer_outstanding) {

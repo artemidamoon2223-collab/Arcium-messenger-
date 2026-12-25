@@ -162,7 +162,7 @@ fn a_sender_killed_before_publishing_sends_the_stored_bytes_after_restart() {
 #[cfg(unix)]
 #[test]
 fn a_recipient_killed_at_each_step_accepts_once_and_confirms_delivery() {
-    for point in ["after_accept", "after_settle", "after_delete"] {
+    for point in ["after_accept", "after_settle", "after_delete", "after_receipts"] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (alice, bob) = connected(&addr);
@@ -174,8 +174,8 @@ fn a_recipient_killed_at_each_step_accepts_once_and_confirms_delivery() {
         let bob = bob.restart(&addr);
         assert_eq!(
             bob.generation_with(&alice),
-            gen_before + if point == "after_accept" { 1 } else { 2 },
-            "{point}: the acceptance (and receipt) committed before the death"
+            gen_before + if point == "after_receipts" { 2 } else { 1 },
+            "{point}: the acceptance (and, at the round's end, the receipt) committed before the death"
         );
         settle(&[&bob, &alice]);
         assert_eq!(bob.texts(&alice), vec!["survives"], "{point}");
@@ -585,11 +585,13 @@ fn a_recipient_killed_before_its_receipt_still_confirms_the_text() {
 
     let bob = bob.restart(&addr);
     // The history first, as the app does when the chat opens: the text is
-    // recorded and marked read here.
+    // recorded here. It stays in the inbox, where the next round finds that
+    // its receipt is owed.
     let entries = bob.net.chat_entries(alice.pk.clone()).unwrap();
     assert_eq!(entries.len(), 1);
-    assert!(bob.net.received_texts(alice.pk.clone()).unwrap().is_empty());
+    assert_eq!(bob.net.received_texts(alice.pk.clone()).unwrap().len(), 1);
     chat_rounds(&[&bob, &alice, &bob, &alice], 2);
+    assert!(bob.net.received_texts(alice.pk.clone()).unwrap().is_empty(), "marked read once receipted");
     assert_eq!(
         alice.net.chat_entries(bob.pk.clone()).unwrap()[0].state,
         ChatEntryState::Delivered

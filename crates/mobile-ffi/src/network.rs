@@ -304,6 +304,20 @@ pub struct NetworkMessenger {
     /// sent something new ([`Self::answer_due`]). In memory only: a new
     /// process starts with none.
     answered: Mutex<HashMap<(u64, Answer), Answered>>,
+    /// Per session, the messages accepted or found in the inbox in this
+    /// round that have no receipt yet, in the order found
+    /// ([`Self::owe_receipt`]); [`Self::commit_receipts`] commits one receipt
+    /// for many of them. In memory only, and emptied after every round: one
+    /// that got no receipt is still in the inbox, where the next round finds
+    /// it.
+    owed: Mutex<HashMap<u64, Owed>>,
+    /// Per contact (by its handle, whichever session it has), the room this
+    /// device still gives to answers that the contact can draw from it
+    /// ([`Self::answer_room`]; tracker R-97). In memory only: a new process
+    /// starts each contact at [`ANSWER_ROOM_AT_START`].
+    rooms: Mutex<HashMap<u64, AnswerRoom>>,
+    /// What the clock of [`Self::answer_room`] counts from.
+    started: Instant,
     /// Per session, messages of a chain it no longer knows that arrived,
     /// least recently seen first, at most [`FORGOTTEN_SEEN_PER_SESSION`]
     /// (R-21). Such a message is named when it arrives again: a late text
@@ -338,6 +352,10 @@ pub struct NetworkMessenger {
     /// Test aid: the second [`Self::this_second`] reads instead of the clock.
     #[cfg(test)]
     now: Mutex<Option<u64>>,
+    /// Test aid: the milliseconds [`Self::room_clock`] reads instead of the
+    /// clock.
+    #[cfg(test)]
+    room_now: Mutex<Option<u64>>,
     /// Test aid: how many far skips this instance tried.
     #[cfg(test)]
     far_tries: std::sync::atomic::AtomicU32,
@@ -429,6 +447,80 @@ impl Noted {
         found.truncate(NOTED_PER_SESSION.saturating_sub(self.ids.len()));
         self.ids.append(&mut found);
     }
+}
+
+/// What an accepted message is, to the receipt it is owed
+/// ([`NetworkMessenger::owe_receipt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// A text: it stays in the inbox for the application.
+    Text,
+    /// An OPEN: it leaves the inbox once its receipt is committed.
+    Open,
+    /// A rekey carrier: as an OPEN.
+    Rekey,
+}
+
+/// The messages of one session without a receipt yet (`owed`), in the order
+/// found, each once.
+#[derive(Default)]
+struct Owed {
+    ids: Vec<([u8; 32], Hold)>,
+    known: HashSet<[u8; 32]>,
+}
+
+/// The room left for answers to one contact (`rooms`): bytes times
+/// [`ANSWER_WINDOW`] in milliseconds, so that it grows by whole numbers, and
+/// the reading of [`NetworkMessenger::room_clock`] it was counted at.
+struct AnswerRoom {
+    units: u64,
+    at: u64,
+}
+
+/// The time over which [`ANSWER_ROOM_PER_WINDOW`] comes back: the two
+/// periods after which a relay gives a sender the room of a deleted envelope
+/// back at the latest (`relay::server::ROOM_PERIOD`; tracker R-93).
+pub(crate) const ANSWER_WINDOW: Duration = Duration::from_secs(2 * relay::server::ROOM_PERIOD.as_secs());
+const ANSWER_WINDOW_MS: u64 = ANSWER_WINDOW.as_millis() as u64;
+
+/// The room for answers to one contact that comes back in one
+/// [`ANSWER_WINDOW`], evenly over it, in bytes as a relay counts them for
+/// their sender ([`relay_charge`]): a sixteenth of what a relay lets one
+/// sender hold by default. The relay's own setting is not known here: on a
+/// relay with a lower one, the share is larger.
+///
+/// Counted against it (tracker R-97), since a contact decides how many of
+/// each this device sends: a receipt that names fewer than
+/// [`wire::MAX_RECEIPT_IDS`] messages accepted, every receipt and GONE for
+/// messages that arrived again, and every answer to a rekey offer. A receipt
+/// that names [`wire::MAX_RECEIPT_IDS`] messages newly accepted is not: each
+/// of them cost the contact an envelope of its own under the relay's cap for
+/// it, about 37 times what its line in that receipt costs this device.
+pub(crate) const ANSWER_ROOM_PER_WINDOW: u64 = relay::server::DEFAULT_MAX_SENDER_BYTES as u64 / 16;
+
+/// The most room for answers to one contact that is saved up: about 195
+/// receipts for one message each, sent as their messages arrive.
+pub(crate) const ANSWER_ROOM_SAVED: u64 = 512 * 1024;
+
+/// The room for answers to each contact in a new process: about 24 receipts
+/// for one message each. Less than [`ANSWER_ROOM_SAVED`], since what was used
+/// before is not known and a phone starts the process often.
+pub(crate) const ANSWER_ROOM_AT_START: u64 = 64 * 1024;
+
+/// What an envelope of `len` bytes counts for its sender under a V2 relay's
+/// cap for one sender (`relay::server`, `sender_charge`).
+pub(crate) const fn relay_charge(len: usize) -> u64 {
+    (len + relay::server::ENVELOPE_COST + relay::server::MAILBOX_COST) as u64
+}
+
+/// What a carrier of a rekey answer counts ([`relay_charge`]).
+pub(crate) const ANSWER_CARRIER_CHARGE: u64 = relay_charge(wire::ANSWER_CARRIER_ENVELOPE);
+
+/// The most messages a receipt or GONE names when the room does not allow
+/// one for all that wait: what the envelope a size below the largest such
+/// answer holds.
+pub(crate) fn ids_a_size_below() -> usize {
+    wire::ids_fitting(wire::ids_envelope_len(wire::MAX_RECEIPT_IDS) / 2)
 }
 
 /// Longest wait, in minutes, between two answers of one kind on one session
@@ -831,25 +923,34 @@ impl NetworkMessenger {
 
     /// Marks a received text as durably processed by the application.
     ///
-    /// Its receipt is committed first if it has none yet. `settle` commits
-    /// it when the text is accepted, but a crash between the two leaves the
-    /// text in the inbox without one, and the application may read and mark
-    /// it before any sync round runs. A text marked read without a receipt
-    /// would leave its sender waiting, since a repeated message is answered
-    /// only if the original was (`receipt_again`).
+    /// Its receipt is committed first if it has none yet. A round commits
+    /// it at its end (`commit_receipts`), but a text read before that, or
+    /// after a crash, or one whose receipt the room for answers to the
+    /// contact did not allow yet, is in the inbox without one. A text marked
+    /// read without a receipt would leave its sender waiting, since a
+    /// repeated message is answered only if the original was
+    /// (`receipt_again`). If the room allows no receipt now
+    /// ([`Self::answer_ids`]; tracker R-97), nothing is marked and `false`
+    /// is returned: the text stays among [`received_texts`](Self::received_texts)
+    /// until a round has committed its receipt, and is marked then.
     pub fn mark_read(&self, peer: Vec<u8>, message_id: Vec<u8>) -> Result<bool, CoreError> {
         self.core.require_switched()?;
         let key = peer_key(&peer)?;
         let handle = self.handle_for(&key)?;
         if let Ok(id) = <[u8; 32]>::try_from(message_id.as_slice()) {
-            // One read in the usual case; the inbox only after a crash.
+            // One read in the usual case; the inbox only without a receipt.
             if self.core.prior_send(&key, &client_id::receipt(&id, 0))?.is_none()
                 && self
                     .pending_texts(&key)?
                     .iter()
                     .any(|(m, _)| m.as_slice() == id.as_slice())
             {
-                self.receipt(handle, &id, 0)?;
+                if self.answer_ids(handle, 1) == 0 {
+                    return Ok(false);
+                }
+                if matches!(self.receipt(handle, &id, 0)?, SendResult::Sent { .. }) {
+                    self.spend_room(handle, relay_charge(wire::ids_envelope_len(1)));
+                }
             }
         }
         self.core.acknowledge_incoming(handle, message_id)
@@ -905,6 +1006,8 @@ impl NetworkMessenger {
         self.gone.lock().expect("gone").clear();
         // Nor, for the same reason, the messages to receipt again.
         self.again.lock().expect("again").clear();
+        // Nor the messages still without a receipt: they are in the inbox.
+        self.owed.lock().expect("owed").clear();
         *self.far_round.lock().expect("far_round") = FarRound::default();
         report.errors.extend(relay_refusals.line());
         (report, deadline)
@@ -937,6 +1040,9 @@ impl NetworkMessenger {
             again: Mutex::new(HashMap::new()),
             noted: Mutex::new(HashMap::new()),
             answered: Mutex::new(HashMap::new()),
+            owed: Mutex::new(HashMap::new()),
+            rooms: Mutex::new(HashMap::new()),
+            started: Instant::now(),
             forgotten_seen: Mutex::new(HashMap::new()),
             far_seen: Mutex::new(HashMap::new()),
             far_round: Mutex::new(FarRound::default()),
@@ -944,6 +1050,8 @@ impl NetworkMessenger {
             minute: Mutex::new(None),
             #[cfg(test)]
             now: Mutex::new(None),
+            #[cfg(test)]
+            room_now: Mutex::new(None),
             #[cfg(test)]
             far_tries: std::sync::atomic::AtomicU32::new(0),
             #[cfg(test)]
@@ -1225,6 +1333,9 @@ impl NetworkMessenger {
         for (_, handle) in &sessions {
             self.settle_inbox(*handle, report)?;
         }
+        // Also here, not only at the end: rounds that all end early would
+        // otherwise never commit them.
+        self.commit_receipts(report);
         // One connection for the whole round, authenticated on V2: the round
         // publishes the bundle and reads and deletes from the mailbox.
         let mut conn = self.connect_owner()?;
@@ -1299,6 +1410,10 @@ impl NetworkMessenger {
         }
         self.far_pass(report);
         self.send_refusals(&mut conn, &budget, relay_refusals, report)?;
+        // Receipts for what was accepted first: they take the room for
+        // answers before the answers to repeats do.
+        self.commit_receipts(report);
+        crash_point("after_receipts");
         self.commit_answers(Answer::Gone, report);
         self.commit_answers(Answer::Receipt, report);
         let sessions = self.sessions()?;
@@ -1330,6 +1445,88 @@ impl NetworkMessenger {
     #[cfg(test)]
     pub(crate) fn set_now(&self, now: Option<u64>) {
         *self.now.lock().expect("now") = now;
+    }
+
+    /// Test aid: the milliseconds [`Self::room_clock`] reads (`None`: the
+    /// clock).
+    #[cfg(test)]
+    pub(crate) fn set_room_clock(&self, ms: Option<u64>) {
+        *self.room_now.lock().expect("room_now") = ms;
+    }
+
+    /// Test aid: sets the room for answers to the contact under `handle`.
+    #[cfg(test)]
+    pub(crate) fn set_answer_room(&self, handle: u64, bytes: u64) {
+        let at = self.room_clock();
+        self.rooms.lock().expect("rooms").insert(
+            handle,
+            AnswerRoom {
+                units: bytes * ANSWER_WINDOW_MS,
+                at,
+            },
+        );
+    }
+
+    /// Test aid: [`Self::spend_room`].
+    #[cfg(test)]
+    pub(crate) fn spend_room_for_test(&self, handle: u64, bytes: u64) {
+        self.spend_room(handle, bytes);
+    }
+
+    /// Milliseconds since this messenger was made, by a clock that is never
+    /// set: what the room for answers grows by.
+    fn room_clock(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = *self.room_now.lock().expect("room_now") {
+            return ms;
+        }
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The room left, in bytes ([`relay_charge`]), for answers to the contact
+    /// under `handle`: [`ANSWER_ROOM_AT_START`] in a new process, growing by
+    /// [`ANSWER_ROOM_PER_WINDOW`] in each [`ANSWER_WINDOW`] up to
+    /// [`ANSWER_ROOM_SAVED`], less what [`Self::spend_room`] took.
+    pub(crate) fn answer_room(&self, handle: u64) -> u64 {
+        let now = self.room_clock();
+        let mut rooms = self.rooms.lock().expect("rooms");
+        let room = rooms.entry(handle).or_insert(AnswerRoom {
+            units: ANSWER_ROOM_AT_START * ANSWER_WINDOW_MS,
+            at: now,
+        });
+        let grown = now.saturating_sub(room.at).saturating_mul(ANSWER_ROOM_PER_WINDOW);
+        room.units = room.units.saturating_add(grown).min(ANSWER_ROOM_SAVED * ANSWER_WINDOW_MS);
+        room.at = now;
+        room.units / ANSWER_WINDOW_MS
+    }
+
+    /// Takes `bytes` from the room for answers to the contact under
+    /// `handle`, after an answer was committed.
+    pub(super) fn spend_room(&self, handle: u64, bytes: u64) {
+        self.answer_room(handle);
+        if let Some(room) = self.rooms.lock().expect("rooms").get_mut(&handle) {
+            room.units = room.units.saturating_sub(bytes.saturating_mul(ANSWER_WINDOW_MS));
+        }
+    }
+
+    /// How many of `waiting` messages one receipt or GONE to the contact
+    /// under `handle` may name now, by the room for answers: all of them (at
+    /// most [`wire::MAX_RECEIPT_IDS`]); if the room does not allow the
+    /// largest envelope, as many as the size below it holds; 0 if it allows
+    /// neither. The room of an answer to a rekey offer that the session owes
+    /// is left for it, so that receipts cannot hold a rekey up.
+    pub(super) fn answer_ids(&self, handle: u64, waiting: usize) -> usize {
+        let all = waiting.min(wire::MAX_RECEIPT_IDS);
+        let owes_answer = self
+            .core
+            .rekey_status(handle, self.this_second())
+            .is_ok_and(|status| status.answer_owed);
+        let kept = if owes_answer { ANSWER_CARRIER_CHARGE } else { 0 };
+        let room = self.answer_room(handle).saturating_sub(kept);
+        [all, all.min(ids_a_size_below())]
+            .into_iter()
+            .find(|ids| *ids > 0 && relay_charge(wire::ids_envelope_len(*ids)) <= room)
+            .unwrap_or(0)
     }
 
     /// Minutes since the Unix epoch: the round of a receipt or GONE sent

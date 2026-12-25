@@ -91,11 +91,11 @@ fn every_stored_envelope_is_a_bucket_long_and_a_resend_is_stored_once() {
     assert!(again.published as usize >= 2 + texts.len(), "all of it sent again: {}", again.published);
     assert_eq!(relay.stored(&key(&bob)), first, "stored once, byte for byte");
 
-    // Bob's round: his receipts (for the OPEN and each text) wait for Alice.
+    // Bob's round: his one receipt (for the OPEN and each text) waits for
+    // Alice.
     bob.sync();
-    let receipts = stored_sizes(&relay, &alice);
-    assert_eq!(receipts.len(), 1 + texts.len());
-    assert!(receipts.iter().all(|&s| s == (2, 256)), "{receipts:?}");
+    assert_eq!(1 + texts.len(), 21);
+    assert_eq!(stored_sizes(&relay, &alice), [(2, 1024)], "21 ids of 32 bytes");
 
     settle(&[&alice, &bob]);
     let received: Vec<Vec<u8>> = bob

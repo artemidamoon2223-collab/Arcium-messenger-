@@ -456,11 +456,16 @@ fn a_late_message_of_a_forgotten_chain_is_named_back() {
     lose_mailbox(&addr, &bob);
     let alice_key = alice.core.our_identity_pk().unwrap();
     let late = Envelope::Message { sender: alice_key, wire: late }.encode();
-    // Bob's first round also sends receipts for the three texts he read.
+    // Bob's first round also sends one receipt for the three texts he read.
     inject(&addr, &bob, late.clone());
     let r = bob.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
-    assert_eq!((r.dropped, r.published), (1, 3), "seen once: the receipts, no GONE: {r:?}");
+    for i in [900, 1800, 2100] {
+        let id: [u8; 32] = ids[i].as_slice().try_into().unwrap();
+        let sent = bob.core.prior_send(&alice.core.our_identity_pk().unwrap(), &client_id::receipt(&id, 0));
+        assert!(matches!(sent, Ok(Some(SendResult::AlreadyAcknowledged { .. }))), "text {i}: {sent:?}");
+    }
+    assert_eq!((r.dropped, r.published), (1, 1), "seen once: the receipt, no GONE: {r:?}");
     inject(&addr, &bob, late);
     let r = bob.sync();
     assert!(r.errors.is_empty(), "{:?}", r.errors);

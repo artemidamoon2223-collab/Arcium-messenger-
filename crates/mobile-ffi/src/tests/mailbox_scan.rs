@@ -701,8 +701,8 @@ fn a_device_killed_between_pages_shows_each_message_once() {
     let bob = w.bob_on(&addr);
     assert_eq!(
         bob.generation_with(&w.alice),
-        before + 2,
-        "the first text and its receipt were committed before the death, nothing else"
+        before + 1,
+        "the first text was committed before the death, nothing else: its receipt is owed from the inbox"
     );
     assert_eq!(stored(&r2, &bob).len(), envs.len(), "nothing was deleted");
     let r = bob.sync();

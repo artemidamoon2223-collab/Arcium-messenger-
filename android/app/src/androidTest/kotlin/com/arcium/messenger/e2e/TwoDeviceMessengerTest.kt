@@ -181,6 +181,7 @@ class TwoDeviceMessengerTest {
         tap("addContact")
         waitFor("confirmFingerprint")
         assertEquals(textOf("theirFingerprint"), textOf("confirmFingerprint"))
+        assertEquals("not added before it is confirmed", 0, messenger { it.conversations() }.size)
         tap("addContactConfirm")
         waitFor("messageInput")
 
@@ -874,8 +875,8 @@ class TwoDeviceMessengerTest {
     /**
      * [read], done again when Compose refused it: the test's thread reads the
      * screen while the main thread may be laying it out, and Compose allows
-     * one of them at a time. It says so before it reads anything, so nothing
-     * is half done. Any other failure is the test's.
+     * one of them at a time. [read] may have scrolled by then, and must be
+     * safe to do again. Any other failure is the test's.
      */
     private fun <T> readingScreen(read: () -> T): T {
         repeat(READ_AGAIN) {
@@ -907,11 +908,12 @@ class TwoDeviceMessengerTest {
         rule.onAllNodesWithTag(tag).fetchSemanticsNodes().firstOrNull()
             ?.let { SemanticsProperties.Disabled !in it.config }
 
-    private fun textOf(tag: String): String =
+    private fun textOf(tag: String): String = readingScreen {
         rule.onNodeWithTag(tag).fetchSemanticsNode().config.run {
             (getOrNull(SemanticsProperties.EditableText)?.text
                 ?: getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }).orEmpty()
         }
+    }
 
     /** Waits until some text on screen contains [fragment]. */
     private fun waitForText(fragment: String, timeoutMs: Long) {

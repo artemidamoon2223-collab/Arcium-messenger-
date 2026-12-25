@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arcium.messenger.ui.RefuseCoveredTouches
@@ -55,7 +56,8 @@ fun AddContactScreen(
     val state by viewModel.state.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    var confirmAdd by remember { mutableStateOf(false) }
+    // Asked about one card: another in the field takes the question away.
+    var confirmAdd by remember(state.input) { mutableStateOf(false) }
 
     LaunchedEffect(state.added) { state.added?.let(onAdded) }
 
@@ -187,17 +189,21 @@ internal fun AddContactDialog(name: String, fingerprint: String, onConfirm: () -
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("confirmAddContact"),
         properties = SecureDialogProperties,
-        title = { Text("Add this contact?") },
+        title = { Text("Add $name?", maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
-            // Scrolls, so that a large font cannot cut the fingerprint off.
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            // The fingerprint first, so that neither a long name nor the
+            // notice of a refused touch pushes it out of sight; with a very
+            // large font the words scroll.
+            Column {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text(
+                        fingerprint,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.testTag("confirmFingerprint"),
+                    )
+                    Text("Add this contact only if their screen shows the same fingerprint.")
+                }
                 RefuseCoveredTouches()
-                Text("Add $name only if their screen shows this fingerprint:")
-                Text(
-                    fingerprint,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.testTag("confirmFingerprint"),
-                )
             }
         },
         confirmButton = {

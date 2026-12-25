@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -311,11 +313,15 @@ internal fun ResolveConflictDialog(name: String, onConfirm: () -> Unit, onDismis
         properties = SecureDialogProperties,
         title = { Text("Resolve the conflict?") },
         text = {
+            // The words scroll, so that a large font cannot push the notice of
+            // a refused touch out of the dialog.
             Column {
                 Text(
                     "Gives up the secure session this device started with $name and waits for " +
-                        "theirs. Your unsent messages will be marked not delivered; you can send " +
-                        "them again.",
+                        "theirs. Messages sent and not yet delivered, also ones shown as not " +
+                        "sent yet, are marked not delivered; you can send them again. Queued " +
+                        "messages go in the new session.",
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 )
                 RefuseCoveredTouches()
             }
@@ -355,8 +361,8 @@ internal fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Un
             is ChatSessionState.Conflict -> add(
                 "You and ${c.name} both started a secure session at the same time, so neither " +
                     "can be read by the other. " + if (s.canResolve) {
-                        "Resolve it here: your unsent messages will be marked not delivered " +
-                            "and you can send them again."
+                        "Resolve it here: messages sent and not yet delivered will be marked " +
+                            "not delivered, and you can send them again."
                     } else {
                         "Waiting for ${c.name} to resolve it on their device."
                     },

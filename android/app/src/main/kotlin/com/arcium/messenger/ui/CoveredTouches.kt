@@ -88,8 +88,9 @@ private tailrec fun activityOf(context: Context): Activity? = when (context) {
  * Android 11 it counts only in a dialog's window, which has none of those
  * above it. Below Android 11, then, a window that covers the fingerprint and
  * not the button is not seen on the add-contact screen; the dialog that asks
- * again before a contact is added shows the fingerprint too, and sees it. (The mark's bit
- * exists on every supported version; its name is public from Android 10.)
+ * again before a contact is added shows the fingerprint too, and sees it.
+ * (The mark's bit exists on every supported version; its name is public from
+ * Android 10.)
  *
  * The other mark, for the touched point itself, always counts. Below Android
  * 11 the frame of the app's own text toolbar can set it too: a tap in the

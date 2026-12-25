@@ -41,7 +41,7 @@ git push -u origin HEAD:refs/heads/<branch>
 
 Verify the copy's HEAD equals the expected tip before starting. Mutation runs
 belong in the copy too (`engineering-code-review/references/delivery-checklist.md`,
-"Mutation check (fix PRs)").
+"Mutation check").
 
 Never write to the persistent checkout's working tree, index, config or
 branches. A worktree adds to the shared repository only its entry under
@@ -88,8 +88,16 @@ Leave the merge decision to the owner.
 ## 6. Validation before requesting a merge
 
 In the disposable copy, the commands CI runs (`.github/workflows/arcium-ci.yml`,
-job `core-rust`): `cargo test --workspace --locked` and
-`cargo clippy --workspace --locked -- -D warnings`.
+job `core-rust`): `cargo test --workspace --locked`,
+`cargo test --locked -p core-transport` (that crate on its own features) and
+`cargo clippy --workspace --locked -- -D warnings`. The same job also runs
+the RUSTSEC-2026-0387 guard (`.github/scripts/check_rustsec_2026_0387.py`),
+the bindgen-helper lockfile check
+(`.github/actions/uniffi-android-bridge/check_helper_lock.py`) and
+`cargo audit` on both tracked lockfiles (the helper's from a directory
+outside the repository, so that the ignores of `.cargo/audit.toml` do not
+apply to it); run those locally too when the
+change touches a manifest, a lockfile, `.cargo/audit.toml` or the helper.
 
 On CI, know which checks the diff actually triggers: the path filters, and
 how to re-derive them, are in

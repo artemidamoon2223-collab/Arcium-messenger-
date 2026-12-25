@@ -7,6 +7,7 @@ verification step — "it looks right" is not one.
 
 ```
 ☐ cargo test --workspace --locked                    →  0 упавших
+☐ cargo test --locked -p core-transport              →  0 упавших
 ☐ cargo clippy --workspace --locked -- -D warnings   →  0 предупреждений
 ☐ tsc --noEmit                              →  0 ошибок  (если трогал TS)
 ☐ grep на висячие ссылки                    →  нет
@@ -15,8 +16,8 @@ verification step — "it looks right" is not one.
 ☐ security-ревью, если diff чувствителен    →  блок arcium-security-review в отчёте
 ```
 
-The first three commands are the ones `.github/workflows/arcium-ci.yml` runs
-(the two cargo commands there with `--locked`, so a missing or stale
+The first four commands are the ones `.github/workflows/arcium-ci.yml` runs
+(the three cargo commands there with `--locked`, so a missing or stale
 `Cargo.lock` fails instead of being re-resolved);
 `.devcontainer/setup.sh` prints `cargo test --workspace` as its quick-start.
 Running them locally is the cheapest way to know what CI will say.
@@ -116,7 +117,8 @@ grep -nE "^  (push|pull_request|schedule|workflow_dispatch):|^    branches:|^   
   (declared in `messaging/tests.rs`, the `#[cfg(test)] mod tests;` of
   `messaging.rs`), and `crates/relay/src/v2_tests.rs`, a sibling file
   (`mod v2_tests;` in `relay/src/lib.rs`). Cargo integration tests are in
-  `crates/<crate>/tests/` where one exists (`crates/core-crypto/tests/`). Re-derive with
+  `crates/<crate>/tests/` where one exists (`crates/core-crypto/tests/`,
+  `crates/core-storage/tests/`, `crates/relay/tests/`). Re-derive with
   `find crates -path '*tests*' -name '*.rs' | sort`.
 - **TypeScript:** `arcium-psi/tests/src/*.test.ts`, run with
   `npx mocha --require ts-node/register 'src/<name>.test.ts'` from
@@ -125,11 +127,15 @@ grep -nE "^  (push|pull_request|schedule|workflow_dispatch):|^    branches:|^   
 Do not add a test-count total to `CLAUDE.md` or to any always-loaded document —
 counts drift, and that is finding F-17.
 
-## Mutation check (fix PRs)
+## Mutation check
 
-A fix PR names the mutations it was checked against: each a small source
-change that brings the defect back or breaks one rule of the fix, and each
-must make a named test fail. The PR lists every mutation with the test that
+When a mutation check is required is set by the ladder in `CLAUDE.md`
+(«Ревью и CI»), not by this file: from rung 2 on, so also for a PR that only
+adds or changes tests; rungs 3 and 4 keep that and add mutations of the
+behaviour code, if it changed. A fix PR always names its mutations. Every
+such PR names the mutations it was checked against: each a small source
+change that brings the defect back, breaks one rule of the change, or breaks
+what a new test is there to catch, and each must make a named test fail. The PR lists every mutation with the test that
 caught it; one that nothing catches is a missing test, not a pass.
 
 - Run mutations in the disposable copy (`repo-change-protocol` §2), never in

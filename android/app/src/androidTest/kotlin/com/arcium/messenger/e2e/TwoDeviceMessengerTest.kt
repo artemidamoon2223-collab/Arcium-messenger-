@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -87,6 +88,9 @@ class TwoDeviceMessengerTest {
         const val WAIT_MS = 180_000L
         const val UI_MS = 20_000L
         const val DATA_CODE = 42
+
+        /** How often [readingScreen] reads again. */
+        const val READ_AGAIN = 5
 
         /** Titles of the background service's notifications (`BackgroundReceive`). */
         const val CONNECTED_TITLE = "Connected in the background"
@@ -175,6 +179,10 @@ class TwoDeviceMessengerTest {
         tap("fingerprintsMatch")
         rule.onNodeWithTag("contactName").performTextInput(peerName)
         tap("addContact")
+        waitFor("confirmFingerprint")
+        assertEquals(textOf("theirFingerprint"), textOf("confirmFingerprint"))
+        assertEquals("not added before it is confirmed", 0, messenger { it.conversations() }.size)
+        tap("addContactConfirm")
         waitFor("messageInput")
 
         // An impostor's card: the contact's X25519 key, another signing key.
@@ -188,6 +196,9 @@ class TwoDeviceMessengerTest {
         tap("fingerprintsMatch")
         rule.onNodeWithTag("contactName").performTextInput(peerName)
         tap("addContact")
+        waitFor("confirmFingerprint")
+        assertEquals(textOf("theirFingerprint"), textOf("confirmFingerprint"))
+        tap("addContactConfirm")
         waitForText("a different card is already verified", UI_MS)
         val conversation = messenger { it.conversation(peerKey) }
         assertEquals(arg("peerFingerprint"), conversation.fingerprint)
@@ -419,6 +430,7 @@ class TwoDeviceMessengerTest {
         tap("fingerprintsMatch")
         rule.onNodeWithTag("contactName").performTextInput("Mallory")
         tap("addContact")
+        tap("addContactConfirm")
         waitFor("messageInput")
         send(text("for mallory"))
         waitForText("do not match the card you verified", WAIT_MS)
@@ -846,7 +858,7 @@ class TwoDeviceMessengerTest {
     /** [rule.waitUntil], failing with what the screen shows instead of a bare timeout. */
     private fun waitUntil(what: String, timeoutMs: Long, condition: () -> Boolean) {
         try {
-            rule.waitUntil(timeoutMs, condition)
+            rule.waitUntil(timeoutMs) { readingScreen(condition) }
         } catch (e: ComposeTimeoutException) {
             val shown = rule.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap { root ->
                 generateSequence(listOf(root)) { level -> level.flatMap { it.children }.ifEmpty { null } }
@@ -858,6 +870,25 @@ class TwoDeviceMessengerTest {
                 e,
             )
         }
+    }
+
+    /**
+     * [read], done again when Compose refused it: the test's thread reads the
+     * screen while the main thread may be laying it out, and Compose allows
+     * one of them at a time. [read] may have scrolled by then, and must be
+     * safe to do again. Any other failure is the test's.
+     */
+    private fun <T> readingScreen(read: () -> T): T {
+        repeat(READ_AGAIN) {
+            try {
+                return read()
+            } catch (e: IllegalArgumentException) {
+                if ("multithreaded access to SnapshotStateObserver" !in e.message.orEmpty()) throw e
+                Log.w("TwoDeviceMessengerTest", "the screen was being laid out; reading it again", e)
+                rule.waitForIdle()
+            }
+        }
+        return read()
     }
 
     /**
@@ -877,11 +908,12 @@ class TwoDeviceMessengerTest {
         rule.onAllNodesWithTag(tag).fetchSemanticsNodes().firstOrNull()
             ?.let { SemanticsProperties.Disabled !in it.config }
 
-    private fun textOf(tag: String): String =
+    private fun textOf(tag: String): String = readingScreen {
         rule.onNodeWithTag(tag).fetchSemanticsNode().config.run {
             (getOrNull(SemanticsProperties.EditableText)?.text
                 ?: getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }).orEmpty()
         }
+    }
 
     /** Waits until some text on screen contains [fragment]. */
     private fun waitForText(fragment: String, timeoutMs: Long) {
@@ -924,9 +956,9 @@ class TwoDeviceMessengerTest {
     }
 
     /** The state label of the bubble with [message], or null if none is shown. */
-    private fun statusOf(message: String): String? {
-        if (!scrollTo(message)) return null
-        return rule.onAllNodesWithTag("msg").fetchSemanticsNodes()
+    private fun statusOf(message: String): String? = readingScreen {
+        if (!scrollTo(message)) return@readingScreen null
+        rule.onAllNodesWithTag("msg").fetchSemanticsNodes()
             .firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == message } }
             ?.config?.getOrNull(SemanticsProperties.StateDescription)
     }

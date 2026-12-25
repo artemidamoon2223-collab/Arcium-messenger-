@@ -25,11 +25,16 @@ import com.arcium.messenger.startup.StartupState
 import com.arcium.messenger.ui.chat.CancelTextDialog
 import com.arcium.messenger.ui.chat.DeleteContactDialog
 import com.arcium.messenger.ui.chat.ResetSessionDialog
+import com.arcium.messenger.ui.chat.ResolveConflictDialog
+import com.arcium.messenger.ui.chat.SessionBanner
+import com.arcium.messenger.ui.contacts.AddContactDialog
 import com.arcium.messenger.ui.contacts.AddContactScreen
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.arcium_core.ChatSessionState
+import uniffi.arcium_core.Conversation
 import java.lang.reflect.Proxy
 
 /**
@@ -109,6 +114,40 @@ class CoveredTouchesInstrumentationTest {
 
     @Test
     fun givingUpOnAText() = checkDialog("cancelTextConfirm") { CancelTextDialog("Bob", it, onDismiss = {}) }
+
+    @Test
+    fun resolvingAConflict() = checkDialog("resolveConflictConfirm") { ResolveConflictDialog("Bob", it, onDismiss = {}) }
+
+    /** The chat's own button resolves nothing: it asks, in the dialog above. */
+    @Test
+    fun theResolveButtonOnlyAsks() {
+        val conflict = Conversation(
+            peer = ByteArray(32), name = "Bob", fingerprint = "fp",
+            session = ChatSessionState.Conflict(canResolve = true),
+            identityMismatch = false, handshakeRefused = false, peerReset = false,
+            note = "", unread = 0u, last = null, seenSeq = 0uL,
+        )
+        var shown by mutableStateOf(conflict)
+        rule.setContent { SessionBanner(shown, queued = false, onResolve = { clicks++ }) }
+        tap("resolveConflict")
+        assertEquals("nothing resolved yet", 0, clicks)
+        tap("resolveConflictConfirm", FULL)
+        assertEquals("covered", 0, clicks)
+        tap("resolveConflictConfirm")
+        assertEquals("confirmed", 1, clicks)
+        // The question goes with the conflict, and does not come back with a new one.
+        tap("resolveConflict")
+        rule.runOnUiThread { shown = conflict.copy(session = ChatSessionState.Established) }
+        rule.waitForIdle()
+        rule.runOnUiThread { shown = conflict }
+        rule.waitForIdle()
+        rule.onNodeWithTag("resolveConflictConfirm").assertDoesNotExist()
+        assertEquals(1, clicks)
+    }
+
+    @Test
+    fun confirmingANewContact() =
+        checkDialog("addContactConfirm") { AddContactDialog("Bob", "0123 4567", it, onDismiss = {}) }
 
     @Test
     fun theActivitysWindowIsGuardedWhileTheScreenIsShownAndFreeAfterIt() {

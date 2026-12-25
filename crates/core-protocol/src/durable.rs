@@ -832,6 +832,19 @@ impl DurableSession {
         self.session.ratchet.rekey_overdue()
     }
 
+    /// Whether this session offered again after its rekey could be overdue
+    /// (`DoubleRatchet::offered_past_overdue`; same section). Reads state
+    /// only.
+    pub fn offered_past_overdue(&self) -> bool {
+        self.session.ratchet.offered_past_overdue()
+    }
+
+    /// Whether this session's rekey is stalled at `now`
+    /// (`DoubleRatchet::rekey_stalled`; same section). Reads state only.
+    pub fn rekey_stalled(&self, now: u64) -> bool {
+        self.session.ratchet.rekey_stalled(now)
+    }
+
     /// Whether this is a responder session exactly as a build before
     /// ARCIUM-SESSION-CONFIRMATION-001 stored it on receiving a handshake,
     /// with nothing having happened to it since: role responder, generation

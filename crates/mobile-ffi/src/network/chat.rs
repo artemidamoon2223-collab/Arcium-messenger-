@@ -755,13 +755,16 @@ pub(super) const NOTE_PEER_OLDER_RESPONDER: &str =
 /// The note while the rekey of the session with the contact is overdue
 /// (docs/PQ-REKEY-V3-DESIGN.md, section 8.5): three or more offers of this
 /// device in a row stayed without an answer though the contact was heard
-/// from after the last of them. Whoever can drop or delay messages (the
+/// from after the last of them, or an offer was due for a day and not made,
+/// with the contact heard from. Whoever can drop or delay messages (the
 /// relay first of all) can cause that, and so can a contact that was
 /// offline for two days, until its answer arrives. The remedy is the
 /// user's: a reset starts the session again from a fresh first contact.
-/// Set and cleared at each round (`sync_conversations`) from the session's
-/// state; it shows on the session's initiator only, since only that device
-/// can know.
+/// Set at a round (`sync_conversations`) from the session's state. By the
+/// count of offers it stays until an answer is accepted or the session is
+/// another (or another note is written over it); by the clock, until the
+/// offer due is made or answered. It shows on the session's initiator only,
+/// since only that device can know.
 pub(crate) const NOTE_REKEY_OVERDUE: &str =
     "the keys of this chat have not been renewed for a while: if this note stays, reset the secure session";
 
@@ -1488,7 +1491,20 @@ impl NetworkMessenger {
                 // about a session that could not be started.
                 let status = self.core.rekey_status(handle, self.this_second())?;
                 let peers_session = status.has_received;
-                let note = if status.overdue { NOTE_REKEY_OVERDUE } else { "" };
+                // The note, by two rules. By the count: overdue now, or as
+                // this round made the offer again; then it stays until an
+                // answer is accepted or the session goes. (It stays past the
+                // third offer only: at the third, a note there is one the
+                // second rule set.)
+                let seen = self.overdue_seen.lock().expect("overdue_seen").remove(&handle);
+                let past = status.offered_past_overdue;
+                // By the clock: an offer is due and was not made, as in
+                // rounds that break, or never read the mailbox to its end.
+                // Only while it holds, and set only in a round that read
+                // something new, from any contact: a phone without a network,
+                // or whose relay fails, makes no offer either, and a reset
+                // would not help.
+                let reading = report.accepted > 0;
                 let mut waited = false;
                 self.update_meta(peer, |m| {
                     m.flags &= !(FLAG_IDENTITY_MISMATCH | FLAG_HANDSHAKE_REFUSED);
@@ -1496,6 +1512,10 @@ impl NetworkMessenger {
                         waited = m.flags & FLAG_SWITCH_WAIT != 0;
                         m.flags &= !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_RESTART);
                     }
+                    let shown = m.note == NOTE_REKEY_OVERDUE;
+                    let by_count = status.overdue || (past && (seen || shown));
+                    let by_clock = status.stalled && (reading || shown);
+                    let note = if by_count || by_clock { NOTE_REKEY_OVERDUE } else { "" };
                     if m.note != note {
                         m.note = note.into();
                     }
@@ -1577,12 +1597,33 @@ impl NetworkMessenger {
             merge(report, self.sync_until(Some(budget.deadline)).0);
             for peer in &peers {
                 self.refresh(peer)?;
+                self.drop_ended_rekey_note(peer)?;
             }
         }
         if budget.cut.get() && !report.errors.iter().any(|e| e == BUDGET_EXHAUSTED) {
             report.errors.push(BUDGET_EXHAUSTED.into());
         }
         Ok(())
+    }
+
+    /// Clears the note of an overdue rekey with `peer` if neither of its
+    /// rules holds any more: this round's second `sync`, after the notes were
+    /// set, may have made the offer that was due, or read the answer. (Left
+    /// there, a note set by the clock would pass for one set by the count
+    /// once a fourth offer is out.)
+    fn drop_ended_rekey_note(&self, peer: &[u8; 32]) -> Result<(), CoreError> {
+        if self.meta(peer)?.note != NOTE_REKEY_OVERDUE || !self.has_session_with(peer)? {
+            return Ok(());
+        }
+        let status = self.core.rekey_status(handle_of(peer), self.this_second())?;
+        if status.overdue || status.offered_past_overdue || status.stalled {
+            return Ok(());
+        }
+        self.update_meta(peer, |m| {
+            if m.note == NOTE_REKEY_OVERDUE {
+                m.note.clear();
+            }
+        })
     }
 
     /// Gives up our own unconfirmed session with `peer`: marks the texts

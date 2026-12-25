@@ -45,6 +45,9 @@ pub const REOFFER_AFTER_SECS: u64 = 24 * 60 * 60;
 /// The rekey is overdue after this many offers in a row without an accepted
 /// answer, once the peer was heard after the last of them (design 8.5).
 pub const REKEY_OVERDUE_OFFERS: u32 = 3;
+/// The rekey is stalled once an offer has been due by the clock for this many
+/// seconds, neither answered nor made (design 8.5).
+pub const REKEY_STALLED_AFTER_SECS: u64 = 24 * 60 * 60;
 
 /// `ctl_type` of a plaintext without a control block.
 pub const CTL_NONE: u8 = 0x00;
@@ -346,6 +349,30 @@ impl DoubleRatchet {
     pub fn rekey_overdue(&self) -> bool {
         self.initiator()
             .is_some_and(|(_, i)| i.offers_unanswered >= REKEY_OVERDUE_OFFERS && i.peer_heard)
+    }
+
+    /// Whether an offer was made after [`REKEY_OVERDUE_OFFERS`] others in a
+    /// row had stayed without an accepted answer, and none was accepted
+    /// since. If the rekey was overdue before that offer, it did not end by
+    /// it: only what [`rekey_overdue`](Self::rekey_overdue) knows of the peer
+    /// being heard starts again. Reads state only.
+    pub fn offered_past_overdue(&self) -> bool {
+        self.initiator().is_some_and(|(_, i)| i.offers_unanswered > REKEY_OVERDUE_OFFERS)
+    }
+
+    /// Whether the rekey is stalled at `now` (seconds, this device's clock):
+    /// an offer has been due by the clock for [`REKEY_STALLED_AFTER_SECS`]
+    /// and was not made, though a message of the peer was accepted since the
+    /// last one (design 8.5). That is 2 days after an outstanding offer, or
+    /// 8 days after the last offer (or the session's start) if none is
+    /// outstanding. [`rekey_overdue`](Self::rekey_overdue), which counts
+    /// offers, cannot see it. Only the initiator can know. Reads state only.
+    pub fn rekey_stalled(&self, now: u64) -> bool {
+        self.offer_due(now)
+            && self.initiator().is_some_and(|(_, i)| {
+                let due_after = if i.seed.is_some() { REOFFER_AFTER_SECS } else { REKEY_AFTER_SECS };
+                i.peer_heard && now.abs_diff(i.last_offer_time) >= due_after + REKEY_STALLED_AFTER_SECS
+            })
     }
 
     /// Encrypts `prefix ‖ payload` as one version-3 plaintext and counts the

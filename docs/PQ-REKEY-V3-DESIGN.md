@@ -654,7 +654,8 @@ added*):
   start) and when an offer is made.
 - Read-only questions for the layer above: whether an offer is due at
   `now`; whether an answer is owed; whether an offer is outstanding; whether
-  a pending secret is held; whether the rekey is overdue (8.5).
+  a pending secret is held; whether the rekey is overdue, whether an offer
+  was made past that, and whether the rekey is stalled at `now` (8.5).
 
 The schedule's thresholds live here with the state they read. Rule A and
 rule B are enforced here and cannot be bypassed by a caller.
@@ -787,9 +788,23 @@ prevent this without putting the offer and the answer into every message
   an accepted answer and the peer was heard after the last of them: the
   offers have gone unanswered for two days by this device's clock, and the
   peer is there. An accepted answer ends it.
-- The network layer reads this at the end of a round and sets a note in the
-  contact's conversation; the note goes when the rekey is no longer
-  overdue. Its wording is the code PR's. The remedy is the user's, as for
+- **The rekey is stalled** (`DoubleRatchet::rekey_stalled`) when an offer has
+  been due by this device's clock for a day (`REKEY_STALLED_AFTER_SECS`) and
+  was not made, and the peer was heard since the last one: two days after an
+  offer that is outstanding, eight days after the last offer or the
+  session's start if none is. The count above misses this case. A round
+  makes offers after it read its mailbox, and makes an outstanding one again
+  only if it read to the end (section 8.3); so a relay that breaks every
+  round, or answers slowly enough to cut every one short, would hold the
+  count at zero or one.
+- The network layer sets a note in the contact's conversation at the end of a
+  round (`crates/mobile-ffi/src/network/chat.rs`, `sync_conversations`).
+  Set by the count (the rekey is overdue, or was as the round made the offer
+  again, which clears "heard"), the note stays until an answer is accepted
+  or the session is another, or another note of the conversation is written
+  over it; then it comes back once the peer is heard. Set because the rekey
+  is stalled, only in a round that accepted a new message (of any contact),
+  it stays until the offer due is made or answered. Its wording is the code PR's. The remedy is the user's, as for
   every session: a reset starts the session again from a fresh first
   contact, whose own ML-KEM secret a relay cannot remove without stopping
   the session. That secret is new to a thief only if the ML-KEM prekey it
@@ -802,10 +817,24 @@ prevent this without putting the offer and the answer into every message
   answer by a little less than 24 hours, or drops the answers to two offers
   and passes the third before any other message of the peer, makes each
   rekey take one to three days where the schedule asked for 50 messages,
-  and the count never reaches three with the peer heard.
+  and the count never reaches three with the peer heard. Nor is one that
+  passes the offer and its answer and then drops everything the initiator
+  sends: the secret is held and not mixed in, and no new offer is due (rule
+  A). What shows then is only that texts stay undelivered, the initiator's
+  and, since her receipts are dropped too, the peer's. And an offer due by the message count alone, never made, is
+  flagged only by the clock, on the eighth day. A relay that breaks rounds
+  until just before each of these limits, drops two offers and passes the
+  answer to the third ahead of any other message can so slow a rekey to
+  about twelve days with no note.
 - False alarms. A peer that was offline for two days and returns is flagged
   from its first message until its answer arrives, which is normally the
-  next round. Steps of the clock can make three offers within minutes
+  next round; if it goes away again without reading its mailbox, until it
+  is back. A device that opens after two days or more, and whose round
+  breaks or does not get through its mailbox, can show the note until a
+  round does: that one reads the answer waiting there, or makes the offer.
+  A device that cannot reach the relay, or whose relay fails before the
+  mailbox is read, sets no note for that.
+  Steps of the clock can make three offers within minutes
   (8.4). And an old message of the peer that arrives late, or is read from
   a stored skipped key, counts as the peer being heard.
 - Only the initiator can know: the responder cannot tell an offer that was
@@ -819,7 +848,7 @@ INFERRED: this part is in no model and was added after the first review.
 |---|---|
 | A carrier is delayed or arrives after later messages | Nothing depends on its position: the control block is applied whenever its message is accepted, also from a stored skipped key. |
 | A carrier is lost on the way | It is sent again until its receipt, or until it is replaced or no longer needed (8.3). |
-| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note (8.5; `crates/core-crypto/src/ratchet/rekey.rs:346-349`). |
+| A relay drops every carrier, or holds answers back for more than 24 hours | No rekey while it lasts. The initiator offers again every 24 hours, each offer replacing the last, in a round that read its mailbox to the end (`crates/mobile-ffi/src/network/rekey.rs:84`); once three offers in a row are unanswered and a message of the peer was accepted after the last of them, the rekey is overdue and the conversation shows a note, as it does when the peer is heard and an offer due for a day is not made, because no round reads to the end or every round breaks (8.5; `crates/core-crypto/src/ratchet/rekey.rs`, `rekey_overdue` and `rekey_stalled`). |
 | A carrier can never be read (its key is gone at the peer) | GONE names it and it is abandoned (8.3); the offer is replaced after 24 hours. |
 | A carrier arrives twice | A duplicate by message id, before any decryption; it is answered with a receipt, at most one a minute (less often by the waits of `docs/NET-MESSAGING.md` section 5), and nothing else. |
 | An older offer arrives after a newer one was answered or is owed | Ignored (rule B). |

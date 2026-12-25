@@ -265,6 +265,11 @@ pub struct NetworkMessenger {
     turn: Mutex<Option<[u8; 32]>>,
     /// Handshake refusals to send, and which were sent. In memory only.
     refusals: Mutex<Refusals>,
+    /// Sessions whose rekey was overdue as their offer was made again
+    /// (`rekey`), until the next `sync_conversations` sets the note from it.
+    /// In memory only: lost with the process, it is seen again at a later
+    /// offer.
+    overdue_seen: Mutex<HashSet<u64>>,
     /// When each contact last replaced its session here or withdrew it, and
     /// whether this device must start the next one
     /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
@@ -908,6 +913,7 @@ impl NetworkMessenger {
             last_sent: Mutex::new(HashMap::new()),
             refused: Mutex::new(HashMap::new()),
             refusals: Mutex::new(Refusals::default()),
+            overdue_seen: Mutex::new(HashSet::new()),
             restarts: Mutex::new(HashMap::new()),
             gone: Mutex::new(HashMap::new()),
             again: Mutex::new(HashMap::new()),

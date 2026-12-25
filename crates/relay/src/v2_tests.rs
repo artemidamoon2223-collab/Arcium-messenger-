@@ -419,7 +419,7 @@ fn persistence_works_under_v2() {
 /// Over TLS, with a database: what one authenticated sender has stored is
 /// capped across recipients, another sender is not held to it, a restart
 /// counts the stored envelopes for their senders again, and a recipient's
-/// DELETE makes room at the next daily mark, not before (tracker R-93), nor
+/// DELETE makes room at the second daily mark, not before (tracker R-93), nor
 /// does a restart after it. What was deleted can be sent again meanwhile.
 #[test]
 fn a_senders_cap_holds_across_recipients_and_a_restart() {
@@ -477,6 +477,8 @@ fn a_senders_cap_holds_across_recipients_and_a_restart() {
     let (seq, _) = relay.stored(&carol.pk)[0];
     c.delete(carol.pk, vec![seq]).unwrap();
     relay.pass_daily_mark();
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "not at the first mark after it was sent");
+    relay.pass_daily_mark();
     a.send(to(fits), env(&alice, b"!")).unwrap();
     assert!(full(a.send(to(fits + 1), env(&alice, b"?"))));
     relay.stop();
@@ -511,8 +513,8 @@ fn the_daily_marks_and_older_databases_across_a_restart() {
     relay.stop();
     let first = phase();
 
-    // As an earlier build left it: neither the table nor the phase.
-    db().execute_batch("DROP TABLE kept_room; DELETE FROM meta WHERE key = 'room_phase_ms';").unwrap();
+    // As an earlier build left it: neither the table, the column nor the phase.
+    db().execute_batch("DROP TABLE kept_room; ALTER TABLE envelopes DROP COLUMN sent_period; DELETE FROM meta WHERE key = 'room_phase_ms';").unwrap();
     let (relay, addr) = start_v2(config.clone(), &keys);
     let mut a = authed(&addr, &alice);
     assert!(full(a.send(alice.pk, env(&alice, b"!"))), "what is stored counts");
@@ -528,8 +530,8 @@ fn the_daily_marks_and_older_databases_across_a_restart() {
     assert!(full(authed(&addr, &alice).send(alice.pk, env(&alice, b"!"))));
     relay.stop();
 
-    // The room was kept in an earlier period: a mark passed while it was down.
-    db().execute("UPDATE kept_room SET period = period - 1", []).unwrap();
+    // The marks it was kept until passed while the relay was down.
+    db().execute("UPDATE kept_room SET until_period = until_period - 2", []).unwrap();
     let (relay, addr) = start_v2(config, &keys);
     authed(&addr, &alice).send(alice.pk, env(&alice, b"!")).unwrap();
     let left: i64 = db().query_row("SELECT COUNT(*) FROM kept_room", [], |r| r.get(0)).unwrap();

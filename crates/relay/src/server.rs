@@ -26,10 +26,11 @@
 //! (`sender_charge`; tracker R-54): one key then holds only that part of
 //! the cap. Whoever makes more keys holds more; a key costs nothing. The room
 //! of an envelope its recipient deleted is not given back at once, which
-//! would show its sender when that was (tracker R-93): it comes back at the
-//! relay's next daily mark ([`ROOM_PERIOD`]), the same moment for every
-//! sender, or when the envelope would have expired, if that is sooner
-//! (`State::kept`). A mailbox exists in memory only
+//! would show its sender when that was (tracker R-93): it comes back at one of
+//! the relay's daily marks ([`ROOM_PERIOD`]), the same moments for every
+//! sender: the first after the deletion, but not before the second after the
+//! envelope was last sent; or when the envelope would have expired, if that
+//! is sooner (`State::kept`). A mailbox exists in memory only
 //! while it holds an envelope: a SEND that is refused adds none, and one
 //! whose last envelope is deleted or expires is removed (tracker R-60). An
 //! expired envelope is dropped when its mailbox is next sent to or fetched
@@ -161,7 +162,7 @@ use x25519_dalek::StaticSecret;
 use zeroize::Zeroizing;
 
 use crate::auth::{verify_auth_tag, RelayKeys, AUTH_LEN, EXPORTER_LABEL};
-use crate::disk::{now_ms, Disk, KeptRow};
+use crate::disk::{now_ms, Disk, KeptRow, LoadedEnvelope, LoadedKept};
 use crate::protocol::*;
 
 #[derive(Debug, Clone)]
@@ -187,7 +188,7 @@ pub struct RelayConfig {
     /// beyond it is refused with `FULL`. Each of the sender's envelopes
     /// counts its bytes, [`ENVELOPE_COST`] and [`MAILBOX_COST`], as if it had
     /// a mailbox of its own (`sender_charge`); one its recipient deleted
-    /// goes on counting until the next daily mark ([`ROOM_PERIOD`]). At least
+    /// goes on counting for up to two days ([`ROOM_PERIOD`]). At least
     /// [`MIN_SENDER_BYTES`] ([`serve`] refuses less). Not applied on V1,
     /// which knows no sender.
     pub max_sender_bytes: usize,
@@ -237,12 +238,20 @@ pub const SENDER_COST: usize = 448;
 /// from what it takes (`tests/memory.rs` measures it), and less than
 /// [`ENVELOPE_COST`], so a deletion always makes room under that cap.
 pub const KEPT_COST: usize = 320;
-/// How often senders get back the room of envelopes their recipients deleted
-/// (tracker R-93): at marks this far apart, the same for every sender. So
-/// what a sender can learn from its room is in which period an envelope of
-/// its own was deleted, however many envelopes or keys it uses. Marks of its
-/// own for each sender would give many keys many marks, and a random delay
-/// would average out over many envelopes.
+/// How far apart the relay's daily marks lie, at which senders get back the
+/// room of envelopes their recipients deleted (tracker R-93). The marks are
+/// the same for every sender: marks of its own for each would give many keys
+/// many marks, and a random delay would average out over many envelopes.
+///
+/// An envelope's room does not come back at the first mark after it was last
+/// sent, only at a later one ([`release_period`]). Otherwise a sender that
+/// sends its envelopes one by one over a period would see at its end which
+/// of them the recipient's last round had deleted, and so when that round
+/// was. As it is, every envelope of one period comes back at one mark if the
+/// recipient deleted them in the period after it, whenever in it that was.
+/// What still shows is in which periods the recipient deletes; and, one
+/// period later, the time of its last round before a whole period without
+/// one, to within the spacing of the envelopes sent before.
 pub const ROOM_PERIOD: Duration = Duration::from_secs(24 * 3600);
 /// The smallest [`RelayConfig::max_total_bytes`]: one envelope of the largest
 /// size, in a mailbox of its own, from one sender.
@@ -300,6 +309,9 @@ struct Stored {
     bytes: Vec<u8>,
     /// SHA-256 of `bytes`, its key in [`Mailbox::by_digest`].
     digest: [u8; 32],
+    /// The period in which these bytes were last sent ([`State::period`]),
+    /// on V2.
+    sent: u64,
 }
 
 /// One recipient's stored envelopes by sequence number, and the number of
@@ -340,9 +352,9 @@ fn give_back_room<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: &mu
 }
 
 impl Mailbox {
-    fn insert(&mut self, seq: u64, at: Instant, bytes: Vec<u8>, digest: [u8; 32]) {
+    fn insert(&mut self, seq: u64, at: Instant, bytes: Vec<u8>, digest: [u8; 32], sent: u64) {
         self.by_digest.insert(digest, seq);
-        self.entries.insert(seq, Stored { at, bytes, digest });
+        self.entries.insert(seq, Stored { at, bytes, digest, sent });
         self.most = self.most.max(self.by_digest.len());
     }
 
@@ -398,6 +410,8 @@ struct Removed {
     /// When it was stored.
     at: Instant,
     digest: [u8; 32],
+    /// The period in which it was last sent.
+    sent: u64,
 }
 
 impl Removed {
@@ -408,6 +422,7 @@ impl Removed {
             sender: sender_field(&stored.bytes),
             at: stored.at,
             digest: stored.digest,
+            sent: stored.sent,
         }
     }
 }
@@ -434,6 +449,21 @@ struct Kept {
     /// When the envelope was stored: its room is kept no longer than the
     /// envelope would have been.
     at: Instant,
+    /// The period at whose start it comes back ([`release_period`]).
+    until: u64,
+}
+
+/// The period at whose start the room of an envelope last sent in period
+/// `sent` and deleted in `deleted` comes back: the next one, but never the
+/// one right after `sent` ([`ROOM_PERIOD`]).
+fn release_period(sent: u64, deleted: u64) -> u64 {
+    deleted.saturating_add(1).max(sent.saturating_add(2))
+}
+
+/// The period a wall clock at `wall_ms` is in, for a relay whose marks lie
+/// `phase` milliseconds from midnight UTC.
+fn period_at(wall_ms: u64, phase: u64) -> u64 {
+    wall_ms.saturating_add(phase) / ROOM_PERIOD_MS
 }
 
 const ROOM_PERIOD_MS: u64 = ROOM_PERIOD.as_millis() as u64;
@@ -646,18 +676,19 @@ struct State {
     /// V2: the room of envelopes that left their mailboxes and still count
     /// for their senders (tracker R-93). Given back at once, it would show a
     /// sender at its cap when the recipient deleted its envelope. An entry
-    /// stays until the next daily mark ([`State::new_period`]), until the
+    /// stays until its daily mark ([`Kept::until`]), until the
     /// envelope would have expired and a sweep finds that, or until the same
     /// bytes are sent to the same recipient again: they are then stored in
     /// the room kept for them, with the time the envelope had, as if it had
-    /// never gone. Otherwise that SEND would be FULL at the sender's cap
+    /// never gone, and as last sent now. Otherwise that SEND would be FULL at the sender's cap
     /// once the envelope is deleted, and OK while it is stored; and a sender
     /// that sends its bytes again until they are receipted would fill its
     /// cap with them. An envelope that expired in a mailbox someone fetched
     /// or sent to is kept too, until the sweep that finds the others: its
     /// room must not come back sooner because its recipient came.
     kept: BTreeMap<Tag, Kept>,
-    /// The number of the period `kept` belongs to ([`State::period`]).
+    /// The number of the present period, as of the last request
+    /// ([`State::new_period`]).
     kept_period: u64,
     /// How far the daily marks lie from midnight UTC, in milliseconds
     /// ([`room_phase`]).
@@ -722,7 +753,8 @@ impl State {
             let Some(sender) = r.sender.filter(|_| self.count_senders) else {
                 continue;
             };
-            let kept = Kept { sender, len: r.len, at: r.at };
+            let until = release_period(r.sent, self.kept_period);
+            let kept = Kept { sender, len: r.len, at: r.at, until };
             // Two entries for one envelope only after a build without `kept`
             // served the same database in between: one of them counts.
             if let Some(twice) = self.kept.insert(tag(recipient, &r.digest), kept) {
@@ -734,13 +766,14 @@ impl State {
     /// The number of the period the wall clock is in: it changes at the
     /// relay's daily marks, [`ROOM_PERIOD`] apart.
     fn period(&self) -> u64 {
-        self.time.wall_ms().saturating_add(self.room_phase) / ROOM_PERIOD_MS
+        period_at(self.time.wall_ms(), self.room_phase)
     }
 
     /// At the first request after a daily mark: every sender gets back the
-    /// room kept for it. Called before each request is looked at, so whether
+    /// room kept until this mark or an earlier one. Called before each request is looked at, so whether
     /// a SEND finds that room does not depend on who asked before it. A wall
-    /// clock set across a mark counts as one more mark. The disk delete is
+    /// clock set forward across a mark passes it; one set back keeps room
+    /// longer, at most until its envelope would have expired. The disk delete is
     /// best effort: what it leaves is dropped at the next mark or load.
     fn new_period(&mut self, log: &dyn Fn(String)) {
         let period = self.period();
@@ -748,15 +781,23 @@ impl State {
             return;
         }
         self.kept_period = period;
-        for kept in std::mem::take(&mut self.kept).into_values() {
-            self.uncharge_sender(&kept.sender, kept.len);
+        let mut back = Vec::new();
+        self.kept.retain(|_, kept| {
+            let stays = kept.until > period;
+            if !stays {
+                back.push((kept.sender, kept.len));
+            }
+            stays
+        });
+        for (sender, len) in back {
+            self.uncharge_sender(&sender, len);
         }
         // What expired since the last sweep comes back now too, whether it
         // was still in a mailbox or kept.
         self.last_sweep = None;
         if let Some(disk) = self.disk.as_mut() {
-            if let Err(e) = disk.delete_kept_except(period) {
-                log(format!("could not delete the room kept until the daily mark: {e}"));
+            if let Err(e) = disk.delete_kept_until(period) {
+                log(format!("could not delete the room given back at the daily mark: {e}"));
             }
         }
         self.truncate_log();
@@ -809,6 +850,39 @@ impl State {
             self.mailboxes.remove(recipient);
             give_back_room(&mut self.mailboxes, &mut self.most_mailboxes);
         }
+    }
+
+    /// Takes over what `disk` holds, into a state that holds nothing yet: the
+    /// envelopes, the numbers, and on V2 the daily marks and the room still
+    /// kept, so that a restart neither moves the marks nor gives room back
+    /// sooner. Returns the bundles, in the order they were first stored.
+    fn load(&mut self, disk: &mut Disk, ttl: Duration) -> io::Result<Vec<(Key, Vec<u8>)>> {
+        let loaded = disk.load(ttl)?;
+        let now = Instant::now();
+        self.next_seq = loaded.next_seq;
+        if self.count_senders {
+            self.room_phase = disk.room_phase(self.room_phase)?;
+            self.kept_period = self.period();
+        }
+        for envelope in loaded.envelopes {
+            let LoadedEnvelope { recipient, seq, age, bytes, stored_at_ms, sent } = envelope;
+            // Not recorded: sent once, when it was stored.
+            let sent = sent.unwrap_or_else(|| period_at(stored_at_ms, self.room_phase));
+            let at = now.checked_sub(age).unwrap_or(now);
+            self.total_bytes += charge(bytes.len());
+            self.charge_sender(sender_field(&bytes), bytes.len());
+            let d = digest(&bytes);
+            self.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d, sent);
+        }
+        self.most_mailboxes = self.mailboxes.len();
+        if self.count_senders {
+            for LoadedKept { tag, sender, len, age, until } in disk.load_kept(self.kept_period, ttl)? {
+                let at = now.checked_sub(age).unwrap_or(now);
+                self.charge_sender(Some(sender), len);
+                self.kept.insert(tag, Kept { sender, len, at, until });
+            }
+        }
+        Ok(loaded.bundles)
     }
 
     /// Drops the envelopes older than `ttl` from every mailbox, from memory
@@ -1093,32 +1167,11 @@ fn start(
                 "this database belongs to a V2 relay (authenticated mailboxes): start it with its keys",
             ));
         }
-        let loaded = disk.load(config.ttl)?;
-        let now = Instant::now();
-        initial.next_seq = loaded.next_seq;
-        for (recipient, seq, age, bytes) in loaded.envelopes {
-            let at = now.checked_sub(age).unwrap_or(now);
-            initial.total_bytes += charge(bytes.len());
-            initial.charge_sender(sender_field(&bytes), bytes.len());
-            let d = digest(&bytes);
-            initial.mailboxes.entry(recipient).or_default().insert(seq, at, bytes, d);
-        }
-        initial.most_mailboxes = initial.mailboxes.len();
-        // The room still kept for deleted envelopes: a restart neither gives
-        // it back sooner nor moves the daily marks.
-        if v2.is_some() {
-            initial.room_phase = disk.room_phase(initial.room_phase)?;
-            initial.kept_period = initial.period();
-            for (tag, sender, len, age) in disk.load_kept(initial.kept_period, config.ttl)? {
-                let at = now.checked_sub(age).unwrap_or(now);
-                initial.charge_sender(Some(sender), len);
-                initial.kept.insert(tag, Kept { sender, len, at });
-            }
-        }
+        let bundles = initial.load(&mut disk, config.ttl)?;
         // More bundles than the cap admits (a file from before the cap, or a
         // cap lowered since): the first stored go, from the file too.
         let mut dropped = Vec::new();
-        for (owner, bundle) in loaded.bundles {
+        for (owner, bundle) in bundles {
             let go = initial.bundles.to_drop(&owner, bundle.len(), config.max_bundle_bytes);
             for gone in &go {
                 initial.bundles.remove(gone);
@@ -1741,8 +1794,15 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 // Answered as a new envelope is, and like it only after a
                 // commit, so the answer does not show that it was stored.
                 let next_seq = s.next_seq;
+                let sent = s.kept_period;
+                let recorded = s.count_senders.then_some(sent);
                 if let Some(disk) = s.disk.as_mut() {
-                    disk.rewrite_envelope(existing, &recipient, &envelope, next_seq)?;
+                    disk.rewrite_envelope(existing, &recipient, &envelope, next_seq, recorded)?;
+                }
+                // Last sent now, whether it is stored or in the room kept
+                // for it (below): its room waits as long either way.
+                if let Some(stored) = s.mailboxes.get_mut(&recipient).and_then(|m| m.entries.get_mut(&existing)) {
+                    stored.sent = sent;
                 }
                 return Ok(Response::Ok);
             }
@@ -1789,9 +1849,10 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                 .filter(|at| now.saturating_duration_since(*at) < config.ttl);
             // Committed before it is stored in memory and answered.
             let stored_at_ms = s.time.wall_ms();
+            let sent = s.kept_period;
             if let Some(disk) = s.disk.as_mut() {
                 if resumed.is_some() {
-                    disk.store_again(seq, &recipient, &envelope_tag, &envelope, next)?;
+                    disk.store_again(seq, &recipient, &envelope_tag, &envelope, next, sent)?;
                 } else {
                     disk.store_envelope(seq, &recipient, stored_at_ms, &envelope, next)?;
                 }
@@ -1803,7 +1864,7 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             s.mailboxes
                 .entry(recipient)
                 .or_default()
-                .insert(seq, resumed.unwrap_or(now), envelope, envelope_digest);
+                .insert(seq, resumed.unwrap_or(now), envelope, envelope_digest, sent);
             s.most_mailboxes = s.most_mailboxes.max(s.mailboxes.len());
             s.next_seq = next;
             Response::Ok
@@ -1850,11 +1911,12 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
                                 tag: tag(&recipient, &stored.digest),
                                 sender,
                                 len: stored.bytes.len(),
+                                until: release_period(stored.sent, period),
                             });
                         }
                     }
                 }
-                disk.delete_and_keep(&recipient, &seqs, &kept, period)?;
+                disk.delete_and_keep(&recipient, &seqs, &kept)?;
             }
             s.truncate_log();
             let mut removed = Vec::new();
@@ -2321,7 +2383,7 @@ mod tests {
     #[test]
     fn a_duplicate_is_found_through_the_digest_index() {
         let mut mailbox = Mailbox::default();
-        mailbox.insert(1, Instant::now(), b"stored".to_vec(), digest(b"stored"));
+        mailbox.insert(1, Instant::now(), b"stored".to_vec(), digest(b"stored"), 0);
         mailbox.by_digest.insert(digest(b"indexed only"), 1);
         let state = Mutex::new(State {
             next_seq: 2,
@@ -2433,7 +2495,7 @@ mod tests {
             .store_envelope(1, &[1; 32], now_ms(), &[9], 2)
             .unwrap();
         let mut mailbox = Mailbox::default();
-        mailbox.insert(1, Instant::now(), vec![9u8], digest(&[9]));
+        mailbox.insert(1, Instant::now(), vec![9u8], digest(&[9]), 0);
         let state = Mutex::new(State {
             next_seq: 2,
             mailboxes: HashMap::from([([1u8; 32], mailbox)]),
@@ -2634,6 +2696,13 @@ mod tests {
         s.last_sweep = s.last_sweep.map(older);
     }
 
+    /// The wall clock passes the relay's next two daily marks, and with them
+    /// the one until which any room is kept.
+    fn pass_marks(state: &Mutex<State>) {
+        pass_mark(state);
+        pass_mark(state);
+    }
+
     /// The wall clock passes the relay's next daily mark.
     fn pass_mark(state: &Mutex<State>) {
         let mut s = state.lock().unwrap();
@@ -2699,7 +2768,7 @@ mod tests {
             .unwrap()
             .envelopes
             .into_iter()
-            .map(|e| e.0)
+            .map(|e| e.recipient)
             .collect();
         on_disk.sort_unstable();
         assert_eq!(on_disk, vec![[3; 32], [4; 32]], "their rows are deleted too");
@@ -3316,7 +3385,7 @@ mod tests {
 
     /// One sender's stored envelopes count against its own cap whatever
     /// mailboxes they are in: past it a SEND of new bytes is FULL, for that
-    /// sender only, and a deletion makes room again at the next daily mark.
+    /// sender only, and a deletion makes room again at a daily mark.
     /// A sender nothing counts for any more leaves the map.
     #[test]
     fn a_sender_holds_no_more_than_its_cap_whatever_the_recipients() {
@@ -3347,7 +3416,7 @@ mod tests {
         assert_eq!(delete(11, vec![seq]), Response::Ok);
         assert_eq!(state.lock().unwrap().senders[&[1; 32]], 3 * one, "still counted");
         assert_eq!(send_to(&state, &config, 14, from(1, b"y")), full, "not yet");
-        pass_mark(&state);
+        pass_marks(&state);
         assert_eq!(send_to(&state, &config, 14, from(1, b"y")), Response::Ok, "room again");
         assert_eq!(send_to(&state, &config, 15, from(1, b"z")), full);
         let seq = state.lock().unwrap().mailboxes[&[13; 32]].entries.keys().copied().next().unwrap();
@@ -3357,7 +3426,7 @@ mod tests {
             assert_eq!(s.senders[&[2; 32]], one, "its room is kept");
             assert_eq!(s.used(), s.total_bytes + 3 * MAILBOX_COST + 2 * SENDER_COST + KEPT_COST);
         }
-        pass_mark(&state);
+        pass_marks(&state);
         assert_eq!(delete(13, vec![]), Response::Ok, "any request");
         let s = state.lock().unwrap();
         assert!(!s.senders.contains_key(&[2; 32]), "nothing of it is left");
@@ -3481,7 +3550,9 @@ mod tests {
         round(&state, &config, 9, true);
         assert_eq!(send_to(&state, &config, 1, from(1, b"p")), full, "after another round");
         pass_mark(&state);
-        assert_eq!(send_to(&state, &config, 1, from(1, b"p")), Response::Ok, "the daily mark");
+        assert_eq!(send_to(&state, &config, 1, from(1, b"p")), full, "the first mark after it was sent");
+        pass_mark(&state);
+        assert_eq!(send_to(&state, &config, 1, from(1, b"p")), Response::Ok, "the second");
     }
 
     /// The answers a stranger at its cap gets are the same whether or when
@@ -3557,7 +3628,7 @@ mod tests {
                 round(&state, &config, 9, false);
             }
             assert_eq!(send_to(&state, &config, 1, from(1, b"p")), full, "fetched: {fetched}");
-            pass_mark(&state);
+            pass_marks(&state);
             assert_eq!(send_to(&state, &config, 1, from(1, b"p")), Response::Ok, "fetched: {fetched}");
         }
     }
@@ -3576,11 +3647,169 @@ mod tests {
                 at: Instant::now(),
                 digest: digest(&bytes),
                 bytes: bytes.clone(),
+                sent: 0,
             };
             s.keep_room(&[9; 32], &[Removed::new(1, &stored)]);
         }
         assert_eq!(s.senders, HashMap::from([([1; 32], sender_charge(bytes.len()))]));
         assert_eq!((s.kept.len(), s.total_bytes), (1, 0));
+    }
+
+    /// Over several periods, what a stranger at its cap is answered depends
+    /// on the periods in which the owner has a round, not on when in them the
+    /// round is, also if the stranger sends the owner new envelopes one by
+    /// one through each period, sends old ones again, and probes all along
+    /// (a sender that did so read the time of the last round off the room
+    /// that came back at the next mark). With a relay that restarts, too.
+    #[test]
+    fn the_time_of_a_round_within_its_period_does_not_show() {
+        const STEPS: usize = 6;
+        const PERIODS: usize = 5;
+        // `rounds[p]`: before which step of period `p` the owner's round is.
+        let answers = |rounds: [Option<usize>; PERIODS], resend: usize, restart: bool| -> Vec<Response> {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("relay.db");
+            let mut state = on_file(&path);
+            let config = RelayConfig {
+                max_sender_bytes: 22 * sender_charge(from(1, &[0; 3]).len()),
+                ..RelayConfig::default()
+            };
+            let mut seen = Vec::new();
+            for (p, round_at) in rounds.into_iter().enumerate() {
+                for step in 0..STEPS {
+                    if round_at == Some(step) {
+                        round(&state, &config, 9, true);
+                    }
+                    let n = p * STEPS + step;
+                    seen.push(send_to(&state, &config, 9, from(1, &[b'L', n as u8, 0])));
+                    if resend > 0 && n >= resend {
+                        seen.push(send_to(&state, &config, 9, from(1, &[b'L', (n - resend) as u8, 0])));
+                    }
+                    for probe in 0..2 {
+                        seen.push(send_to(&state, &config, 1, from(1, &[b'p', n as u8, probe])));
+                    }
+                }
+                if restart {
+                    state = reloaded(state, &path, &config);
+                }
+                pass_mark(&state);
+            }
+            seen
+        };
+        for (resend, restart) in [(0, false), (1, false), (4, false), (6, false), (6, true), (9, false), (9, true)] {
+            let first = answers([Some(0); PERIODS], resend, restart);
+            assert!(first.contains(&Response::Error(ErrorCode::Full)));
+            for at in 0..STEPS {
+                for other in 0..STEPS {
+                    let rounds = [Some(at), Some(other), Some(at), Some(STEPS - 1 - other), Some(at)];
+                    assert_eq!(answers(rounds, resend, restart), first, "{rounds:?}, resend {resend}, restart {restart}");
+                }
+            }
+        }
+    }
+
+    /// A V2 relay's state on a new database at `path`, which has its phase.
+    fn on_file(path: &std::path::Path) -> Mutex<State> {
+        let state = counting_senders();
+        let mut disk = Disk::open(path).unwrap();
+        disk.room_phase(0).unwrap();
+        state.lock().unwrap().disk = Some(disk);
+        state
+    }
+
+    /// Which mark an envelope's room waits for: the second after it was last
+    /// sent, be it stored then or in its kept room, and at the least the
+    /// first after its deletion; the same if the relay restarts before the
+    /// deletion and after it.
+    #[test]
+    fn room_waits_for_the_second_mark_after_the_last_send_across_a_restart() {
+        let config = RelayConfig::default();
+        for restart in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("relay.db");
+            let mut state = on_file(&path);
+            state.lock().unwrap().new_period(&|_| {});
+            let first = state.lock().unwrap().kept_period;
+            let send = |state: &Mutex<State>, body: &[u8]| {
+                assert_eq!(send_to(state, &config, 9, from(1, body)), Response::Ok);
+            };
+            for body in [b"once", b"dupl", b"kept"] {
+                send(&state, body);
+            }
+            // `kept` alone is deleted, and stored again a period later.
+            let seq = *state.lock().unwrap().mailboxes[&[9; 32]].entries.keys().last().unwrap();
+            let delete = Request::Delete { recipient: [9; 32], seqs: vec![seq] };
+            assert_eq!(handle(delete, &state, &config).unwrap(), Response::Ok);
+            pass_mark(&state);
+            send(&state, b"dupl");
+            send(&state, b"kept");
+            let until = |state: &Mutex<State>| -> Vec<u64> {
+                let s = state.lock().unwrap();
+                [b"once", b"dupl", b"kept"]
+                    .map(|body| s.kept[&tag(&[9; 32], &digest(&from(1, body)))].until - first)
+                    .to_vec()
+            };
+            if restart {
+                state = reloaded(state, &path, &config);
+            }
+            round(&state, &config, 9, true);
+            assert_eq!(until(&state), [2, 3, 3], "restart {restart}");
+            state = reloaded(state, &path, &config);
+            assert_eq!(until(&state), [2, 3, 3], "loaded, restart {restart}");
+
+            // Long stored, then deleted: the next mark, not at once. Sent and
+            // deleted in one period: the second.
+            send(&state, b"long");
+            for _ in 0..4 {
+                pass_mark(&state);
+            }
+            send(&state, b"new ");
+            if restart {
+                state = reloaded(state, &path, &config);
+            }
+            round(&state, &config, 9, true);
+            let s = state.lock().unwrap();
+            let mut until: Vec<u64> = s.kept.values().map(|k| k.until - first).collect();
+            until.sort_unstable();
+            assert_eq!(until, [6, 7], "restart {restart}");
+        }
+    }
+
+    /// What a V2 relay serves from the database at `path` after a restart, at
+    /// the wall clock `state` had.
+    fn reloaded(state: Mutex<State>, path: &std::path::Path, config: &RelayConfig) -> Mutex<State> {
+        let (time, room_phase) = {
+            let s = state.into_inner().unwrap();
+            (s.time, s.room_phase)
+        };
+        let mut disk = Disk::open(path).unwrap();
+        let again = counting_senders();
+        {
+            let mut s = again.lock().unwrap();
+            s.time = time;
+            // What a start draws; the file's own counts.
+            s.room_phase = room_phase + ROOM_PERIOD_MS / 2;
+            s.load(&mut disk, config.ttl).unwrap();
+            assert_eq!(s.room_phase, room_phase);
+            s.disk = Some(disk);
+        }
+        again
+    }
+
+    /// The same bytes sent to two recipients are two envelopes: each keeps
+    /// room of its own.
+    #[test]
+    fn the_same_bytes_to_two_recipients_keep_room_twice() {
+        let state = counting_senders();
+        let config = RelayConfig::default();
+        for to in [8, 9] {
+            assert_eq!(send_to(&state, &config, to, from(1, b"a")), Response::Ok);
+        }
+        round(&state, &config, 8, true);
+        round(&state, &config, 9, true);
+        let s = state.lock().unwrap();
+        assert_eq!(s.kept.len(), 2);
+        assert_eq!(s.senders[&[1; 32]], 2 * sender_charge(from(1, b"a").len()));
     }
 
     /// Bytes sent again after each deletion (a device resends what was not
@@ -3701,6 +3930,11 @@ mod tests {
         assert_eq!(kept_rows(&path), 2);
         pass_mark(&state);
         round(&state, &config, 8, false);
+        assert_eq!(kept_rows(&path), 2, "sent just before the mark");
+        pass_mark(&state);
+        round(&state, &config, 8, false);
+        let wal = std::fs::metadata(dir.path().join("relay.db-wal")).unwrap();
+        assert_eq!(wal.len(), 0, "nor does the log hold them");
         assert_eq!(kept_rows(&path), 0, "the daily mark");
 
         assert_eq!(send_to(&state, &config, 9, from(1, b"c")), Response::Ok);
@@ -4465,7 +4699,7 @@ mod tests {
         let now = Instant::now();
         let bytes = |i: u64| i.to_be_bytes().to_vec();
         for i in 0..DEFAULT_MAX_MAILBOX as u64 {
-            m.insert(i, now, bytes(i), digest(&bytes(i)));
+            m.insert(i, now, bytes(i), digest(&bytes(i)), 0);
         }
         assert!(m.by_digest.capacity() >= DEFAULT_MAX_MAILBOX);
         for i in 1..DEFAULT_MAX_MAILBOX as u64 {

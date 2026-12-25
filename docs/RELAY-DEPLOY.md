@@ -122,9 +122,10 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 ## 7. Backups and updates
 
 - The database (`relay.db`, with its `-wal` and `-shm` files) holds only
-  undelivered envelopes, bundles, and for up to a day a short row for each
-  envelope delivered (its sender's key, size and time of arrival, not its
-  recipient or its bytes); losing it delays delivery (senders
+  undelivered envelopes, bundles, and for up to about two days (and until the
+  next request after that) a short row for each envelope delivered (its
+  sender's key, size and time of arrival, and a hash of its recipient and
+  bytes, not these themselves); losing it delays delivery (senders
   retransmit) but loses no message. A backup is optional.
 - When a phone deletes an envelope, or the relay drops one past its
   lifetime, its row in `relay.db` is overwritten and `relay.db-wal` is cut
@@ -163,8 +164,8 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
   mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
   envelope's bytes and 640 more, 1792 for each mailbox that holds one and
-  448 for each sender that has one stored,
-  about what they take in memory; so it holds fewer small envelopes than
+  448 for each sender that has one stored or room kept, and 320 for the room
+  kept for each deleted one (below), about what they take in memory; so it holds fewer small envelopes than
   their bytes alone suggest. No rate limit on SENDs beyond those caps.
 - "Per address" means per IPv4 address, or per IPv6 /64 network (a host is
   given at least a /64 and can use any address in it). Phones behind one
@@ -178,11 +179,10 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
   networks.
 - One sender's stored envelopes count at most 64 MiB (`--max-sender-bytes`):
   each one its bytes and 2432 more. One the recipient deleted goes on
-  counting until the relay's next daily mark, at a time of day of the
-  relay's own that is the same for every sender: otherwise a sender could
+  counting for up to about two days, until a daily mark, at a time of day of
+  the relay's own that is the same for every sender: otherwise a sender could
   see when a recipient's phone came for its messages (tracker R-93). That is
-  about 24,900 short messages and receipts of one phone from one mark to the
-  next. A phone past it is answered as if the
+  about 12,400 short messages and receipts of one phone a day. A phone past it is answered as if the
   recipient's mailbox were full, keeps its texts and tries again later.
   If you lower `--max-total-bytes` to 64 MiB or less, lower this with it,
   or one key can fill the relay.
@@ -287,7 +287,7 @@ What a longer lifetime means:
 - **Metadata stays longer.** While an envelope waits, the server's disk
   holds its recipient and sender keys, its size and the time it arrived
   (section 1): with 30 days, up to 30 days instead of 7. The row left after
-  its delivery (section 7) goes at the next daily mark whatever the lifetime.
+  its delivery (section 7) goes after about two days whatever the lifetime.
 - **A cancelled text can still arrive for the whole lifetime.** A text its
   sender cancels after the relay accepted it stays in the recipient's
   mailbox: only the recipient (and the server's operator) can delete it. If

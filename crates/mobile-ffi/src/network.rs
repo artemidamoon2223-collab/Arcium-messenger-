@@ -241,10 +241,11 @@ pub struct NetworkMessenger {
     /// entries nothing reads any more ([`Self::prune_sent`]; tracker R-22).
     last_sent: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
     /// Recipients the relay last refused to store an envelope for (FULL, for
-    /// what `outbox`'s `send_to` lists): when, and how many times in a row. Nothing is sent to one
-    /// while its wait runs; the wait is that of a retransmission
-    /// ([`Self::retransmit_wait`]). The first envelope the relay stores for
-    /// the recipient removes it. In memory only, like `last_sent`.
+    /// what `outbox`'s `send_to` lists): when, and how many times in a row.
+    /// Nothing is sent to one while its wait runs; the wait is that of a
+    /// retransmission ([`Self::retransmit_wait`]). The first envelope the
+    /// relay stores for the recipient removes it. In memory only, like
+    /// `last_sent`.
     refused: Mutex<HashMap<[u8; 32], (Instant, u32)>>,
     limits: Mutex<Limits>,
     /// Where the mailbox passes of the next round start, after a round the
@@ -275,12 +276,13 @@ pub struct NetworkMessenger {
     /// ([`Self::must_wait_for_ours`], [`Self::restart_due`]). In memory only: a
     /// new process has seen none yet. Goes with the contact.
     restarts: Mutex<HashMap<[u8; 32], (Instant, bool)>>,
-    /// Per session, messages this round found that arrived after their key
-    /// was gone (R-21), to be named to the peer in GONE messages. In memory
-    /// only, and emptied after every round: what a round that did not fail
-    /// before [`Self::commit_answers`] found goes to `noted` there, and the
-    /// rest is sent again by the peer and found again. A session given up in
-    /// the round names none ([`Self::forget_forgotten_notes`]).
+    /// Per session, messages this round found that arrived after their key was
+    /// gone (R-21), to be named to the peer in GONE messages. In memory only,
+    /// and emptied after every round: what a round that did not fail before
+    /// [`Self::commit_answers`] found goes to `noted` there (with the
+    /// exception [`Self::note_unplaced`] names), and the rest is sent again by
+    /// the peer and found again. A session given up in the round names none
+    /// ([`Self::forget_forgotten_notes`]).
     gone: Mutex<HashMap<u64, Vec<[u8; 32]>>>,
     /// Per session, messages accepted before that arrived again in this round
     /// although their receipt had left the outbox. In memory only, and

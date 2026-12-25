@@ -835,8 +835,8 @@ fn a_note_set_by_the_count_stays_through_an_offer_of_another_process() {
 
 /// Rounds are not serialized. After a round read that Bob is silent since
 /// the third offer, another accepts a text of his and sets the note by the
-/// count; the first then makes the fourth offer. The note stays: the offer
-/// ends only a note the clock set.
+/// count; the first then makes the fourth offer. The note shows after the
+/// round all the same: the offer ends only one the clock set.
 #[test]
 fn an_offer_does_not_take_a_note_another_round_set_by_the_count_meanwhile() {
     let relay = start_relay();

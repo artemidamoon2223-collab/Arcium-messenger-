@@ -1,8 +1,8 @@
 # Arcium state per MBR mechanism, and the proposed staging
 
 Two parts, deliberately separated: **where to read** the facts about this
-repository (part 1), and a **proposal** whose status is stated stage by stage
-(part 2). Do not quote a stage of part 2 in the present tense unless the code,
+repository (part 1), and a **proposal** (part 2), whose status this file does
+not record. Do not quote a stage of part 2 in the present tense unless the code,
 read where part 1 points, shows it.
 
 Repository layout is not repeated here — see
@@ -84,14 +84,9 @@ namespace nobody added to it. Read it there and keep no copy of it here.
 
 Dependency order, not priority. No stage is authorized by this file.
 
-Status as last checked (2026-11-19, `main` @ `d578295`; re-derive from part 1):
-**S1** is implemented (transaction API; S2-B2 later set the PRAGMAs
-explicitly). **S2** is implemented: S2-B1
-(`core-crypto`/`core-protocol`, PR #87) and S2-B2 (PRs #93, #94). **S3** and
-**S4** are covered by S2-B2 (outbox, message id, receive committed with its
-inbox record; S2-B2 §3, §5, §6). **S5** exists only partly and in a different
-shape (the explicit-states row of part 1); it has not been assessed against this
-proposal. **S6, S7 and S8 are not implemented.**
+Which stages exist is not recorded here: read it from the code and the
+specifications where part 1 points (S2-B2 §3, §5, §6 for S1 to S4; the
+explicit-states row for S5; the last grep of part 1 for S6 and S7).
 
 | # | stage | modules | prerequisite |
 |---|---|---|---|

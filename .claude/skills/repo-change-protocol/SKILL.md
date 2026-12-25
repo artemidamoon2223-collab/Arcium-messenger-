@@ -83,6 +83,18 @@ One branch, one PR, one concern.
 The body states what changed, why, the evidence with `file:line` references,
 and explicit claim limits — what the change does *not* establish.
 
+Open it as a draft; it is marked ready only as part of an instructed merge
+(§7 step 1).
+
+`CLAUDE.md` sets what else a PR carries and what comes before it; it is
+not repeated here, so read it there: the `Готово, когда` line written before
+the work, and the final output lines of its commands quoted word for word
+(«Команды проверки»); the line `Rung N: <classes>`, with the classes and
+required reviews taken from `python3 -B .claude/qc/qc.py classify <base>`,
+the review blocks, and the fresh-context reviewer where the ladder asks for
+one («Ревью и CI»); and the stop after two failed attempts at a fix («Две
+попытки»).
+
 Leave the merge decision to the owner.
 
 ## 6. Validation before requesting a merge
@@ -202,7 +214,9 @@ Continuity records — update them after each piece of owner-authorized work. Th
 untrusted history and compares the checkpoint's `` - `main` = `<sha>` `` line
 with live `main`. After owner-authorized work changes the state: append an
 entry to `decisions.md` (append-only), replace `checkpoint.md`, commit only
-those two files, push normally (never force).
+those two files, push normally (never force). The hook shows only the first
+bytes of `checkpoint.md` (`BUDGET` in `continuity.sh`), so keep that file
+under about 7,000 bytes.
 
 Status board — a private Claude artifact page the Builder keeps for the owner;
 its address and the owner's time zone are in `checkpoint.md`. Republish it

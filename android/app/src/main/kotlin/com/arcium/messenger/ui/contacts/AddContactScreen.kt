@@ -191,7 +191,7 @@ internal fun AddContactDialog(name: String, fingerprint: String, onConfirm: () -
         text = {
             // Scrolls, so that a large font cannot cut the fingerprint off.
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                RefuseCoveredTouches()
+                
                 Text("Add $name only if their screen shows this fingerprint:")
                 Text(
                     fingerprint,

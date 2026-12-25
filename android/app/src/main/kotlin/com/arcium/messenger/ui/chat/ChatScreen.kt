@@ -317,7 +317,7 @@ internal fun ResolveConflictDialog(name: String, onConfirm: () -> Unit, onDismis
                         "theirs. Your unsent messages will be marked not delivered; you can send " +
                         "them again.",
                 )
-                RefuseCoveredTouches()
+                
             }
         },
         confirmButton = {
@@ -380,7 +380,7 @@ internal fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Un
         if (session is ChatSessionState.Conflict && session.canResolve) {
             // Gone with the conflict: the contact may settle it meanwhile.
             var confirm by remember { mutableStateOf(false) }
-            Button(onClick = { confirm = true }, modifier = Modifier.testTag("resolveConflict")) {
+            Button(onClick = { confirm = true; onResolve() }, modifier = Modifier.testTag("resolveConflict")) {
                 Text("Resolve")
             }
             if (confirm) {

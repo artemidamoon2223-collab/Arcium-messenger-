@@ -31,14 +31,24 @@ above):
 - `android-build-baseline.yml` (job `android-build`) — manual
   (`workflow_dispatch`) debug APK build.
 
+The action first restores a cargo cache (the downloaded crates and its three
+target directories); only a push to `main` saves one. The key is exact (rustc,
+the root `Cargo.toml` and `Cargo.lock`, the action file, the helper package),
+so a change to any of them builds cold. Then:
+
 1. **ABI list.** `ABI_TARGETS` inside the composite action is the single source
    of truth for which Android ABIs are built. Each entry carries a Rust target,
    an Android ABI name, and an NDK clang triple.
 2. **Toolchain.** The NDK version is pinned in the action (`NDK_VERSION`), and
    each Rust target is added via `rustup target add`.
-3. **Ephemeral bindgen.** A throwaway `uniffi-bindgen` helper crate is
-   generated and `cargo install`ed, pinned to the same `uniffi` version the
-   workspace locks. This avoids a bindgen/runtime version skew.
+3. **Bindgen helper.** `uniffi-bindgen` is built from the tracked package
+   `bindgen-helper/` beside the action, which has its own tracked
+   `Cargo.lock`: `cargo install --locked --path`, so nothing is resolved at
+   build time. Before that, `check_helper_lock.py` (its self-test, then the
+   check) fails the build unless the helper's `uniffi` is the one the root
+   `Cargo.lock` holds; that is what avoids a bindgen/runtime version skew.
+   `arcium-ci.yml` (job `core-rust`) runs the same check and audits the
+   helper's lockfile on every pull request.
 4. **Host build for metadata.** `mobile-ffi` is first built for the host with
    `--config 'profile.release.strip=false'`, because the bindgen step reads
    UniFFI metadata out of the unstripped host library.

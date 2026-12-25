@@ -1,6 +1,9 @@
 # Before the contact confirms: the message dead end and the hold — design
 
-**Status: design only; nothing here is implemented.** Written on the Owner's
+**Status: a design. When it was written nothing here was implemented; since
+then option D1, the withdrawal notice, has been (`docs/NET-MESSAGING.md`,
+section 6, "Withdrawal notice (reason 5)"). For anything else, read the
+code.** Written on the Owner's
 order of 2026-12-17 in the Builder chat "Arcium 1.18". It covers two topics
 because both live in one place of the program: a session this device
 started that the contact has not yet confirmed.

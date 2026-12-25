@@ -71,10 +71,13 @@ grep -n "MAX_SKIP\|max_skipped\|fn trim_skipped\|MAX_PREV_CHAINS" crates/core-cr
 grep -rni "CommitAnchor\|NullAnchor\|skip_age" crates           # empty = S6 and S7 not started
 ```
 
-The `:v1/` grep misses keys built from a constant or a helper: `outbox:` and
-`inbox:` (`OUTBOX_NAMESPACE`, `INBOX_NAMESPACE` in
+The `:v1/` grep misses keys built from a constant or a helper, among them
+`outbox:` and `inbox:` (`OUTBOX_NAMESPACE`, `INBOX_NAMESPACE` in
 `core-protocol/src/messaging/records.rs`) and history entries
-(`entry_namespace`, `network/chat.rs`).
+(`entry_namespace`, `network/chat.rs`). The complete list of the app
+store's namespaces is `STORE_NAMESPACES` in `crates/mobile-ffi/src/switch.rs`,
+kept by the tests of `crates/mobile-ffi/src/tests/switch.rs`; read it there
+and keep no copy of it here.
 
 ## Part 2 — proposed staging (category 3)
 

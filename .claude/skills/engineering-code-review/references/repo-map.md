@@ -90,8 +90,9 @@ here.
 - `docs/RECONCILIATION-2026-11-06-PROBES.md` — the code, commands and output
   of the temporary probes behind "Reconciliation 2026-11-06" in the tracker.
   Not part of the test suite.
-- `docs/HOME-DEPLOY.md` — devnet deploy, which needs open network and toolchain
-  the agent sandbox does not have.
+- `docs/HOME-DEPLOY.md` — opens with the Owner's ban on any deploy of the PSI
+  program, devnet included; below it, the steps of that later devnet deploy,
+  which needs open network and a toolchain the agent sandbox does not have.
 - `docs/RELAY-DEPLOY.md` — running one `arcium-relay` (V2, with `--db` and
   `--keys`) on a rented Linux server, and configuring the app for it. Not yet
   run on a real server.

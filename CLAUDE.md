@@ -155,8 +155,10 @@ Develop Cryptographic Attacks»). Наша работа разрешена и о
 ## Окружение
 
 Песочница не пускает на api.devnet.solana.com, Anchor и Solana CLI в ней нет:
-deploy, airdrop и devnet-тесты отсюда не запускай. Deploy на devnet —
-`docs/HOME-DEPLOY.md`. Хук `.claude/hooks/guard.py` спрашивает владельца перед
+deploy, airdrop и devnet-тесты отсюда не запускай. Любой deploy PSI-программы,
+включая devnet, запрещён владельцем до отдельного исправления: запрет стоит в
+начале `docs/HOME-DEPLOY.md`, а шаги этого файла описывают будущий deploy из
+дома и до снятия запрета не выполняются. Хук `.claude/hooks/guard.py` спрашивает владельца перед
 известными формами таких команд; правило действует и без него.
 
 ## Команды проверки
@@ -165,6 +167,7 @@ deploy, airdrop и devnet-тесты отсюда не запускай. Deploy 
 
 ```bash
 cargo test --workspace --locked
+cargo test --locked -p core-transport
 cargo clippy --workspace --locked -- -D warnings
 cd arcium-psi/tests && npx tsc --noEmit
 cd arcium-psi/tests && npx mocha --require ts-node/register 'src/crypto.test.ts'
@@ -243,8 +246,9 @@ cd arcium-psi/tests && npx mocha --require ts-node/register 'src/crypto.test.ts'
   защиты отвечают 403. Не выводи его по косвенным признакам.
 - RUSTSEC-2023-0071 (rsa 0.9): ignore в `.cargo/audit.toml` снимать, только
   когда upstream выпустит исправление; пересмотреть на security-аудите (как и
-  RUSTSEC-2026-0387) и перед тем, как Tor войдёт в приложение (тогда rsa попадёт
-  в Android-библиотеку).
+  RUSTSEC-2026-0387) и при каждом обновлении arti: Tor уже в приложении, rsa
+  входит в Android-библиотеку, а обоснование в `.cargo/audit.toml` проверено
+  только для названных там версий arti.
 - RUSTSEC-2026-0387 (crypto-bigint 0.5): ignore действует только вместе с guard
   `.github/scripts/check_rustsec_2026_0387.py`; снять оба, когда crypto-bigint
   0.5 уйдёт из `Cargo.lock`.

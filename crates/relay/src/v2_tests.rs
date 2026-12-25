@@ -750,6 +750,34 @@ fn connections_from_one_address_are_capped() {
     relay.stop();
 }
 
+/// A database an earlier build left, which this relay then refuses (a V1
+/// file, or another schema version), is not changed.
+#[test]
+fn a_refused_older_database_is_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    for schema in [1, 2] {
+        let path = dir.path().join(format!("{schema}.db"));
+        let config = RelayConfig {
+            db: Some(path.clone()),
+            ..RelayConfig::default()
+        };
+        let v1 = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
+        let mut c = Connection::connect(&v1.addr().to_string(), Duration::from_secs(5)).unwrap();
+        c.send([1; 32], vec![1]).unwrap();
+        v1.stop();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE kept_room; ALTER TABLE envelopes DROP COLUMN sent_period;").unwrap();
+        db.execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [schema]).unwrap();
+        let layout = || -> String {
+            db.query_row("SELECT group_concat(sql) FROM sqlite_master", [], |r| r.get(0)).unwrap()
+        };
+        let before = layout();
+        let keys = RelayKeys::generate().unwrap();
+        assert!(serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), config, &keys).is_err());
+        assert_eq!(layout(), before, "schema {schema}");
+    }
+}
+
 /// A database a V2 relay has served is refused by a V1 relay, which would
 /// open its mailboxes to anyone.
 #[test]

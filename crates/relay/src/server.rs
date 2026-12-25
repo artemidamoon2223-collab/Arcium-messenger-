@@ -56,7 +56,8 @@
 //! A SEND of bytes identical to an
 //! envelope still stored for that recipient stores nothing new, and is
 //! answered as a new envelope is: the one byte OK, and with [`RelayConfig::db`]
-//! only after a commit (the stored row written again unchanged), so that
+//! only after a commit (the stored row written again, unchanged but for the
+//! period it was last sent in), so that
 //! neither the answer's bytes nor the disk write it waits for show whether
 //! the bytes were stored before. Stored bytes are found by their SHA-256
 //! (`Mailbox`), at a cost that does not depend on what the mailbox holds.
@@ -892,8 +893,8 @@ impl State {
     /// when its own mailbox is sent to or fetched from, and envelopes for keys
     /// nobody reads would hold the cap past the TTL (tracker R-54). Its cost
     /// grows with the envelopes stored and with the mailboxes (the map's
-    /// room, at most about nine places for each mailbox held),
-    /// and every request waits while it runs, so it runs at most once per
+    /// room, at most about nine places for each mailbox held), and with the
+    /// room kept, and every request waits while it runs, so it runs at most once per
     /// interval, however many SENDs the cap refuses, also when it finds
     /// nothing expired. A mailbox it empties is removed, and the map gives
     /// room back ([`give_back_room`]). The disk delete is
@@ -1143,7 +1144,7 @@ fn start(
         ..State::default()
     };
     if let Some(path) = &config.db {
-        let mut disk = Disk::open(path)?;
+        let mut disk = Disk::open_as_it_is(path)?;
         // A file a V2 relay has served holds mailboxes only their owners may
         // read; a V1 relay (no authentication) must not open it. And a file
         // that holds data without the V2 mark was served by a V1 relay:
@@ -1167,6 +1168,7 @@ fn start(
                 "this database belongs to a V2 relay (authenticated mailboxes): start it with its keys",
             ));
         }
+        disk.add_kept_room()?;
         let bundles = initial.load(&mut disk, config.ttl)?;
         // More bundles than the cap admits (a file from before the cap, or a
         // cap lowered since): the first stored go, from the file too.
@@ -1850,9 +1852,11 @@ fn handle(req: Request, state: &Mutex<State>, config: &RelayConfig) -> io::Resul
             // Committed before it is stored in memory and answered.
             let stored_at_ms = s.time.wall_ms();
             let sent = s.kept_period;
+            let was_kept = s.kept.contains_key(&envelope_tag);
             if let Some(disk) = s.disk.as_mut() {
-                if resumed.is_some() {
-                    disk.store_again(seq, &recipient, &envelope_tag, &envelope, next, sent)?;
+                if was_kept {
+                    let resumes = resumed.is_some();
+                    disk.store_again(seq, &recipient, &envelope_tag, resumes, stored_at_ms, &envelope, next, sent)?;
                 } else {
                     disk.store_envelope(seq, &recipient, stored_at_ms, &envelope, next)?;
                 }
@@ -3854,7 +3858,7 @@ mod tests {
         age_all(&state, config.ttl.as_secs());
         state.lock().unwrap().time = TimeSource::Fake { monotonic_us: 0, wall_ms: sent as u64 + 2 };
         assert_eq!(send_to(&state, &config, 9, from(1, b"a")), Response::Ok);
-        assert_eq!(in_file().0, sent + 2);
+        assert_eq!(in_file(), (sent + 2, 0), "and its old row is gone");
         let s = state.lock().unwrap();
         assert!(s.mailboxes[&[9; 32]].entries.values().next().unwrap().at >= at);
         assert_eq!(s.senders, HashMap::from([([1; 32], one)]));

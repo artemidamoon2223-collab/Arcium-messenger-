@@ -5,7 +5,8 @@
 //! a request that changes stored state is answered, so an envelope the relay
 //! accepted (`SEND` answered OK) survives a restart, and so does a deletion
 //! (`DELETE` answered OK) and a bundle (`PUT_BUNDLE` answered OK). A `SEND`
-//! of bytes already stored changes nothing, but is answered only after a
+//! of bytes already stored changes nothing but, on V2, the period noted as
+//! that of its last SEND, and is answered only after a
 //! commit too ([`Disk::rewrite_envelope`]), as a new envelope is. If a
 //! write fails, the request is not answered and the connection is closed:
 //! the client sees a network error and retries, as after any lost answer.
@@ -182,12 +183,55 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 impl Disk {
-    /// Opens (or creates) the database at `path`. Refuses a file written by
-    /// another schema version.
+    /// Test aid: opens the database at `path`, ready to load and store.
+    #[cfg(test)]
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let mut disk = Self::open_as_it_is(path)?;
+        disk.add_kept_room()?;
+        Ok(disk)
+    }
+
+    /// Opens (or creates) the database at `path`. Refuses a file written by
+    /// another schema version. A file from before the room kept
+    /// (`State::kept`) is left without the table and the column for it, so
+    /// that one this relay then refuses stays as it was:
+    /// [`Disk::add_kept_room`] comes before anything is loaded or stored.
+    pub(crate) fn open_as_it_is(path: &Path) -> io::Result<Self> {
         restrict(path)?;
         let conn = Connection::open(path).map_err(io_err)?;
         Self::init(conn)
+    }
+
+    /// Adds what the file lacks of the table for the room kept and of the
+    /// column for the period in which an envelope was last sent, set if it
+    /// was sent again. An earlier build ignores both, and its own rows have
+    /// no such period.
+    pub(crate) fn add_kept_room(&mut self) -> io::Result<()> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS kept_room (
+                     tag BLOB PRIMARY KEY,
+                     sender BLOB NOT NULL,
+                     len INTEGER NOT NULL,
+                     stored_at_ms INTEGER NOT NULL,
+                     until_period INTEGER NOT NULL
+                 ) WITHOUT ROWID;",
+            )
+            .map_err(io_err)?;
+        let has_sent: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('envelopes') WHERE name = 'sent_period')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(io_err)?;
+        if !has_sent {
+            self.conn
+                .execute_batch("ALTER TABLE envelopes ADD COLUMN sent_period INTEGER;")
+                .map_err(io_err)?;
+        }
+        Ok(())
     }
 
     fn init(conn: Connection) -> io::Result<Self> {
@@ -214,30 +258,9 @@ impl Disk {
                  stored_at_ms INTEGER NOT NULL,
                  bytes BLOB NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS bundles (owner BLOB PRIMARY KEY, bytes BLOB NOT NULL);
-             CREATE TABLE IF NOT EXISTS kept_room (
-                 tag BLOB PRIMARY KEY,
-                 sender BLOB NOT NULL,
-                 len INTEGER NOT NULL,
-                 stored_at_ms INTEGER NOT NULL,
-                 until_period INTEGER NOT NULL
-             ) WITHOUT ROWID;",
+             CREATE TABLE IF NOT EXISTS bundles (owner BLOB PRIMARY KEY, bytes BLOB NOT NULL);",
         )
         .map_err(io_err)?;
-        // The period in which an envelope was last sent, if it was sent again
-        // (`State::kept`). Added to a file from before it; an earlier build
-        // ignores it, and its own rows have none.
-        let has_sent: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('envelopes') WHERE name = 'sent_period')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(io_err)?;
-        if !has_sent {
-            conn.execute_batch("ALTER TABLE envelopes ADD COLUMN sent_period INTEGER;")
-                .map_err(io_err)?;
-        }
         let version: Option<i64> = conn
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0))
             .optional()
@@ -461,25 +484,33 @@ impl Disk {
         Ok(())
     }
 
-    /// Stores an envelope whose room is kept under `tag` again, with the
-    /// time it had, and the next sequence number, and deletes that room's
-    /// row, in one transaction; `sent` is the period it is sent in now. An
-    /// error if there is no such row.
+    /// As [`Disk::store_envelope`], for an envelope whose room is kept under
+    /// `tag`, sent now in period `sent`: deletes that room's row, if there is
+    /// one, in the same transaction. With `resumes` the envelope goes on with
+    /// the time in that row. Without a row (the envelope expired in its
+    /// mailbox, or a commit took effect that was reported as failed) it is
+    /// stored at `stored_at_ms`: an error would refuse it for as long as its
+    /// room is kept.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn store_again(
         &mut self,
         seq: u64,
         recipient: &Key,
         tag: &Tag,
+        resumes: bool,
+        stored_at_ms: u64,
         bytes: &[u8],
         next_seq: u64,
         sent: u64,
     ) -> io::Result<()> {
         let tx = self.conn.transaction().map_err(io_err)?;
-        let stored_at: i64 = tx
+        let had: Option<i64> = tx
             .query_row("SELECT stored_at_ms FROM kept_room WHERE tag = ?1", params![&tag[..]], |r| r.get(0))
+            .optional()
             .map_err(io_err)?;
         tx.execute("DELETE FROM kept_room WHERE tag = ?1", params![&tag[..]])
             .map_err(io_err)?;
+        let stored_at = had.filter(|_| resumes).unwrap_or(stored_at_ms as i64);
         Self::store_in(&tx, seq, recipient, stored_at, bytes, next_seq, Some(sent))?;
         tx.commit().map_err(io_err)
     }
@@ -522,7 +553,8 @@ impl Disk {
         .map_err(io_err)
     }
 
-    /// Writes the stored envelope `seq` of `recipient` again, unchanged, and
+    /// Writes the stored envelope `seq` of `recipient` again, unchanged but
+    /// for `sent`, and
     /// the next sequence number, in one transaction: the same kind of commit
     /// as [`Disk::store_envelope`] (but for the period `sent`, recorded on
     /// V2), made for a SEND of bytes already stored so
@@ -812,6 +844,27 @@ mod tests {
             until: 8,
         };
         disk.delete_and_keep(&[9; 32], &[10], &[row]).unwrap();
+    }
+
+    /// Room kept whose row is missing does not refuse its envelope, and with a
+    /// row the envelope resumes its time only if it should; the row goes.
+    #[test]
+    fn storing_into_kept_room_needs_no_row_and_leaves_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut disk = Disk::open(&dir.path().join("relay.db")).unwrap();
+        let (now, tag) = (now_ms(), [10; 32]);
+        for (row, resumes, at) in [(false, true, now), (true, false, now), (true, true, 1)] {
+            if row {
+                keep_one(&mut disk);
+                disk.conn.execute("UPDATE kept_room SET stored_at_ms = 1", []).unwrap();
+            }
+            disk.store_again(20, &[9; 32], &tag, resumes, now, b"abc", 21, 5).unwrap();
+            let count = "SELECT stored_at_ms, sent_period, (SELECT COUNT(*) FROM kept_room) FROM envelopes";
+            let found: (i64, i64, i64) =
+                disk.conn.query_row(count, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!(found, (at as i64, 5, 0), "row {row}, resumes {resumes}");
+            disk.delete_envelopes(&[9; 32], &[20]).unwrap();
+        }
     }
 
     /// A file written by another schema version is refused, not reinterpreted.

@@ -50,8 +50,8 @@ use relay::address::RelayAddress;
 use relay::auth::RelayKeys;
 use relay::protocol::DEFAULT_MAX_MAILBOX;
 use relay::server::{
-    serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, KEPT_COST, MAILBOX_COST, MIN_BUNDLE_BYTES, MIN_SENDER_BYTES,
-    MIN_TOTAL_BYTES, SENDER_COST,
+    serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, KEPT_COST, MAILBOX_COST, MIN_BUNDLE_BYTES,
+    MIN_SENDER_BYTES, MIN_TOTAL_BYTES, SENDER_COST,
 };
 
 /// Without this flag (or `--keys`) the relay does not start: the only way to

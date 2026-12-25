@@ -25,7 +25,10 @@ wire structures `PREKEY_BUNDLE_V3` and `INITIATOR_HANDSHAKE_V3` with their lengt
 check both go through (`WIRE_VERSION`) and each one's flag check, the
 low-order check, `HANDSHAKE_REFUSAL_V1`), `prekeys.rs` (the stored prekey
 record with its flags, rotation, and the accepted-handshake record of
-option B) and `responder.rs` (answering a first contact).
+option B), `responder.rs` (answering a first contact), `failed_first.rs`
+(the count of first messages that failed to authenticate) and
+`version_floor.rs` (the lowest version a session with a contact may start
+at); in `network/`, `rekey.rs` (the carriers of the version-3 rekey).
 
 - **Layer separation.** Messages use XChaCha20-Poly1305 and the Double Ratchet;
   PSI uses only RescueCipher (`CLAUDE.md`). Any use of `rescue` on the message
@@ -54,6 +57,31 @@ option B) and `responder.rs` (answering a first contact).
   snapshot and its status has lagged the code before. A
   change to the AD, a KDF `info` string, a version or cipher-suite byte, or the
   handshake layout is a protocol change.
+- **Failed first messages.** A first message that does not authenticate
+  costs a decapsulation under a prekey pair, and the relay can supply any
+  number of them. Is every such decapsulation still counted per contact and
+  pair (`failed_first.rs`), nothing more decapsulated for that contact under
+  that pair past `FAILED_FIRST_BOUND`, and the pair rotated early, at most
+  once per `SIGNED_PREKEY_PERIOD_SECS` (the relay can drive the count)? A new
+  path that decapsulates must count too.
+- **Version floor.** A contact's floor is raised only in the transactions
+  that make a session and lowered only by `delete_contact`
+  (`version_floor.rs`, `docs/PQ-VERSION-FLOOR-DESIGN.md`). A change must
+  not start or answer a session below it, lower it anywhere else, raise it
+  from a bundle or handshake that has not verified, or send anything but
+  the handshake and its OPEN on a session started below this build's own
+  version before the contact confirms it.
+- **Rekey carriers.** An offer or an answer of the version-3 rekey travels
+  in a durable message of its own (`network/rekey.rs`,
+  `docs/PQ-REKEY-V3-DESIGN.md`): at most one carrier of a kind is pending
+  per session, the newest replacing, and none is made on a session that
+  has not received. Whoever drops or delays messages can keep a rekey from
+  finishing; the user of the device that started the session is told by
+  `NOTE_REKEY_OVERDUE` (`network/chat.rs`, whose comment gives its two
+  rules). A change must keep that note reachable and must not clear it
+  earlier than those rules do: set by the count of unanswered offers, only
+  on an accepted answer or another session; set by the clock, also when
+  the offer due is made.
 - **KDF and domain separation.** Every HKDF `info` label and domain constant
   serves one purpose; a new derivation reuses none. Truncation width and byte
   order are deliberate — see the module notes in `session_handle.rs` and
@@ -121,7 +149,9 @@ option B) and `responder.rs` (answering a first contact).
 ## 2. Durable state
 
 Where: `crates/core-protocol/src/` — `durable.rs`, `checkpoint.rs`,
-`messaging.rs`, `messaging/`; `crates/core-storage/src/lib.rs`. Specification:
+`messaging.rs`, `messaging/`; `crates/core-storage/src/lib.rs`;
+`crates/mobile-ffi/src/switch.rs` (the start-up gate and the one-time
+switch to version 3). Specification:
 `docs/S2-B2-DURABLE-MESSAGING.md`. Load `mbr-integration` alongside.
 
 - **Transactional ordering.** The new session state and the operation's
@@ -142,6 +172,13 @@ Where: `crates/core-protocol/src/` — `durable.rs`, `checkpoint.rs`,
   session state across operations reopens this.
 - **Generation and session binding.** On load, the record's identity keys and
   role are checked against what the caller asked for.
+- **Start-up gate and switch.** Until the switch's marker exists, every
+  call that syncs, sends, receives or adds a contact runs the switch first
+  and fails while it fails (`switch.rs`, `require_switched`). Does a new
+  entry point go through that gate? Is every new stored record in a
+  namespace `STORE_NAMESPACES` names, with the fate the switch must give
+  it? A session record of an earlier version must stay refused, never
+  read as a current one.
 - **Rollback.** The store has no rollback protection, and says so. A change
   must neither rely on it nor claim it.
 - **Retry.** A retry republishes stored bytes. A retry path that encrypts again
@@ -198,6 +235,18 @@ Android contact-card and add-contact code. Specification:
   the keys it derives, not its bytes); and that the old session's texts are
   given up (`NotDelivered`), never shown `Delivered` without a receipt.
   Local removal follows the S2-B2 §6a rules.
+- **How often a contact may restart.** Every accepted restart consumes this
+  device's one-time prekey, so a contact restarting over and over could keep
+  every other contact from starting a session. At most one restart of an
+  established session is accepted per contact within `RESTART_INTERVAL`
+  (`restart_due` in `network/inbox.rs`); a withdrawal notice and the first
+  message that follows it count as that one restart together. The limit is
+  kept in memory, so a new process accepts one at once. A withdrawal
+  notice that meets the conditions above is accepted also within the
+  interval, but if the contact already had its restart within the
+  interval, its first messages make no session until the interval is over
+  (`must_wait_for_ours`). A change must not add a way for a contact to
+  replace a session that passes neither check.
 - **Forged or replayed refusals and handshakes.** A refusal restarts first
   contact (`take_refusal` → `restart_after_refusal`) only if its tag checks for
   the sender's pinned key and ours and it names the handshake of our own
@@ -220,7 +269,7 @@ Android contact-card and add-contact code. Specification:
   signed-prekey secret this device still holds. So a
   forged handshake alone raises nothing; a genuine handshake and first
   message replayed while the prekeys they name can still be answered can
-  (tracker R-13, PARTIAL; `docs/NET-MESSAGING.md` §8, "Protection against a
+  (tracker R-13; `docs/NET-MESSAGING.md` §8, "Protection against a
   replayed conflict"). Check what a resolve then does
   (`resolve_session_conflict` in `network/chat.rs`: committed texts
   `NotDelivered`, abandoned, our session removed, wait for the peer's
@@ -270,6 +319,27 @@ Specification: `docs/NET-MESSAGING.md`.
   nor Tor for a relay at an ordinary address; and a change must not reach an
   onion relay any other way (no direct connection, no fallback after a Tor
   error, no name lookup on this device).
+- **Answers to repeats.** Whoever writes the mailbox can make a message
+  arrive again as often as they like, and every answer is a new ratchet
+  message. Answers of one kind on one session wait 1 minute, then 2, 4 and
+  so on up to `ANSWER_CAP_MINUTES` (`answer_due` in `network/inbox.rs`;
+  tracker R-37), and refusals to one contact are spaced by
+  `REFUSAL_INTERVAL` (`network/refusals.rs`). A new automatic reply to
+  something the relay can replay needs such a bound.
+- **Relay resource limits.** What one client can make the relay hold is
+  bounded in `crates/relay/src/server.rs` (`RelayConfig`; `serve` refuses values out of range): all stored
+  envelopes together (`max_total_bytes`) and per mailbox (`max_mailbox`);
+  stored bytes per sender (`max_sender_bytes`, not applied on V1); all
+  bundles together (`max_bundle_bytes`,
+  the ones put longest ago dropped first); open connections in all and per
+  address (`max_connections`, `max_connections_per_address`, an IPv6
+  address counted as its /64 network, `counted_as`); the bytes held of a
+  frame before a valid AUTH (`PRE_AUTH_FRAME`); and the age of an envelope
+  (`ttl`, `--ttl-secs`). A change must keep each size and connection limit
+  checked before the relay keeps what it bounds, and must not claim more
+  for them than the module does: the per-sender and per-address limits do
+  not bound someone with many keys or addresses, and clients that arrive
+  through one forwarder (an onion service) share one address.
 - **Retransmission identity.** A retransmission carries identical bytes and so
   the same message id.
 - **Time bounds.** One relay request is bounded as a whole by
@@ -307,7 +377,7 @@ Specification: `docs/NET-MESSAGING.md`.
 - **What a mailbox reader learns.** Whoever can read a mailbox on the relay
   learns whom its owner has pinned: a message from a pinned sender without a
   session is kept (`NoSession` → `Fate::Keep`), one from a stranger is
-  deleted, and refusals go only to pinned contacts (R-9, open — narrowed;
+  deleted, and refusals go only to pinned contacts (tracker R-9;
   `NET-MESSAGING.md` §8). On a `RELAY_PROTOCOL_V2` relay only the owner and
   the operator read a mailbox, and only the operator can store an envelope
   naming another sender (SEND needs AUTH as the envelope's sender,
@@ -350,6 +420,21 @@ built.
   which session a message belongs to, whether it was delivered, whether it is
   a duplicate. Rust decides. No Kotlin stub may return a value that could be
   mistaken for a real result (F-12).
+- **Screen, overlays and keyboard.** `android/app/src/main/`: the
+  activity's window and every dialog are kept out of screenshots and
+  recordings (`FLAG_SECURE` in `MainActivity.kt`, `SecureDialogProperties`
+  in `ui/SecureDialog.kt`); other apps' floating windows are hidden where
+  the system can (`setHideOverlayWindows`, Android 12 and later); the
+  confirmation dialogs and the add-contact screen drop a touch made while
+  another window covers them (`RefuseCoveredTouches`,
+  `ui/CoveredTouches.kt`); text fields ask the keyboard not to learn from
+  what is typed (`ui/NoPersonalizedLearning.kt`, a request a keyboard may
+  ignore); and the activity has an empty `taskAffinity` with `singleTask`
+  (`AndroidManifest.xml`) so that another app cannot put its screen into
+  this task. Does a new dialog use the secure properties? Does a new screen
+  that confirms a security decision (a fingerprint, a reset, a resolve, a
+  delete) refuse covered touches? Removing any of these is a finding;
+  none may be described as stronger than its own comment says.
 - **Platform settings.** `allowBackup`, exported components, cleartext traffic,
   debug-only features reachable in release, `Log.*` of message content or keys,
   and the master-key wrapping in AndroidKeyStore, which must fail loudly rather
@@ -387,8 +472,10 @@ Where: `arcium-psi/programs/arcium-psi/src/lib.rs`,
   version fingerprint. Both are program or test constants, so neither may come
   from an instruction argument. A circuit change changes both hashes, the URL
   and every constant that pins them.
-- **Open findings.** Server-dataset anchoring (F-4) is open: say whether the
-  change touches it. Padding false positives (F-3) are fixed: each
+- **Tracked findings.** Say whether the change touches server-dataset
+  anchoring (tracker F-4; read its status there, and the Owner's ban on
+  any deploy of the PSI program at the top of `docs/HOME-DEPLOY.md`). The
+  fix for padding false positives (F-3) must stay: each
   encrypted input carries its number of real entries (`count`) and only real
   slots are compared (`real_slots` in `arcium-psi/encrypted-ixs/src/lib.rs`).
   A change to `count` or `real_slots` changes the circuit and so its hash; a
@@ -419,3 +506,32 @@ Where: `arcium-psi/programs/arcium-psi/src/lib.rs`,
   audit step is one, and turning a blocking check advisory is forbidden
   (`CLAUDE.md`). The "tests actually ran" guards in
   `.github/workflows/arcium-ci.yml` show the pattern to expect.
+
+## 8. Rules and agent control
+
+Where: `CLAUDE.md`, everything under `.claude/` (skills, `hooks/guard.py` and
+`hooks/continuity.sh`, `settings.json`, the QC tool `qc/qc.py` with its
+tests, `commands/`) and `.devcontainer/`. `qc.py classify` names such a
+change AGENT_CONTROL (`.devcontainer/` SUPPLY_CHAIN); the Owner's word comes
+before the work starts (`CLAUDE.md`, the ladder, rung 3).
+
+- **Weakening.** Compare the old text with the new, line by line. Is a
+  check, a stop, a required approval, a condition of a rule or a
+  prohibition removed, narrowed, or moved to where it is not read? A rule
+  reworded as advice is weakened. The fresh agent is given both texts, not
+  a summary.
+- **Standing permission.** Does any new wording read as permission to
+  merge, deploy, spend, choose a costlier model or change crypto without
+  the Owner's word? Skills describe how, never when.
+- **Guard and settings.** Does a change to `guard.py` or `settings.json`
+  let a merge, a write to `main`, a deploy or a protection change through
+  without asking, or widen what runs without a prompt? Does `qc.py` still
+  give every path its classes, and the owner gate where its class has one
+  (`self-test`, the pinned
+  `EXPECTED` of its tests)?
+- **Whose text is an order.** Does the change make text from another chat,
+  a GitHub event, a page, a journal record or a subagent's report count as
+  the Owner's instruction?
+- **Recorded state.** Rules hold no copy of the repository's state (finding
+  statuses, SHAs, PR numbers, counts): a copy drifts and is read as truth
+  (F-17). A new one is a finding.

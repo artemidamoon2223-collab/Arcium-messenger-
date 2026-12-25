@@ -53,17 +53,19 @@ citing them; they drift.
 | `docs/` | Findings tracker, specifications, the 2026-06 deep review, operating guides |
 | `.github/` | Workflows, their helper scripts, and the composite UniFFI bridge action |
 | `.devcontainer/` | Codespaces setup (no Android SDK/NDK) |
+| `.claude/` | The rules beside `CLAUDE.md`: skills, hooks (`guard.py`, `continuity.sh`), `settings.json`, the QC classifier (`qc/qc.py`) and commands |
+| `.cargo/` | `audit.toml`: the accepted `cargo audit` ignores, each with its reasoning |
 
 ## Rust crates
 
 | Crate | Role |
 |-------|------|
-| `core-crypto` | X3DH, Double Ratchet, hybrid KEM, handshake-refusal MAC, contact hash with E.164 normalization, RescueCipher stub |
+| `core-crypto` | X3DH, Double Ratchet with the post-quantum rekey of version 3 (`ratchet/rekey.rs`), hybrid KEM, handshake-refusal MAC, contact hash with E.164 normalization, RescueCipher stub |
 | `core-storage` | Encrypted SQLite key-value store |
 | `core-transport` | Tor client (arti, `TorConnector`); used only for a relay at an onion address, through `mobile-ffi`'s `src/network/tor.rs` (`docs/NET-MESSAGING.md` §3a; F-15) |
-| `core-protocol` | Durable sessions over the ratchet: staged transitions with a conditional commit, the outbox and inbox, session removal (S2-B2) |
-| `mobile-ffi` | UniFFI cdylib, `[lib] name = "arcium_core"` → `libarcium_core.so`; `src/lib.rs` is `ArciumCore`, with `src/error.rs` (`CoreError`), `src/identity.rs`, `src/prekeys.rs`, `src/handshake.rs` (the X3DH wire formats) and `src/responder.rs` beside it; `src/network.rs` is `NetworkMessenger`, the app's sync and chat path over the relay, with its internals by topic in `src/network/` (`mailbox.rs`, `outbox.rs`, `inbox.rs`, `far_skip.rs`, `refusals.rs`); `src/network/wire.rs` is the envelope and payload format; `src/network/chat.rs` is the per-contact history |
-| `relay` | Untrusted store-and-forward relay: wire protocol, client, and the `arcium-relay` server binary. V2: TLS 1.3 with a pinned key, mailbox authentication, SQLite persistence (`--db`); V1: plain TCP, development and tests only |
+| `core-protocol` | Durable sessions over the ratchet: staged transitions with a conditional commit, the outbox and inbox, session removal (S2-B2); `src/messaging/` holds its parts by topic (`records.rs`, `removal.rs`, `beside.rs`, `rekey.rs`, `switch.rs`, `legacy.rs`) |
+| `mobile-ffi` | UniFFI cdylib, `[lib] name = "arcium_core"` → `libarcium_core.so`; `src/lib.rs` is `ArciumCore`, with `src/error.rs` (`CoreError`), `src/identity.rs`, `src/prekeys.rs`, `src/handshake.rs` (the X3DH wire formats) and `src/responder.rs` beside it, `src/contacts.rs` (pinned contact cards), `src/messaging_api.rs` (the durable messaging calls), `src/failed_first.rs` (failed first messages and early prekey rotation), `src/version_floor.rs` (the per-contact version floor), `src/switch.rs` (the start-up gate, the one-time switch to version 3 and the list of store namespaces), `src/plaintext.rs` (the redacting plaintext types of the FFI) and `fixtures/` (stores written by earlier builds, for the switch tests); `src/network.rs` is `NetworkMessenger`, the app's sync and chat path over the relay, with its internals by topic in `src/network/` (`mailbox.rs`, `outbox.rs`, `inbox.rs`, `far_skip.rs`, `refusals.rs`, `rekey.rs`, `tor.rs`); `src/network/wire.rs` is the envelope and payload format; `src/network/chat.rs` is the per-contact history |
+| `relay` | Untrusted store-and-forward relay: wire protocol (`protocol.rs`), client, server with its resource limits (`server.rs`), mailbox authentication (`auth.rs`), TLS (`tls.rs`), storage (`disk.rs`), the connection string (`address.rs`) and the `arcium-relay` server binary. V2: TLS 1.3 with a pinned key, mailbox authentication, SQLite persistence (`--db`); V1: plain TCP, development and tests only |
 
 Crypto layering rules for these crates are in `CLAUDE.md` and are not repeated
 here.
@@ -94,11 +96,25 @@ here.
   program, devnet included; below it, the steps of that later devnet deploy,
   which needs open network and a toolchain the agent sandbox does not have.
 - `docs/RELAY-DEPLOY.md` — running one `arcium-relay` (V2, with `--db` and
-  `--keys`) on a rented Linux server, and configuring the app for it. Not yet
-  run on a real server.
+  `--keys`) on a rented Linux server, and configuring the app for it. The guide
+  does not say whether its steps were run; do not cite it as evidence that
+  they were.
 - `docs/RELAY-PRODUCTION-DESIGN.md` — why the production relay is built as it
   is (persistence, TLS with a pinned key, mailbox authentication) and what it
   left open; its sections 1 and 2 describe the relay before that work.
 - `docs/SESSION-RECOVERY-OPTIONS.md` — the options for recovering a session
   (C, A and B implemented: delete a contact, the conflict rules, reset and
   restart), with what any option must keep.
+- Design documents, each opening with its own status line; read that line,
+  not this list, for what is implemented: `docs/PQ-HANDSHAKE-V2-DESIGN.md`,
+  `docs/PQ-REKEY-V3-DESIGN.md`, `docs/PQ-VERSION-FLOOR-DESIGN.md`,
+  `docs/PRE-CONFIRMATION-DESIGN.md`, `docs/DELETE-AND-EXPIRY-DESIGN.md`,
+  `docs/PSI-QUERY-INTEGRITY-DESIGN.md`.
+- `docs/SECURITY-REVIEW-2026-12-15-attack-surface.md` — a read-only snapshot
+  review of the attack surface, protocol states and mode combinations at
+  the commit it names; leads, like the tracker.
+- Models (ProVerif, and simulations for the rekey), each directory's README naming its
+  design:
+  `docs/pq-handshake-v2-proverif/`, `docs/pq-rekey-v3-models/`,
+  `docs/withdrawal-notice-proverif/`. A model checks what it models, not the
+  code.

@@ -42,9 +42,8 @@ change by its contents. Renaming or removing a file a rule names fails
 
 Knowing this prevents both false confidence and pointless waiting. This is the
 one copy of the path filters in the skills; other skills point here. It is
-derived from the `on:` block of every file in `.github/workflows/` (the path
-lists at `de328a1`; `push` limited to `main` by #233). Those blocks are
-the source: re-derive at your target SHA with
+derived from the `on:` block of every file in `.github/workflows/`. Those
+blocks are the source, and this copy drifts: re-derive at your target SHA with
 
 ```bash
 grep -nE "^  (push|pull_request|schedule|workflow_dispatch):|^    branches:|^      - '" .github/workflows/*.yml
@@ -95,12 +94,10 @@ grep -nE "^  (push|pull_request|schedule|workflow_dispatch):|^    branches:|^   
     it because `pipefail` is off. That makes the job's colour meaningless, and
     it is a finding. Turning a blocking check into an advisory one is
     forbidden (`CLAUDE.md`, «Ревью и CI»).
-- At the time of writing `arcium-ci.yml` fails the job on a non-zero exit of
-  `arcium build` and of `arcium test` (the latter under `set -o pipefail`, with
-  guards for "no passing test" and "pending tests"); its remaining `|| true`
-  are diagnostics. That describes one commit: F-11 in
-  `docs/SECURITY-FINDINGS.md` records the state and the SHA it was read at.
-  Re-check the workflow at yours, and do not carry either "CI swallows
+- Whether `arcium-ci.yml` fails the job on a non-zero exit of `arcium build`
+  and of `arcium test`, and whether each `|| true` in it is a diagnostic, is
+  read from the workflow at your SHA; F-11 in `docs/SECURITY-FINDINGS.md`
+  records one dated reading. Do not carry either "CI swallows
   failures" or "CI is trustworthy" from this file to a different tree.
 - If a check is stuck rather than failing, that is an infrastructure condition,
   not a result. Do not treat it as either pass or fail.

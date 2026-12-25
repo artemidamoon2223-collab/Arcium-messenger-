@@ -16,9 +16,9 @@ grep -rn "loadLibrary" android/                      # empty = JNA loads the lib
 ## Pipeline
 
 The composite action `.github/actions/uniffi-android-bridge` is the single
-source of truth for building and generating the bridge. At `de328a1` it is
-called by every Android workflow that builds the app (re-derive with the grep
-above):
+source of truth for building and generating the bridge. It is
+called by every Android workflow that builds the app; this list drifts, so
+re-derive it with the grep above:
 
 - `android-ci.yml` (job `build`) — JVM unit tests, debug APK, and the
   instrumentation APK, compiled but not run;
@@ -112,6 +112,9 @@ fresh bindgen output confirmed the helper disappeared from the generated Kotlin
 while the intended methods remained.
 
 ## The proof boundary
+
+The CI cells are a reading of the workflows, not a record of any run; re-derive
+them with the commands at the top before citing a cell.
 
 | level | x86_64 | arm64-v8a |
 |---|---|---|

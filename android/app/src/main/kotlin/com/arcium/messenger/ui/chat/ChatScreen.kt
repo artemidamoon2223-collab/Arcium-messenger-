@@ -297,9 +297,43 @@ internal fun ResetSessionDialog(name: String, onConfirm: () -> Unit, onDismiss: 
     )
 }
 
+/**
+ * Asks before giving up this device's side of a conflict (Rust
+ * `resolve_session_conflict`). In a dialog because its window refuses covered
+ * touches on every Android version, which the chat's own must not (see
+ * [RefuseCoveredTouches]).
+ */
+@Composable
+internal fun ResolveConflictDialog(name: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("confirmResolveConflict"),
+        properties = SecureDialogProperties,
+        title = { Text("Resolve the conflict?") },
+        text = {
+            Column {
+                Text(
+                    "Gives up the secure session this device started with $name and waits for " +
+                        "theirs. Your unsent messages will be marked not delivered; you can send " +
+                        "them again.",
+                )
+                RefuseCoveredTouches()
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.testTag("resolveConflictConfirm")) {
+                Text("Resolve")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
 /** The session and anything that stops texts from going out, in words. */
 @Composable
-private fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Unit) {
+internal fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Unit) {
     val warnings = buildList {
         if (c.identityMismatch) {
             add(
@@ -344,8 +378,20 @@ private fun SessionBanner(c: Conversation, queued: Boolean, onResolve: () -> Uni
         }
         val session = c.session
         if (session is ChatSessionState.Conflict && session.canResolve) {
-            Button(onClick = onResolve, modifier = Modifier.testTag("resolveConflict")) {
+            // Gone with the conflict: the contact may settle it meanwhile.
+            var confirm by remember { mutableStateOf(false) }
+            Button(onClick = { confirm = true }, modifier = Modifier.testTag("resolveConflict")) {
                 Text("Resolve")
+            }
+            if (confirm) {
+                ResolveConflictDialog(
+                    name = c.name,
+                    onConfirm = {
+                        confirm = false
+                        onResolve()
+                    },
+                    onDismiss = { confirm = false },
+                )
             }
         }
     }

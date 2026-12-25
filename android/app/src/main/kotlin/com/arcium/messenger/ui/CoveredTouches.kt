@@ -36,8 +36,9 @@ internal const val COVERED_TEXT =
  *
  * Not for every screen: an app that dims or tints the whole display covers
  * it too (below Android 12, where [android.view.Window.setHideOverlayWindows]
- * does not exist), and would leave the messenger unusable. The chat's
- * "Resolve" button and the settings are not guarded.
+ * does not exist), and would leave the messenger unusable. So the chat
+ * itself is not guarded, nor are the settings; what the chat's "Resolve" and
+ * the add-contact button start is asked for again in a dialog, which is.
  *
  * Which marks count is [usesPartialMark]'s. What sets none is not seen: a
  * window the system trusts (an accessibility service's), one that goes away
@@ -86,7 +87,8 @@ private tailrec fun activityOf(context: Context): Activity? = when (context) {
  * activity would then stop every touch on the add-contact screen. So below
  * Android 11 it counts only in a dialog's window, which has none of those
  * above it. Below Android 11, then, a window that covers the fingerprint and
- * not the button is not seen on the add-contact screen. (The mark's bit
+ * not the button is not seen on the add-contact screen; the dialog that asks
+ * again before a contact is added shows the fingerprint too, and sees it. (The mark's bit
  * exists on every supported version; its name is public from Android 10.)
  *
  * The other mark, for the touched point itself, always counts. Below Android

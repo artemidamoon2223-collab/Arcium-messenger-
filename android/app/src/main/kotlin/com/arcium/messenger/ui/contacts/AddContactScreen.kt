@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,11 +24,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -38,6 +43,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.arcium.messenger.ui.RefuseCoveredTouches
+import com.arcium.messenger.ui.SecureDialogProperties
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +55,7 @@ fun AddContactScreen(
     val state by viewModel.state.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    var confirmAdd by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.added) { state.added?.let(onAdded) }
 
@@ -147,10 +154,59 @@ fun AddContactScreen(
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("addError"))
             }
             Button(
-                onClick = viewModel::add,
+                onClick = { confirmAdd = true },
                 enabled = state.canAdd,
                 modifier = Modifier.testTag("addContact"),
             ) { Text("Add contact") }
         }
     }
+
+    val fingerprint = state.theirFingerprint
+    if (confirmAdd && fingerprint != null) {
+        AddContactDialog(
+            name = state.name.trim(),
+            fingerprint = fingerprint,
+            onConfirm = {
+                confirmAdd = false
+                viewModel.add()
+            },
+            onDismiss = { confirmAdd = false },
+        )
+    }
+}
+
+/**
+ * Asks before the card is pinned, with its fingerprint once more. In a dialog
+ * because its window refuses a touch while another window covers any part of
+ * it, on every Android version: below Android 11 the screen itself cannot
+ * tell when only the fingerprint is covered (see [RefuseCoveredTouches]).
+ */
+@Composable
+internal fun AddContactDialog(name: String, fingerprint: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("confirmAddContact"),
+        properties = SecureDialogProperties,
+        title = { Text("Add this contact?") },
+        text = {
+            // Scrolls, so that a large font cannot cut the fingerprint off.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RefuseCoveredTouches()
+                Text("Add $name only if their screen shows this fingerprint:")
+                Text(
+                    fingerprint,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.testTag("confirmFingerprint"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.testTag("addContactConfirm")) {
+                Text("Add contact")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

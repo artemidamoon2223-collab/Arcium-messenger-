@@ -26,9 +26,11 @@
 //! beyond either is closed at once. `--max-total-bytes N` caps what all mailboxes
 //! together take: each envelope's bytes and 640 more, 1792 for each
 //! mailbox that holds one, and with `--keys` 448 for each sender that has
-//! one stored (default 1 GiB, at least 68416). `--max-sender-bytes N` caps,
+//! one stored or room kept, and 320 for the room kept for each deleted one
+//! (`relay::server::ROOM_PERIOD`; default 1 GiB, at least 68416). `--max-sender-bytes N` caps,
 //! with `--keys`, what the stored envelopes of one sender count: each one's
-//! bytes and 2432 more (default 64 MiB, at least 67968). `--max-bundle-bytes
+//! bytes and 2432 more, also for up to about two days after it was deleted
+//! (default 64 MiB, at least 67968). `--max-bundle-bytes
 //! N` caps what all bundles together take: each one's bytes and 768 more
 //! (default 256 MiB, at least 2816); past it the bundles put longest ago are
 //! dropped.
@@ -48,8 +50,8 @@ use relay::address::RelayAddress;
 use relay::auth::RelayKeys;
 use relay::protocol::DEFAULT_MAX_MAILBOX;
 use relay::server::{
-    serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, MAILBOX_COST, MIN_BUNDLE_BYTES, MIN_SENDER_BYTES,
-    MIN_TOTAL_BYTES, SENDER_COST,
+    serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, KEPT_COST, MAILBOX_COST, MIN_BUNDLE_BYTES,
+    MIN_SENDER_BYTES, MIN_TOTAL_BYTES, SENDER_COST,
 };
 
 /// Without this flag (or `--keys`) the relay does not start: the only way to
@@ -216,8 +218,8 @@ fn usage(bad: &str) -> ! {
          \x20                one of the two is required\n\
          --db FILE        keep mailboxes and bundles in this SQLite file across restarts\n\
          --max-mailbox N  envelopes per mailbox, 1 to {DEFAULT_MAX_MAILBOX} (default {DEFAULT_MAX_MAILBOX})\n\
-         --max-total-bytes N  bytes of all mailboxes together: each envelope's and {ENVELOPE_COST} more, {MAILBOX_COST} per mailbox in use, and with --keys {SENDER_COST} per sender with one stored (default 1 GiB, at least {MIN_TOTAL_BYTES})\n\
-         --max-sender-bytes N  with --keys, bytes the stored envelopes of one sender count: each one's and {} more (default 64 MiB, at least {MIN_SENDER_BYTES})\n\
+         --max-total-bytes N  bytes of all mailboxes together: each envelope's and {ENVELOPE_COST} more, {MAILBOX_COST} per mailbox in use, and with --keys {SENDER_COST} per sender with one stored or room kept and {KEPT_COST} per room kept for a deleted one (default 1 GiB, at least {MIN_TOTAL_BYTES})\n\
+         --max-sender-bytes N  with --keys, bytes the envelopes of one sender count, stored or deleted in the last two days or so: each one's and {} more (default 64 MiB, at least {MIN_SENDER_BYTES})\n\
          --max-bundle-bytes N  bytes of all bundles together: each one's and {BUNDLE_COST} more (default 256 MiB, at least {MIN_BUNDLE_BYTES}); past it the bundles put longest ago are dropped\n\
          --max-connections N, --max-connections-per-address N  open connections in all (default 1024) and per address: an IPv4 address or an IPv6 /64 (default 32)",
         ENVELOPE_COST + MAILBOX_COST

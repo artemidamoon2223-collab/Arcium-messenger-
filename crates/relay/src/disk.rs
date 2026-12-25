@@ -5,7 +5,8 @@
 //! a request that changes stored state is answered, so an envelope the relay
 //! accepted (`SEND` answered OK) survives a restart, and so does a deletion
 //! (`DELETE` answered OK) and a bundle (`PUT_BUNDLE` answered OK). A `SEND`
-//! of bytes already stored changes nothing, but is answered only after a
+//! of bytes already stored changes nothing but, on V2, the period noted as
+//! that of its last SEND, and is answered only after a
 //! commit too ([`Disk::rewrite_envelope`]), as a new envelope is. If a
 //! write fails, the request is not answered and the connection is closed:
 //! the client sees a network error and retries, as after any lost answer.
@@ -33,6 +34,19 @@
 //! is fixed; reads keep working, and a PUT_BUNDLE of the bundle already
 //! stored is answered without a write.
 //!
+//! A V2 relay also keeps a row for each envelope a recipient deleted, until
+//! its sender has the room back (tracker R-93, `State::kept`): until the
+//! first request after the daily mark it waits for, the first or second to
+//! come, or sooner if the envelope would have expired and a sweep or a start
+//! finds that. It holds a hash of the recipient and the envelope's
+//! SHA-256, the sender's key, the envelope's length and the time it was
+//! stored, and the number of the period in which the room comes back; not the
+//! envelope, its recipient or when it was deleted (the period says at most
+//! between which two daily marks). An envelope sent again while it is stored
+//! has the period of that beside it. Who has the file can
+//! test a guess at the recipient only with the envelope's bytes at hand. The
+//! table is added to a file from before it; an older build ignores it.
+//!
 //! Ages are kept with the monotonic clock while the relay runs, and with the
 //! wall clock in the file: a restart computes each envelope's age from the
 //! wall clock. If the host's clock jumped forward by more than the TTL
@@ -49,6 +63,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::protocol::Key;
+use crate::server::Tag;
 
 /// The layout this build writes and reads.
 const SCHEMA_VERSION: i64 = 1;
@@ -71,12 +86,47 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How soon at the earliest a cut of the log that failed is tried again.
 pub(crate) const CUT_RETRY: Duration = Duration::from_secs(60);
 
+/// One envelope [`Disk::load`] found.
+pub(crate) struct LoadedEnvelope {
+    pub recipient: Key,
+    pub seq: u64,
+    pub age: Duration,
+    pub bytes: Vec<u8>,
+    /// The wall clock when it was stored.
+    pub stored_at_ms: u64,
+    /// The period it was last sent in, if that is recorded: only once it was
+    /// sent again.
+    pub sent: Option<u64>,
+}
+
 /// What [`Disk::load`] found: envelopes still within the TTL, with their age.
 pub(crate) struct Loaded {
     pub next_seq: u64,
-    pub envelopes: Vec<(Key, u64, Duration, Vec<u8>)>,
+    pub envelopes: Vec<LoadedEnvelope>,
     /// In the order they were first stored.
     pub bundles: Vec<(Key, Vec<u8>)>,
+}
+
+/// A deleted envelope whose room is kept for its sender.
+pub(crate) struct KeptRow {
+    /// The number it had.
+    pub seq: u64,
+    pub tag: Tag,
+    pub sender: Key,
+    pub len: usize,
+    /// The period at whose start the room comes back.
+    pub until: u64,
+}
+
+/// The room [`Disk::load_kept`] found kept for one deleted envelope.
+pub(crate) struct LoadedKept {
+    pub tag: Tag,
+    pub sender: Key,
+    pub len: usize,
+    /// The envelope's age.
+    pub age: Duration,
+    /// The period at whose start the room comes back.
+    pub until: u64,
 }
 
 fn io_err(e: rusqlite::Error) -> io::Error {
@@ -133,12 +183,55 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 impl Disk {
-    /// Opens (or creates) the database at `path`. Refuses a file written by
-    /// another schema version.
+    /// Test aid: opens the database at `path`, ready to load and store.
+    #[cfg(test)]
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let mut disk = Self::open_as_it_is(path)?;
+        disk.add_kept_room()?;
+        Ok(disk)
+    }
+
+    /// Opens (or creates) the database at `path`. Refuses a file written by
+    /// another schema version. A file from before the room kept
+    /// (`State::kept`) is left without the table and the column for it, so
+    /// that one this relay then refuses stays as it was:
+    /// [`Disk::add_kept_room`] comes before anything is loaded or stored.
+    pub(crate) fn open_as_it_is(path: &Path) -> io::Result<Self> {
         restrict(path)?;
         let conn = Connection::open(path).map_err(io_err)?;
         Self::init(conn)
+    }
+
+    /// Adds what the file lacks of the table for the room kept and of the
+    /// column for the period in which an envelope was last sent, set if it
+    /// was sent again. An earlier build ignores both, and its own rows have
+    /// no such period.
+    pub(crate) fn add_kept_room(&mut self) -> io::Result<()> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS kept_room (
+                     tag BLOB PRIMARY KEY,
+                     sender BLOB NOT NULL,
+                     len INTEGER NOT NULL,
+                     stored_at_ms INTEGER NOT NULL,
+                     until_period INTEGER NOT NULL
+                 ) WITHOUT ROWID;",
+            )
+            .map_err(io_err)?;
+        let has_sent: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('envelopes') WHERE name = 'sent_period')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(io_err)?;
+        if !has_sent {
+            self.conn
+                .execute_batch("ALTER TABLE envelopes ADD COLUMN sent_period INTEGER;")
+                .map_err(io_err)?;
+        }
+        Ok(())
     }
 
     fn init(conn: Connection) -> io::Result<Self> {
@@ -254,7 +347,7 @@ impl Disk {
             .max(1);
         let mut stmt = self
             .conn
-            .prepare("SELECT recipient, seq, stored_at_ms, bytes FROM envelopes")
+            .prepare("SELECT recipient, seq, stored_at_ms, bytes, sent_period FROM envelopes")
             .map_err(io_err)?;
         let rows = stmt
             .query_map([], |r| {
@@ -263,12 +356,13 @@ impl Disk {
                     r.get::<_, i64>(1)? as u64,
                     r.get::<_, i64>(2)? as u64,
                     r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, Option<i64>>(4)?.map(|p| p as u64),
                 ))
             })
             .map_err(io_err)?;
         let mut envelopes = Vec::new();
         for row in rows {
-            let (recipient, seq, stored_at, bytes) = row.map_err(io_err)?;
+            let (recipient, seq, stored_at_ms, bytes, sent) = row.map_err(io_err)?;
             if let Some(after) = seq.checked_add(1) {
                 next_seq = next_seq.max(after);
             } else {
@@ -276,8 +370,15 @@ impl Disk {
                 next_seq = u64::MAX;
             }
             // A stored time in the future (the clock moved back) counts as now.
-            let age = Duration::from_millis(now.saturating_sub(stored_at));
-            envelopes.push((key_of(recipient)?, seq, age, bytes));
+            let age = Duration::from_millis(now.saturating_sub(stored_at_ms));
+            envelopes.push(LoadedEnvelope {
+                recipient: key_of(recipient)?,
+                seq,
+                age,
+                bytes,
+                stored_at_ms,
+                sent,
+            });
         }
         let mut stmt = self
             .conn
@@ -299,6 +400,121 @@ impl Disk {
         })
     }
 
+    /// How far this file's daily marks lie from midnight UTC, in
+    /// milliseconds: `fresh` for a file that has none yet, which keeps it.
+    pub(crate) fn room_phase(&mut self, fresh: u64) -> io::Result<u64> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('room_phase_ms', ?1) ON CONFLICT(key) DO NOTHING",
+                params![fresh as i64],
+            )
+            .map_err(io_err)?;
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = 'room_phase_ms'", [], |r| r.get::<_, i64>(0))
+            .map(|v| v as u64)
+            .map_err(io_err)
+    }
+
+    /// The room still kept in `period` for envelopes within the TTL. Every
+    /// other row is deleted.
+    pub(crate) fn load_kept(&mut self, period: u64, ttl: Duration) -> io::Result<Vec<LoadedKept>> {
+        self.delete_kept_until(period)?;
+        let now = now_ms();
+        let cutoff = now.saturating_sub(ttl.as_millis().min(u64::MAX as u128) as u64);
+        self.conn
+            .execute("DELETE FROM kept_room WHERE stored_at_ms < ?1", params![cutoff as i64])
+            .map_err(io_err)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tag, sender, len, stored_at_ms, until_period FROM kept_room")
+            .map_err(io_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, i64>(2)? as usize,
+                    r.get::<_, i64>(3)? as u64,
+                    r.get::<_, i64>(4)? as u64,
+                ))
+            })
+            .map_err(io_err)?;
+        let mut kept = Vec::new();
+        for row in rows {
+            let (tag, sender, len, stored_at, until) = row.map_err(io_err)?;
+            let age = Duration::from_millis(now.saturating_sub(stored_at));
+            kept.push(LoadedKept {
+                tag: key_of(tag)?,
+                sender: key_of(sender)?,
+                len,
+                age,
+                until,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// Deletes the room that comes back at the start of `period` or came back
+    /// before.
+    pub(crate) fn delete_kept_until(&mut self, period: u64) -> io::Result<()> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM kept_room WHERE until_period <= ?1", params![period as i64])
+            .map_err(io_err)?;
+        self.log_holds_deleted |= deleted > 0;
+        Ok(())
+    }
+
+    /// Deletes the room kept under `tags`, in one transaction. Tags without a
+    /// row are ignored.
+    pub(crate) fn delete_kept(&mut self, tags: &[Tag]) -> io::Result<()> {
+        if tags.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(io_err)?;
+        let mut deleted = 0;
+        {
+            let mut stmt = tx.prepare("DELETE FROM kept_room WHERE tag = ?1").map_err(io_err)?;
+            for tag in tags {
+                deleted += stmt.execute(params![&tag[..]]).map_err(io_err)?;
+            }
+        }
+        tx.commit().map_err(io_err)?;
+        self.log_holds_deleted |= deleted > 0;
+        Ok(())
+    }
+
+    /// As [`Disk::store_envelope`], for an envelope whose room is kept under
+    /// `tag`, sent now in period `sent`: deletes that room's row, if there is
+    /// one, in the same transaction. With `resumes` the envelope goes on with
+    /// the time in that row. Without a row (the envelope expired in its
+    /// mailbox, or a commit took effect that was reported as failed) it is
+    /// stored at `stored_at_ms`: an error would refuse it for as long as its
+    /// room is kept.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store_again(
+        &mut self,
+        seq: u64,
+        recipient: &Key,
+        tag: &Tag,
+        resumes: bool,
+        stored_at_ms: u64,
+        bytes: &[u8],
+        next_seq: u64,
+        sent: u64,
+    ) -> io::Result<()> {
+        let tx = self.conn.transaction().map_err(io_err)?;
+        let had: Option<i64> = tx
+            .query_row("SELECT stored_at_ms FROM kept_room WHERE tag = ?1", params![&tag[..]], |r| r.get(0))
+            .optional()
+            .map_err(io_err)?;
+        tx.execute("DELETE FROM kept_room WHERE tag = ?1", params![&tag[..]])
+            .map_err(io_err)?;
+        let stored_at = had.filter(|_| resumes).unwrap_or(stored_at_ms as i64);
+        Self::store_in(&tx, seq, recipient, stored_at, bytes, next_seq, Some(sent))?;
+        tx.commit().map_err(io_err)
+    }
+
     /// Stores an accepted envelope and the next sequence number, in one
     /// transaction.
     pub(crate) fn store_envelope(
@@ -310,9 +526,22 @@ impl Disk {
         next_seq: u64,
     ) -> io::Result<()> {
         let tx = self.conn.transaction().map_err(io_err)?;
+        Self::store_in(&tx, seq, recipient, stored_at_ms as i64, bytes, next_seq, None)?;
+        tx.commit().map_err(io_err)
+    }
+
+    fn store_in(
+        tx: &rusqlite::Transaction<'_>,
+        seq: u64,
+        recipient: &Key,
+        stored_at_ms: i64,
+        bytes: &[u8],
+        next_seq: u64,
+        sent: Option<u64>,
+    ) -> io::Result<()> {
         tx.execute(
-            "INSERT INTO envelopes (seq, recipient, stored_at_ms, bytes) VALUES (?1, ?2, ?3, ?4)",
-            params![seq as i64, &recipient[..], stored_at_ms as i64, bytes],
+            "INSERT INTO envelopes (seq, recipient, stored_at_ms, bytes, sent_period) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![seq as i64, &recipient[..], stored_at_ms, bytes, sent.map(|p| p as i64)],
         )
         .map_err(io_err)?;
         tx.execute(
@@ -320,13 +549,15 @@ impl Disk {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![next_seq as i64],
         )
-        .map_err(io_err)?;
-        tx.commit().map_err(io_err)
+        .map(|_| ())
+        .map_err(io_err)
     }
 
-    /// Writes the stored envelope `seq` of `recipient` again, unchanged, and
+    /// Writes the stored envelope `seq` of `recipient` again, unchanged but
+    /// for `sent`, and
     /// the next sequence number, in one transaction: the same kind of commit
-    /// as [`Disk::store_envelope`], made for a SEND of bytes already stored so
+    /// as [`Disk::store_envelope`] (but for the period `sent`, recorded on
+    /// V2), made for a SEND of bytes already stored so
     /// that its answer too waits for a commit to reach the disk. The row is
     /// deleted and inserted again with its number, recipient, time and bytes
     /// (an UPDATE to identical values can leave every page clean and write
@@ -337,6 +568,7 @@ impl Disk {
         recipient: &Key,
         bytes: &[u8],
         next_seq: u64,
+        sent: Option<u64>,
     ) -> io::Result<()> {
         let tx = self.conn.transaction().map_err(io_err)?;
         let stored_at: i64 = tx
@@ -348,29 +580,48 @@ impl Disk {
             .map_err(io_err)?;
         tx.execute("DELETE FROM envelopes WHERE seq = ?1", params![seq as i64])
             .map_err(io_err)?;
-        tx.execute(
-            "INSERT INTO envelopes (seq, recipient, stored_at_ms, bytes) VALUES (?1, ?2, ?3, ?4)",
-            params![seq as i64, &recipient[..], stored_at, bytes],
-        )
-        .map_err(io_err)?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('next_seq', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![next_seq as i64],
-        )
-        .map_err(io_err)?;
+        Self::store_in(&tx, seq, recipient, stored_at, bytes, next_seq, sent)?;
         tx.commit().map_err(io_err)
     }
 
     /// Deletes `recipient`'s envelopes numbered `seqs`, in one transaction.
     /// Numbers not stored are ignored, as by `DELETE`.
     pub(crate) fn delete_envelopes(&mut self, recipient: &Key, seqs: &[u64]) -> io::Result<()> {
+        self.delete_and_keep(recipient, seqs, &[])
+    }
+
+    /// As [`Disk::delete_envelopes`], and in the same transaction keeps the
+    /// room of those of them that `kept` names, with the time
+    /// each envelope was stored.
+    pub(crate) fn delete_and_keep(
+        &mut self,
+        recipient: &Key,
+        seqs: &[u64],
+        kept: &[KeptRow],
+    ) -> io::Result<()> {
         if seqs.is_empty() {
             return Ok(());
         }
         let tx = self.conn.transaction().map_err(io_err)?;
         let mut deleted = 0;
         {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO kept_room (tag, sender, len, stored_at_ms, until_period)
+                     SELECT ?1, ?2, ?3, stored_at_ms, ?4 FROM envelopes WHERE seq = ?5 AND recipient = ?6",
+                )
+                .map_err(io_err)?;
+            for k in kept {
+                stmt.execute(params![
+                    &k.tag[..],
+                    &k.sender[..],
+                    k.len as i64,
+                    k.until as i64,
+                    k.seq as i64,
+                    &recipient[..]
+                ])
+                .map_err(io_err)?;
+            }
             let mut stmt = tx
                 .prepare("DELETE FROM envelopes WHERE seq = ?1 AND recipient = ?2")
                 .map_err(io_err)?;
@@ -502,7 +753,7 @@ mod tests {
         drop(disk);
         let loaded = Disk::open(&path).unwrap().load(Duration::from_secs(60)).unwrap();
         assert_eq!(loaded.next_seq, u64::MAX, "the larger stored number wins over a lower counter");
-        let mut seqs: Vec<u64> = loaded.envelopes.iter().map(|e| e.1).collect();
+        let mut seqs: Vec<u64> = loaded.envelopes.iter().map(|e| e.seq).collect();
         seqs.sort_unstable();
         assert_eq!(seqs, vec![5, u64::MAX - 1]);
     }
@@ -536,6 +787,84 @@ mod tests {
         disk.store_envelope(1, &[1; 32], now_ms(), b"a", 2).unwrap();
         disk.delete_envelopes(&[1; 32], &[1]).unwrap();
         assert!(disk.holds_data().unwrap(), "the sequence counter");
+    }
+
+    /// Room kept is loaded for the period it belongs to and for envelopes
+    /// still within the TTL, with the envelope's age; other rows go. Deleting
+    /// it has the write-ahead log cut, as deleting an envelope does.
+    #[test]
+    fn room_kept_is_loaded_by_period_and_age_and_leaves_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.db");
+        let ttl = Duration::from_secs(60);
+        let mut disk = Disk::open(&path).unwrap();
+        let mut keep = |seq: u64, age_ms: u64, until: u64| {
+            disk.store_envelope(seq, &[9; 32], now_ms() - age_ms, b"abc", seq + 1).unwrap();
+            let row = KeptRow {
+                seq,
+                tag: [seq as u8; 32],
+                sender: [1; 32],
+                len: 3,
+                until,
+            };
+            disk.delete_and_keep(&[9; 32], &[seq], &[row]).unwrap();
+        };
+        keep(1, 30_000, 8);
+        keep(2, 61_000, 8);
+        keep(3, 30_000, 6);
+        keep(4, 30_000, 7);
+        let loaded = disk.load_kept(7, ttl).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let LoadedKept { tag, sender, len, age, until } = loaded[0];
+        assert_eq!((tag, sender, len, until), ([1; 32], [1; 32], 3, 8));
+        assert!((30..60).contains(&age.as_secs()), "{age:?}");
+
+        let log = || std::fs::metadata(dir.path().join("relay.db-wal")).unwrap().len();
+        disk.truncate_log().unwrap();
+        disk.delete_kept(&[[1; 32], [5; 32]]).unwrap();
+        assert!(log() > 0);
+        disk.truncate_log().unwrap();
+        assert_eq!(log(), 0, "one room given back");
+        keep_one(&mut disk);
+        disk.truncate_log().unwrap();
+        disk.delete_kept_until(8).unwrap();
+        assert!(log() > 0);
+        disk.truncate_log().unwrap();
+        assert_eq!(log(), 0, "a mark");
+        assert!(disk.load_kept(7, ttl).unwrap().is_empty());
+    }
+
+    fn keep_one(disk: &mut Disk) {
+        disk.store_envelope(10, &[9; 32], now_ms(), b"abc", 11).unwrap();
+        let row = KeptRow {
+            seq: 10,
+            tag: [10; 32],
+            sender: [1; 32],
+            len: 3,
+            until: 8,
+        };
+        disk.delete_and_keep(&[9; 32], &[10], &[row]).unwrap();
+    }
+
+    /// Room kept whose row is missing does not refuse its envelope, and with a
+    /// row the envelope resumes its time only if it should; the row goes.
+    #[test]
+    fn storing_into_kept_room_needs_no_row_and_leaves_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut disk = Disk::open(&dir.path().join("relay.db")).unwrap();
+        let (now, tag) = (now_ms(), [10; 32]);
+        for (row, resumes, at) in [(false, true, now), (true, false, now), (true, true, 1)] {
+            if row {
+                keep_one(&mut disk);
+                disk.conn.execute("UPDATE kept_room SET stored_at_ms = 1", []).unwrap();
+            }
+            disk.store_again(20, &[9; 32], &tag, resumes, now, b"abc", 21, 5).unwrap();
+            let count = "SELECT stored_at_ms, sent_period, (SELECT COUNT(*) FROM kept_room) FROM envelopes";
+            let found: (i64, i64, i64) =
+                disk.conn.query_row(count, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            assert_eq!(found, (at as i64, 5, 0), "row {row}, resumes {resumes}");
+            disk.delete_envelopes(&[9; 32], &[20]).unwrap();
+        }
     }
 
     /// A file written by another schema version is refused, not reinterpreted.
@@ -610,12 +939,12 @@ mod tests {
         };
         let before = rows(&disk);
         let wal_before = std::fs::metadata(&wal).unwrap().len();
-        disk.rewrite_envelope(7, &[1; 32], b"abc", 8).unwrap();
+        disk.rewrite_envelope(7, &[1; 32], b"abc", 8, None).unwrap();
         assert_eq!(rows(&disk), before);
         assert_eq!(before, vec![(7, vec![1; 32], at as i64, b"abc".to_vec())]);
         assert!(std::fs::metadata(&wal).unwrap().len() > wal_before, "a commit was written");
-        assert!(disk.rewrite_envelope(7, &[2; 32], b"abc", 8).is_err(), "another recipient's");
-        assert!(disk.rewrite_envelope(9, &[1; 32], b"abc", 8).is_err(), "not stored");
+        assert!(disk.rewrite_envelope(7, &[2; 32], b"abc", 8, None).is_err(), "another recipient's");
+        assert!(disk.rewrite_envelope(9, &[1; 32], b"abc", 8, None).is_err(), "not stored");
         assert_eq!(rows(&disk), before);
         assert_eq!(disk.load(Duration::from_secs(60)).unwrap().next_seq, 8);
     }
@@ -631,7 +960,7 @@ mod tests {
         disk.store_envelope(3, &[2; 32], now_ms(), b"c", 4).unwrap();
         disk.delete_rows(&[([1; 32], 1), ([2; 32], 3), ([1; 32], 2), ([9; 32], 99)]).unwrap();
         let loaded = disk.load(Duration::from_secs(60)).unwrap();
-        let left: Vec<(Key, u64)> = loaded.envelopes.iter().map(|e| (e.0, e.1)).collect();
+        let left: Vec<(Key, u64)> = loaded.envelopes.iter().map(|e| (e.recipient, e.seq)).collect();
         assert_eq!(left, vec![([2; 32], 2)]);
     }
 
@@ -685,7 +1014,7 @@ mod tests {
         }
         let loaded = disk.load(Duration::from_secs(60)).unwrap();
         assert_eq!(loaded.envelopes.len(), 3);
-        assert!(loaded.envelopes.iter().all(|e| e.3 == kept));
+        assert!(loaded.envelopes.iter().all(|e| e.bytes == kept));
     }
 
     /// A deletion that names nothing stored leaves the log as it is: nothing

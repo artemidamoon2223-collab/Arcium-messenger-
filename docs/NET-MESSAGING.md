@@ -250,7 +250,7 @@ envelope again shows less than it did. A SEND that stores new bytes and a
 SEND of bytes still stored for that recipient get the same answer, the one
 byte OK, which carries no sequence number (`protocol.rs`); with `--db` both
 are answered only after a commit to the database (for the second, its row is
-written again unchanged, `Disk::rewrite_envelope`); and stored bytes are
+written again, on V2 with the period of this SEND, `Disk::rewrite_envelope`); and stored bytes are
 found by their SHA-256 in a per-mailbox index, not by comparing them with
 every stored envelope, whose cost grew with the mailbox's contents
 (`server.rs`, `Mailbox`). Before, the answer carried the stored envelope's
@@ -259,16 +259,28 @@ there, and so when the owner's rounds ran. What still shows:
 
 - FULL: a full mailbox answers new bytes FULL and stored bytes OK, so a
   sender who fills the mailbox still learns when the owner deletes (above).
-- FULL from a sender's own cap (Retention, below), a second way to the
-  same knowledge that needs no full mailbox: a stranger leaves one envelope
-  with the owner, fills the rest of its own cap with envelopes to a key of
-  its own, and then sends itself new bytes from time to time; the answer
-  is FULL until the owner's round deletes that one envelope, and OK after
-  it. Shown in the review of this change against the relay's request
-  handler. It tells the stranger when the owner deleted the stranger's own
-  envelope, exactly, without sending the owner anything more; nothing
-  about anyone else's envelopes. Closing it would mean giving a sender its
-  room back late or in coarse steps; not done.
+- FULL from a sender's own cap (Retention, below) shows in which periods of
+  a day the owner deletes a stranger's envelopes (tracker R-93). A stranger
+  leaves envelopes with the owner, fills the rest of its own cap with
+  envelopes to a key of its own, and then sends itself new bytes from time
+  to time: once room comes back, the answer turns from FULL to OK. It comes
+  back only at the relay's daily marks, the same for every sender, and for
+  an envelope not at the first mark after it was last sent (Retention,
+  below). So if the owner has a round in the period after the one an
+  envelope was sent in, nothing shows when in that period it was, however
+  many envelopes or keys the stranger uses and however it spaces them.
+  What does show: whether there was such a round; and, a period late, when
+  the owner's last round was before a whole period without one, to within
+  the spacing of envelopes the stranger sent one by one before it. A relay
+  that was down for a whole period, or whose clock jumped over one, makes
+  such a period for every owner; and after its clock was set back by hours
+  and it was restarted, answers can differ within a period. Sending
+  an envelope itself again is answered OK, deleted or not, while its room is
+  kept. Before this the answer changed at the moment of the DELETE. Nothing
+  is shown about anyone else's envelopes. Not closed by it: the ways above
+  and below that need no cap of a sender's own, and the relay-wide cap, under
+  which a DELETE still makes room at once: whoever has filled the whole relay
+  (with sixteen keys or more) sees that somebody deleted something.
 - Answer time, to the extent measured: release build, loopback TCP, a
   4-vCPU Linux VM, envelopes alike but for their last bytes, `relay` tests
   `send_answer_times_still_stored_versus_deleted` and
@@ -508,7 +520,8 @@ section 9), or the relay stops without `--db` (with it, the
 mailbox survives restarts; ages are computed from the host's wall clock at
 load, so the host needs a correct clock). For that, the database keeps with
 each envelope the host's wall-clock time, in milliseconds, at which the
-relay accepted it (`stored_at_ms`), until the envelope's row is deleted. No
+relay accepted it (`stored_at_ms`), until the envelope's row is deleted (on
+V2, in the row of its kept room for up to about two days more, below). No
 client is sent it (the numbers in FETCH results come from the monotonic
 clock, above), but whoever reads the file learns when each envelope still
 stored arrived, by the wall clock. A mailbox holds at most 4096
@@ -518,7 +531,7 @@ envelopes, and all mailboxes together at most 1 GiB
 the relay's memory beside the bytes, rounded up (`ENVELOPE_COST`,
 `MAILBOX_COST`), so that many small envelopes cannot take many times the
 memory the cap names. On V2 the cap also counts 448 for each sender that has
-an envelope stored (`SENDER_COST`), and the stored envelopes of one sender
+an envelope stored or room kept (below; `SENDER_COST`), and the stored envelopes of one sender
 count at most 64 MiB (`RelayConfig::max_sender_bytes`, `--max-sender-bytes`;
 tracker R-54): each one its bytes and 2432 more, the two costs above as if
 every envelope had a mailbox of its own, since a sender chooses its
@@ -529,8 +542,54 @@ whatever recipients it sends to; whoever makes sixteen keys still fills it
 (a key costs nothing). The two caps are set apart: a relay whose
 `--max-total-bytes` is lowered to 64 MiB or less needs `--max-sender-bytes`
 lowered with it, or one key fills it again. A device at its own cap is
-refused for every contact, its receipts included, until recipients delete
-or its envelopes expire. A SEND
+refused for every contact, its receipts included, until the daily mark at
+which the room of deleted ones comes back, or until its envelopes expire. A
+contact can bring that about: it sends texts and deletes the receipts, one
+for each text, which take the device's room until such a mark. It takes
+thousands of texts, and as much of the contact's own cap; two contacts are
+enough.
+
+The room of an envelope the recipient deleted goes on counting for its sender
+until one of the relay's daily marks (`ROOM_PERIOD`, 24 hours apart;
+`State::kept`): the first after the deletion, but not before the second
+after the envelope was last sent; or until the envelope would have expired,
+if that is sooner (tracker R-93). At the first mark after they were sent,
+envelopes sent one by one over the period would show which of them the
+recipient's last round had deleted, and so its time. The marks are the same
+for every sender: marks of their own would let many keys narrow the time
+down, and a random delay would average out over many envelopes. They lie at
+a random distance from midnight UTC, drawn once for a database (once for
+each start without one), so that the moment room comes back does not show
+the host's wall clock. They do not move at a restart, and a restart gives
+nothing back. A wall clock set forward across a mark passes it; one set back
+keeps room longer, at most until its envelope would have expired. So what a
+sender may send in about two days, stored or deleted since, is 64 MiB: about
+24,900 envelopes of 256 bytes, 12,400 a day (texts of up to 135 bytes, and
+receipts, one for each text received). Bytes sent again to the same
+recipient while their room is kept are stored in that room, with the time
+the envelope had at first, and count once, but their room waits from the
+last time they were sent: a device sends an envelope again until it is
+receipted, and an answer of FULL to it would show that it had been deleted.
+The room kept for one envelope counts 320 under the relay-wide cap
+(`KEPT_COST`), less than the envelope did, so a deletion still makes room
+there at once. The first request after a mark gives the room back under the
+relay's one lock: in one review, release build, 0.2 s with 300,000 rooms
+kept and 2.3 s with 3,300,000, which is about what the default cap admits.
+
+With `--db`, the room kept is a row of the database (`kept_room`): the
+sender's key, the envelope's length, the time it was stored, the number of
+the period in which the room comes back, and a hash of the recipient and the
+envelope. So whoever reads the file learns, for up to about two days after a
+deletion and until the next request after the mark, that this key had sent an envelope of that
+length at that time, which the file did not hold before; not to whom, unless
+they also have the envelope, and of the time of the deletion at most the
+period. An envelope sent
+again has the period of that in its own row (`sent_period`). The table and
+the column are added when a relay of this build opens a database of an
+earlier one; an earlier build ignores them, and leaves the rows of the table
+until this build opens the file again.
+
+A SEND
 beyond any of them is refused with FULL,
 never made room for by dropping an envelope younger than that lifetime. An older
 one is dropped when its mailbox is next sent to or fetched from, and from
@@ -2557,7 +2616,8 @@ entry per logical message, never written by the ratchet.
 | how long a connection may hold its place: a TLS hello and a request sent a byte at a time are cut off at the deadline of the whole step, a V2 connection without a valid AUTH (asking for bundles, idle, or refused) at `auth_timeout`, one that stops asking after AUTH at `request_timeout`; one that goes on asking is served past both | `relay` `v2_tests::a_trickled_handshake_is_closed_at_the_deadline`, `v2_tests::a_connection_without_auth_is_closed_at_its_deadline`, `v2_tests::an_authenticated_connection_is_closed_when_a_request_takes_too_long`, `tests::a_trickled_request_is_closed_at_its_deadline`, `server::tests::a_connection_reads_and_writes_only_until_its_deadline` | runtime, local relay over TCP and TLS, scaled times |
 | a DELETE of 4096 numbers is handled, one of 4097 refused with TOO_LARGE, deleting nothing from memory or the database | `relay` `server::tests::a_delete_names_at_most_as_many_envelopes_as_a_mailbox_holds`, `tests::a_v1_relay_takes_long_frames_from_a_fresh_connection` | unit; runtime, local relay over TCP |
 | relay-wide expiry (tracker R-54): when a SEND to a mailbox that is not full would pass the relay-wide cap, the envelopes past the TTL of every mailbox are dropped, with their bytes and their rows in the database, and the SEND is stored; no sweep below or at the cap or for a SEND to a full mailbox; at most one sweep per minute, also when it finds nothing expired; a restart does not load the dropped envelopes again | `relay` `server::tests::at_the_cap_expired_envelopes_of_every_mailbox_are_dropped`, `server::tests::the_sweep_runs_at_most_once_per_interval`, `server::tests::a_sweep_that_finds_nothing_expired_still_uses_the_interval`, `tests::expired_envelopes_nobody_reads_free_the_relay_wide_cap`, `disk::tests::delete_rows_deletes_exactly_the_named_rows` | unit; runtime, local relay over TCP |
-| what one sender may hold on a V2 relay (tracker R-54): its stored envelopes count their bytes and both costs each, whatever mailboxes they are in; past the cap a SEND of new bytes is FULL for that sender only, adds no mailbox and counts no sender, while bytes already stored are answered OK; a DELETE or an expiry gives the room back, and a sender whose last envelope went is no longer held; at the cap the expired envelopes of every mailbox are dropped first; the relay-wide cap counts each sender that holds an envelope; a V1 relay counts none; over TLS with a database, the cap holds across recipients and a restart | `relay` `server::tests::a_sender_holds_no_more_than_its_cap_whatever_the_recipients`, `server::tests::a_senders_envelope_counts_its_bytes_and_both_costs`, `server::tests::at_a_senders_cap_its_expired_envelopes_are_dropped`, `server::tests::an_expired_envelope_no_longer_counts_for_its_sender`, `server::tests::the_cap_counts_each_sender_that_holds_an_envelope`, `server::tests::without_authenticated_senders_no_sender_is_counted`, `v2_tests::a_senders_cap_holds_across_recipients_and_a_restart` | unit; runtime, local relay over TLS |
+| what a sender at its cap sees of a recipient's rounds (tracker R-93): its answers do not change at the DELETE, nor for the envelope sent again; they are the same whether or when the owner fetches or deletes until a mark, also as envelopes expire; over several periods they do not depend on when in its period a round is, with new and resent envelopes spaced through each period and with restarts; room kept counts once, for each recipient, resumes the envelope's time, and leaves the database and its log when it comes back; the marks lie a day apart, away from midnight, and stay across a restart; a database of an earlier build gets what it lacks, one that is refused is not changed | `relay` `server::tests::a_sender_at_its_cap_does_not_see_when_its_envelope_is_deleted`, `server::tests::a_senders_answers_do_not_depend_on_the_owners_rounds`, `server::tests::the_time_of_a_round_within_its_period_does_not_show`, `server::tests::room_waits_for_the_second_mark_after_the_last_send_across_a_restart`, `server::tests::bytes_sent_again_after_a_deletion_count_once_and_keep_their_time`, `server::tests::room_given_back_leaves_the_database`, `server::tests::the_daily_marks_are_a_day_apart_and_not_at_midnight`, `v2_tests::the_daily_marks_and_older_databases_across_a_restart`, `v2_tests::a_refused_older_database_is_left_as_it_was` | unit; runtime, local relay over TLS |
+| what one sender may hold on a V2 relay (tracker R-54): its stored envelopes count their bytes and both costs each, whatever mailboxes they are in; past the cap a SEND of new bytes is FULL for that sender only, adds no mailbox and counts no sender, while bytes already stored are answered OK; a deleted envelope's room comes back at the second daily mark after it was last sent, or the first after the DELETE if that is later, an expired one's at a sweep, and a sender with neither envelopes nor room kept is no longer held; at the cap the expired envelopes of every mailbox are dropped first; the relay-wide cap counts each sender that holds an envelope; a V1 relay counts none; over TLS with a database, the cap holds across recipients and a restart | `relay` `server::tests::a_sender_holds_no_more_than_its_cap_whatever_the_recipients`, `server::tests::a_senders_envelope_counts_its_bytes_and_both_costs`, `server::tests::at_a_senders_cap_its_expired_envelopes_are_dropped`, `server::tests::an_expired_envelope_no_longer_counts_for_its_sender`, `server::tests::the_cap_counts_each_sender_that_holds_an_envelope`, `server::tests::without_authenticated_senders_no_sender_is_counted`, `v2_tests::a_senders_cap_holds_across_recipients_and_a_restart` | unit; runtime, local relay over TLS |
 | the bundles together stay under their cap (tracker R-43): a PUT_BUNDLE past it is stored and the bundles put longest ago are dropped, as many as it takes and never the putter's own; putting the stored bundle again counts as a put; a replaced bundle counts once; a dropped bundle leaves the database in the same commit, a restart loads the rest in the order first stored, and a start with a lower cap drops the first stored; the memory stored bundles take is no more than is counted for them | `relay` `server::tests::past_the_bundle_cap_the_bundles_put_longest_ago_go`, `server::tests::a_larger_bundle_of_the_owner_put_longest_ago_drops_anothers`, `server::tests::dropped_bundles_leave_the_database_and_a_lower_cap_drops_at_the_start`, `server::tests::a_put_that_cannot_be_stored_drops_no_bundle`, `server::tests::the_maps_of_senders_and_bundles_give_back_room`, `disk::tests::bundles_are_dropped_with_the_put_and_loaded_in_the_order_stored`, `tests/memory.rs` | unit; a debug build on Linux x86-64, allocator bytes |
 | a cap for one sender, for the bundles or for all mailboxes that could not hold one of the largest size starts nothing, in the library and in the binary, which names the setting | `relay` `server::tests::caps_too_small_for_one_envelope_or_one_bundle_are_refused`, `tests/binary.rs` `caps_below_their_least_values_are_refused_by_name` | unit; the binary run on loopback |
 | connections are counted per IPv4 address, also one that arrives IPv4-mapped, and per IPv6 /64: addresses of one /64 share the limit, another /64 has its own | `relay` `server::tests::a_connection_counts_under_its_ipv4_address_or_its_ipv6_network`, `server::tests::the_addresses_of_one_ipv6_network_share_the_address_limit` | unit (the counting; no IPv6 connection is made) |

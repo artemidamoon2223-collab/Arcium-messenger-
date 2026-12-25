@@ -419,7 +419,8 @@ fn persistence_works_under_v2() {
 /// Over TLS, with a database: what one authenticated sender has stored is
 /// capped across recipients, another sender is not held to it, a restart
 /// counts the stored envelopes for their senders again, and a recipient's
-/// DELETE makes room.
+/// DELETE makes room at the second daily mark, not before (tracker R-93), nor
+/// does a restart after it. What was deleted can be sent again meanwhile.
 #[test]
 fn a_senders_cap_holds_across_recipients_and_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -456,15 +457,85 @@ fn a_senders_cap_holds_across_recipients_and_a_restart() {
     b.send(to(fits), env(&bob, b"!")).unwrap();
     relay.stop();
 
-    let (relay, addr) = start_v2(config, &keys);
+    let (relay, addr) = start_v2(config.clone(), &keys);
     let mut a = authed(&addr, &alice);
     assert!(full(a.send(to(fits), env(&alice, b"!"))), "counted again from the database");
     // Carol deletes what Alice sent her, and Alice has room for one more.
     let mut c = authed(&addr, &carol);
     let (seq, _) = relay.stored(&carol.pk)[0];
     c.delete(carol.pk, vec![seq]).unwrap();
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "not at the DELETE");
+    relay.stop();
+
+    let (relay, addr) = start_v2(config, &keys);
+    let mut a = authed(&addr, &alice);
+    assert!(relay.stored(&carol.pk).is_empty());
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "not at a restart");
+    a.send(carol.pk, env(&alice, &body(0))).unwrap();
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "in the room it had");
+    let mut c = authed(&addr, &carol);
+    let (seq, _) = relay.stored(&carol.pk)[0];
+    c.delete(carol.pk, vec![seq]).unwrap();
+    relay.pass_daily_mark();
+    assert!(full(a.send(to(fits), env(&alice, b"!"))), "not at the first mark after it was sent");
+    relay.pass_daily_mark();
     a.send(to(fits), env(&alice, b"!")).unwrap();
     assert!(full(a.send(to(fits + 1), env(&alice, b"?"))));
+    relay.stop();
+}
+
+/// A restart keeps the relay's daily marks where they were, and drops the
+/// room kept before the last one; a database from before there was any gets
+/// what it lacks.
+#[test]
+fn the_daily_marks_and_older_databases_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay.db");
+    let (alice, carol) = (identity(1), identity(3));
+    let one = env(&alice, b"1").len() + crate::server::ENVELOPE_COST + crate::server::MAILBOX_COST;
+    let config = RelayConfig {
+        db: Some(path.clone()),
+        max_sender_bytes: one * crate::server::MIN_SENDER_BYTES.div_ceil(one),
+        ..RelayConfig::default()
+    };
+    let fits = config.max_sender_bytes / one;
+    let full = |r: Result<(), ClientError>| matches!(r, Err(ClientError::Refused(ErrorCode::Full)));
+    let db = || rusqlite::Connection::open(&path).unwrap();
+    let phase = || -> i64 {
+        db().query_row("SELECT value FROM meta WHERE key = 'room_phase_ms'", [], |r| r.get(0)).unwrap()
+    };
+    let keys = RelayKeys::generate().unwrap();
+    let (relay, addr) = start_v2(config.clone(), &keys);
+    let mut a = authed(&addr, &alice);
+    for i in 0..fits {
+        a.send(if i == 0 { carol.pk } else { alice.pk }, env(&alice, &[i as u8])).unwrap();
+    }
+    relay.stop();
+    let first = phase();
+
+    // As an earlier build left it: neither the table, the column nor the phase.
+    db().execute_batch("DROP TABLE kept_room; ALTER TABLE envelopes DROP COLUMN sent_period; DELETE FROM meta WHERE key = 'room_phase_ms';").unwrap();
+    let (relay, addr) = start_v2(config.clone(), &keys);
+    let mut a = authed(&addr, &alice);
+    assert!(full(a.send(alice.pk, env(&alice, b"!"))), "what is stored counts");
+    let (seq, _) = relay.stored(&carol.pk)[0];
+    authed(&addr, &carol).delete(carol.pk, vec![seq]).unwrap();
+    assert!(full(a.send(alice.pk, env(&alice, b"!"))), "kept");
+    relay.stop();
+    let second = phase();
+    assert!((0..86_400_000).contains(&second) && second != first, "drawn anew: {first}, {second}");
+
+    let (relay, addr) = start_v2(config.clone(), &keys);
+    assert_eq!(phase(), second, "kept by a restart");
+    assert!(full(authed(&addr, &alice).send(alice.pk, env(&alice, b"!"))));
+    relay.stop();
+
+    // The marks it was kept until passed while the relay was down.
+    db().execute("UPDATE kept_room SET until_period = until_period - 2", []).unwrap();
+    let (relay, addr) = start_v2(config, &keys);
+    authed(&addr, &alice).send(alice.pk, env(&alice, b"!")).unwrap();
+    let left: i64 = db().query_row("SELECT COUNT(*) FROM kept_room", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
     relay.stop();
 }
 
@@ -677,6 +748,34 @@ fn connections_from_one_address_are_capped() {
     let mut c = Connection::connect(&relay.addr().to_string(), Duration::from_secs(5)).unwrap();
     assert!(c.fetch([1; 32], 1).unwrap().is_empty(), "a freed slot serves again");
     relay.stop();
+}
+
+/// A database an earlier build left, which this relay then refuses (a V1
+/// file, or another schema version), is not changed.
+#[test]
+fn a_refused_older_database_is_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    for schema in [1, 2] {
+        let path = dir.path().join(format!("{schema}.db"));
+        let config = RelayConfig {
+            db: Some(path.clone()),
+            ..RelayConfig::default()
+        };
+        let v1 = serve(TcpListener::bind("127.0.0.1:0").unwrap(), config.clone()).unwrap();
+        let mut c = Connection::connect(&v1.addr().to_string(), Duration::from_secs(5)).unwrap();
+        c.send([1; 32], vec![1]).unwrap();
+        v1.stop();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE kept_room; ALTER TABLE envelopes DROP COLUMN sent_period;").unwrap();
+        db.execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [schema]).unwrap();
+        let layout = || -> String {
+            db.query_row("SELECT group_concat(sql) FROM sqlite_master", [], |r| r.get(0)).unwrap()
+        };
+        let before = layout();
+        let keys = RelayKeys::generate().unwrap();
+        assert!(serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), config, &keys).is_err());
+        assert_eq!(layout(), before, "schema {schema}");
+    }
 }
 
 /// A database a V2 relay has served is refused by a V1 relay, which would

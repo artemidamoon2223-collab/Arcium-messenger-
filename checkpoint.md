@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-25 UTC (after D-528), by session 1.41 (013Fd9w2udNXNFYcV3G4M81V); open PRs: none
+Updated: 2026-12-25 UTC (after D-529), by session 1.42 (013Fd9vyo2vCVuX7Msh6YLsV); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,24 +19,23 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-529.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-530.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `f2e92a7e6162388af8b0e0b0d18a9215d8d134ba` (merge of PR #414, D-528; earlier merges: `decisions.md`)
+- `main` = `9a8d7021a58764affe47d3a4214b8893c9c88ef7` (merge of PR #416, D-529; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.41 (D-526..D-528): done, the small leftovers: #412 (Android), #413 (core), #414 (tracker) merged. What is left on the Owner's word: D-528. Test-only branch `claude/android-confirm-resolve-add-mut`: never merge.
-- Session 1.39 (D-519..D-525): done, #408–#410 (the scan's queue 3) and #411 (tracker) merged.
-- Session 1.38 (D-513..D-518): done, #405 and #407 (tracker), #406 (relay: sender cap, bundle cap, IPv6 /64, log cut) merged. On the Owner's word: the sender-cap oracle R-93 (close or accept); the address limit behind Tor; the scan's next queues (D-518).
-- Session 1.37 (D-509..D-512): done, #402–#404 merged. On the Owner's word: the scan's next queues: crypto and protocol findings, what needs a new format (D-512). Test-only branches `claude/android-foreign-windows-mutA`, `-mutB`: never merge.
-- Session 1.36 (D-502..D-508): #399 and #400 merged. On the Owner's word: the scan's other findings (the report is with the Owner); sessions stored by the whole key (a design task, rung 4).
-- Session 1.35 (D-487..D-506): whole-code analysis done (report with the Owner); every MEDIUM finding fixed and merged (#395–#398, #401).
+- Session 1.42 (D-529): done, skills and CLAUDE.md in line with the code: #415, #416 merged. For the Owner's decision: П1–П4 (D-529).
+- Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.
+- Session 1.38 (D-513..D-518): done. On the Owner's word: R-93 (close or accept); the address limit behind Tor; the scan's next queues.
+- Session 1.37 (D-509..D-512): done. On the Owner's word: crypto and protocol findings of the scan, what needs a new format (D-512). Never merge: `claude/android-foreign-windows-mutA`, `-mutB`.
+- Session 1.36 (D-502..D-508): done. On the Owner's word: sessions stored by the whole key (a design task, rung 4).
 - Arcium 2 spend counter (D-495, D-496): left as is by the Owner; it restarts at $0 in each review chat, so the monthly cap does not work (December: about $68).
 - Task 1.34 (D-484..D-486): #394 merged; step 3 on the Owner's word.
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).
-- Handshake model alignment (D-459..D-465): done, #380–#385, #387 merged. Not built, by the Owner's order: joint handshake+rekey model (estimates in #385).
+- Handshake model alignment (D-459..D-465): done. Not built, by the Owner's order: joint handshake+rekey model (#385).
 - Arcium 1.25 (D-454..D-458): #373–#379 merged. Owner question Р100 open (before the PSI fix code). Test-only branches `…-azj4bm-r7*-mut*`, `-r72-probe`: never merge.
 - Older leftovers on the Owner's word: D-448..D-453, D-476 (R-67 first start, test-only branches `…-r57-mut*`).
 - PSI fix design merged (#340, D-417; `docs/PSI-QUERY-INTEGRITY-DESIGN.md`, revised in #379); tracker R-82, R-83 (#341). Fix code: rung 4, Arcium 2, only on the Owner's word; not started.

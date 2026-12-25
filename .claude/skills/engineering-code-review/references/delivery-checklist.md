@@ -7,6 +7,7 @@ verification step — "it looks right" is not one.
 
 ```
 ☐ cargo test --workspace --locked                    →  0 упавших
+☐ cargo test --locked -p core-transport              →  0 упавших
 ☐ cargo clippy --workspace --locked -- -D warnings   →  0 предупреждений
 ☐ tsc --noEmit                              →  0 ошибок  (если трогал TS)
 ☐ grep на висячие ссылки                    →  нет
@@ -15,8 +16,8 @@ verification step — "it looks right" is not one.
 ☐ security-ревью, если diff чувствителен    →  блок arcium-security-review в отчёте
 ```
 
-The first three commands are the ones `.github/workflows/arcium-ci.yml` runs
-(the two cargo commands there with `--locked`, so a missing or stale
+The first four commands are the ones `.github/workflows/arcium-ci.yml` runs
+(the three cargo commands there with `--locked`, so a missing or stale
 `Cargo.lock` fails instead of being re-resolved);
 `.devcontainer/setup.sh` prints `cargo test --workspace` as its quick-start.
 Running them locally is the cheapest way to know what CI will say.
@@ -130,11 +131,11 @@ counts drift, and that is finding F-17.
 
 When a mutation check is required is set by the ladder in `CLAUDE.md`
 («Ревью и CI»), not by this file: from rung 2 on, so also for a PR that only
-adds or changes tests, and at rungs 3 and 4 for the behaviour code that
-changed. A fix PR is one case of it. Such a PR names the mutations it was
-checked against: each a small source change that brings the defect back,
-breaks one rule of the change, or breaks what a new test is there to catch,
-and each must make a named test fail. The PR lists every mutation with the test that
+adds or changes tests; rungs 3 and 4 keep that and add mutations of the
+behaviour code, if it changed. A fix PR always names its mutations. Every
+such PR names the mutations it was checked against: each a small source
+change that brings the defect back, breaks one rule of the change, or breaks
+what a new test is there to catch, and each must make a named test fail. The PR lists every mutation with the test that
 caught it; one that nothing catches is a missing test, not a pass.
 
 - Run mutations in the disposable copy (`repo-change-protocol` §2), never in

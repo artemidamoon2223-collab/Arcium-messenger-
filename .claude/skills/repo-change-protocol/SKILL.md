@@ -94,7 +94,9 @@ job `core-rust`): `cargo test --workspace --locked`,
 the RUSTSEC-2026-0387 guard (`.github/scripts/check_rustsec_2026_0387.py`),
 the bindgen-helper lockfile check
 (`.github/actions/uniffi-android-bridge/check_helper_lock.py`) and
-`cargo audit` on both tracked lockfiles; run those locally too when the
+`cargo audit` on both tracked lockfiles (the helper's from a directory
+outside the repository, so that the ignores of `.cargo/audit.toml` do not
+apply to it); run those locally too when the
 change touches a manifest, a lockfile, `.cargo/audit.toml` or the helper.
 
 On CI, know which checks the diff actually triggers: the path filters, and

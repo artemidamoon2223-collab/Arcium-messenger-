@@ -65,7 +65,8 @@ option B) and `responder.rs` (answering a first contact).
   gives no tag. Check that a change keeps the check for an all-zero DH output,
   the role-ordered `info`, the constant-time tag comparison
   (`verify_refusal_tag`) and the wiping of the derived key. Two limits are documented, not fixed: whoever holds the
-  initiator's own identity secret can make a refusal it accepts
+  initiator's own identity secret can make a refusal it accepts, and
+  whoever holds a device's can make a withdrawal notice it accepts
   (key-compromise impersonation, `docs/NET-MESSAGING.md` §8), and the
   static-DH MAC has not been reviewed by a cryptographer — the module says
   REVISIT AT SECURITY AUDIT. Neither may be described as settled.
@@ -180,7 +181,8 @@ Android contact-card and add-contact code. Specification:
   session was made from exactly the handshake the notice names (`hsacc:`):
   the session is then given up as a reset gives it up (`accept_withdrawal`
   in `network/chat.rs`; `docs/NET-MESSAGING.md` §6, "Withdrawal notice
-  (reason 5)"); or by the user
+  (reason 5)"; whoever holds this device's own identity secret can forge
+  such a notice, §8); or by the user
   (`reset_session`, `resolve_session_conflict`, `delete_contact`). X3DH
   authenticates that first message with either the contact's identity
   secret or a signed-prekey secret this device still holds (key-compromise
@@ -189,7 +191,8 @@ Android contact-card and add-contact code. Specification:
   (`docs/NET-MESSAGING.md` §3), replace a session while the copied signed
   prekey is held, and, with one instance on the database, at most once
   (§8). Check that no new path reaches
-  `retire_session` or `accept_restart` on anything weaker; that an
+  `retire_session`, `accept_restart` or `accept_withdrawal` on anything
+  weaker; that an
   unanswerable handshake beside an established session is refused except a
   late copy of the handshake that session came from (`hsacc:`, compared by
   the keys it derives, not its bytes); and that the old session's texts are
@@ -203,7 +206,8 @@ Android contact-card and add-contact code. Specification:
   the same format and tag) goes only to `take_withdrawal`, under the
   conditions above; it never restarts a session as a refusal does, a
   refusal never gives one up as a notice does, and a notice that fails a
-  condition (replayed, late, or naming another handshake) is dropped. A handshake is not authenticated
+  condition (replayed, late, or naming another handshake) is dropped. A
+  handshake is not authenticated
   where the network layer reads it: one naming a pinned contact while our
   session with that contact is an unconfirmed start of our own is recorded
   beside that session and raises nothing (S2-B2 §4c; one this device cannot
@@ -276,7 +280,8 @@ Specification: `docs/NET-MESSAGING.md`.
   works through it for at most `PAGE_GRACE` and deletes what it processed,
   so a round cut by it ends within the budget plus a few request deadlines
   and one `PAGE_GRACE` per pass, plus the work on local state after the
-  passes, which the budget does not bound. Retransmission backs off by doubling up to
+  passes, which the budget does not bound. Retransmission backs off by
+  doubling up to
   `RETRANSMIT_CAP` (`network.rs`, `network/outbox.rs`; `NET-MESSAGING.md`
   §7, R-4 and R-5 in the tracker). For a relay at an onion address
   (`network/tor.rs`; `NET-MESSAGING.md` §3a) a request gets

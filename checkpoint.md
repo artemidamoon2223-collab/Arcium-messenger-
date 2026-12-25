@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-25 UTC (after D-529), by session 1.42 (013Fd9vyo2vCVuX7Msh6YLsV); open PRs: none
+Updated: 2026-12-25 UTC (after D-530), by session 1.43 (013Fd9vzmer6C6t3R9Kd8TCR); open PRs: #417 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-530.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-531.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,9 +27,10 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
+- Session 1.43 (D-530): R-93, PR #417 at `3d21d80`, CI green; Arcium 2 chat `session_013Fd9w1QzAGq7WkZkX2fwLM` waits for the Owner's «Шаг 1». Then «Мерж 417», then a tracker PR (R-93 PARTIAL).
 - Session 1.42 (D-529): done, skills and CLAUDE.md in line with the code: #415, #416 merged. For the Owner's decision: П1–П4 (D-529).
 - Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.
-- Session 1.38 (D-513..D-518): done. On the Owner's word: R-93 (close or accept); the address limit behind Tor; the scan's next queues.
+- Session 1.38 (D-513..D-518): done. On the Owner's word: the address limit behind Tor; the scan's next queues.
 - Session 1.37 (D-509..D-512): done. On the Owner's word: crypto and protocol findings of the scan, what needs a new format (D-512). Never merge: `claude/android-foreign-windows-mutA`, `-mutB`.
 - Session 1.36 (D-502..D-508): done. On the Owner's word: sessions stored by the whole key (a design task, rung 4).
 - Arcium 2 spend counter (D-495, D-496): left as is by the Owner; it restarts at $0 in each review chat, so the monthly cap does not work (December: about $68).

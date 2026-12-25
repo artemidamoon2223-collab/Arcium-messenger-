@@ -1203,7 +1203,7 @@ fn the_rekey_is_overdue_after_three_unanswered_offers_once_the_peer_is_heard() {
 /// The rekey is stalled a day after an offer fell due by the clock and was
 /// not made, in either direction of the clock and not a second before, only
 /// once the peer was heard since the last one: two days after an outstanding
-/// offer, eight days after the session's start or a completed rekey. Making
+/// offer, eight days after the session's start or an answered offer. Making
 /// the offer and accepting its answer end it. One offer never makes the
 /// rekey overdue by the count.
 #[test]

@@ -100,9 +100,10 @@ impl NetworkMessenger {
     }
 
     /// Asks the relay to store `envelope` for `peer`. `Ok(false)`: the relay
-    /// refused (a full mailbox; on V2 also an envelope that does not name the
-    /// connection's authenticated owner as its sender, which this layer never
-    /// sends). It read the request and answered, so the
+    /// refused (a full mailbox, or the cap on all it stores; on V2 also what
+    /// this device may have stored in all mailboxes together, and an envelope
+    /// that does not name the connection's authenticated owner as its sender,
+    /// which this layer never sends). It read the request and answered, so the
     /// connection is still in step and the round goes on; the recipient
     /// starts or prolongs its wait. Any other failure ends the round, as the
     /// connection's state is then unknown.

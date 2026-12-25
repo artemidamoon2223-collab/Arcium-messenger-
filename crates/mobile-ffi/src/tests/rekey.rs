@@ -14,7 +14,7 @@
 use super::net_harness::*;
 use super::restart::{handle, key, meet, round, rounds, say, session};
 use super::*;
-use crate::network::chat::{ChatSessionState, NOTE_REKEY_OVERDUE};
+use crate::network::chat::{test_hooks, ChatSessionState, NOTE_REKEY_OVERDUE};
 use crate::network::wire::{client_id, Envelope, Payload};
 use crate::network::{NetworkMessenger, BUDGET_EXHAUSTED};
 use crate::version_floor::Versions;
@@ -731,6 +731,164 @@ fn a_note_from_a_backlog_goes_once_the_mailbox_is_read() {
         assert!(again.len() == 1 && again != last, "read to the end, so made again; Bob is away");
         assert_eq!(note(&alice, &bob), "", "after {before} offers");
     }
+    relay.stop();
+}
+
+/// Tracker R-96. A note the clock set goes with the offer that was due,
+/// also when that offer is made where the conversation is not updated (a
+/// plain `sync` here; a round that ends early, or another process, does the
+/// same). Left there, it would pass for a note set by the count from the
+/// fourth offer on, and stay for as long as Bob is silent: he was never
+/// heard after three offers.
+#[test]
+fn a_note_set_by_the_clock_goes_with_the_offer_and_is_not_kept_by_the_count() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    for n in 0..2 {
+        alice.net.set_now(Some(T0 + WEEK + n * DAY));
+        round(&[&alice]);
+    }
+    let second = carriers(&alice, &bob).0;
+    lose(&addr, &relay, &bob, |_| true);
+    for i in 0..300 {
+        bob.send(&alice, &format!("m{i}"), "text");
+    }
+    let r = bob.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    // Two days after the second offer a round is cut short by the backlog:
+    // the offer is not made again, Bob was heard, the clock sets the note.
+    let now = T0 + WEEK + 3 * DAY;
+    let net = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
+    net.set_limits(Duration::from_secs(2), Duration::ZERO, Duration::from_secs(300));
+    net.set_now(Some(now));
+    let r = net.sync_conversations();
+    assert!(r.errors.iter().any(|e| e == BUDGET_EXHAUSTED), "cut short: {:?}", r.errors);
+    assert_eq!(carriers(&alice, &bob).0, second, "not made again");
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
+
+    // The third offer, by a `sync` that reads to the end.
+    alice.net.set_now(Some(now));
+    let r = alice.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let third = carriers(&alice, &bob).0;
+    assert!(third.len() == 1 && third != second, "the third offer");
+    let s = status(&alice, &bob, now);
+    assert!(!s.overdue && !s.offered_past_overdue && !s.stalled);
+    assert_eq!(note(&alice, &bob), "", "gone with the offer");
+
+    // Bob is away. The fourth offer and the later ones bring no note.
+    let mut last = third;
+    for day in 1..4 {
+        alice.net.set_now(Some(now + day * DAY));
+        round(&[&alice]);
+        let offer = carriers(&alice, &bob).0;
+        assert!(offer.len() == 1 && offer != last, "day {day}: a new offer");
+        assert_eq!(note(&alice, &bob), "", "day {day}");
+        last = offer;
+    }
+    assert!(status(&alice, &bob, now + 3 * DAY).offered_past_overdue);
+    relay.stop();
+}
+
+/// The other side of R-96: a note the count set is not dropped by an offer.
+/// It shows with three offers unanswered and Bob heard. The fourth offer is
+/// made by another process on the same store, which alone knows that the
+/// rekey was overdue as it made it; the note stays, here too, while Bob is
+/// silent (tracker R-49: a note already up stays).
+#[test]
+fn a_note_set_by_the_count_stays_through_an_offer_of_another_process() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let mut now = T0 + WEEK;
+    for n in 0..3 {
+        now = T0 + WEEK + n * DAY;
+        alice.net.set_now(Some(now));
+        round(&[&alice]);
+    }
+    let third = carriers(&alice, &bob).0;
+    lose(&addr, &relay, &bob, |_| true);
+    say(&bob, &alice, "b2", "still here");
+    round(&[&bob]);
+    round(&[&alice]);
+    assert!(status(&alice, &bob, now).overdue);
+    assert_eq!(carriers(&alice, &bob).0, third, "no offer was due in that round");
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
+
+    now += DAY;
+    let other = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
+    other.set_now(Some(now));
+    let r = other.sync();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let fourth = carriers(&alice, &bob).0;
+    assert!(fourth.len() == 1 && fourth != third, "the fourth offer");
+    let s = status(&alice, &bob, now);
+    assert!(!s.overdue && s.offered_past_overdue, "Bob is silent since it");
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE, "not dropped with the offer");
+    alice.net.set_now(Some(now));
+    round(&[&alice]);
+    assert_eq!(carriers(&alice, &bob).0, fourth);
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE, "kept by the round");
+    relay.stop();
+}
+
+/// Rounds are not serialized. After a round read that Bob is silent since
+/// the third offer, another accepts a text of his and sets the note by the
+/// count; the first then makes the fourth offer. The note shows after the
+/// round all the same: the offer ends only one the clock set.
+#[test]
+fn an_offer_does_not_take_a_note_another_round_set_by_the_count_meanwhile() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let mut now = T0 + WEEK;
+    for n in 0..3 {
+        now = T0 + WEEK + n * DAY;
+        alice.net.set_now(Some(now));
+        round(&[&alice]);
+    }
+    let third = carriers(&alice, &bob).0;
+    lose(&addr, &relay, &bob, |_| true);
+    say(&bob, &alice, "b2", "still here");
+    // The other round, by a clock at which no offer is due yet.
+    let other = NetworkMessenger::new(alice.core.clone(), addr.clone(), 0, 2000);
+    other.set_now(Some(now));
+    let bobs = bob.pk.clone();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let done = ran.clone();
+    let bobs_net = NetworkMessenger::new(bob.core.clone(), addr.clone(), 0, 2000);
+    bobs_net.set_now(Some(now));
+    test_hooks::set_before_note_drop(move || {
+        assert!(bobs_net.sync_conversations().errors.is_empty());
+        assert_eq!(other.sync_conversations().accepted, 1, "Bob is heard");
+        assert_eq!(other.conversation(bobs).unwrap().note, NOTE_REKEY_OVERDUE);
+        done.set(true);
+    });
+    alice.net.set_now(Some(now + DAY));
+    round(&[&alice]);
+    assert!(ran.get());
+    let fourth = carriers(&alice, &bob).0;
+    assert!(fourth.len() == 1 && fourth != third, "the fourth offer");
+    assert!(!status(&alice, &bob, now + DAY).overdue, "Bob is silent since it");
+    assert_eq!(note(&alice, &bob), NOTE_REKEY_OVERDUE);
+    relay.stop();
+}
+
+/// A record of the conversation that cannot be read, so that its note cannot
+/// be dropped, is reported and does not keep the offer from being made.
+#[test]
+fn a_damaged_conversation_record_does_not_stop_the_offer() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = talking_at_t0(&addr);
+    let hex: String = bob.pk.iter().map(|x| format!("{x:02x}")).collect();
+    let record = format!("chat-meta:v1/{hex}");
+    alice.core.store.lock().unwrap().put(&record, &[0xff; 3]).unwrap();
+    alice.net.set_now(Some(T0 + WEEK));
+    let r = alice.sync();
+    assert!(r.errors.iter().any(|e| e.starts_with("renewing a session's keys")), "{:?}", r.errors);
+    assert_eq!(carriers(&alice, &bob).0.len(), 1);
     relay.stop();
 }
 

@@ -123,8 +123,9 @@ pub(crate) const PUBLISHED_NOT_YET: u64 = 0;
 /// (before 1970): it must not read as "not yet".
 pub(crate) const PUBLISHED_LONG_AGO: u64 = 1;
 /// How long a pair stays current after the relay first accepted it, and how
-/// long it then stays the previous one (tracker R-6): 7 days, the relay's
-/// envelope lifetime.
+/// long it then stays the previous one (tracker R-6): 7 days, the default
+/// envelope lifetime of a relay. (A relay's operator can set another,
+/// `--ttl-secs`; this period does not follow it.)
 pub(crate) const SIGNED_PREKEY_PERIOD_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Bit 0 of a record's flags: "a one-time prekey is present".

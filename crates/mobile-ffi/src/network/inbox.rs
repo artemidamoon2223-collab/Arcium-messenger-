@@ -700,7 +700,8 @@ impl NetworkMessenger {
     /// An answer leaves the outbox once the relay accepted it, so the contact
     /// sending a named message again may never have got it: it is noted
     /// again. A failure is reported and leaves the round going, the messages
-    /// noted and the waits as they were; so does an answer that was already
+    /// noted (but see [`Self::note_unplaced`]) and the waits as they were; so
+    /// does an answer that was already
     /// committed under the same id (the same messages in the same minute,
     /// after the clock was set back or in a new process), without a report:
     /// the next minute gives a new id. Notes of a session that is gone or
@@ -728,23 +729,26 @@ impl NetworkMessenger {
     }
 
     /// [`Self::commit_answers`] for one session, which `found` was found on.
-    fn answer_session(&self, handle: u64, kind: Answer, mut found: Vec<[u8; 32]>) -> Result<(), CoreError> {
-        let Some(origin) = self.core.session_origin(handle)? else {
-            self.noted.lock().expect("noted").remove(&(handle, kind));
-            return Ok(());
+    fn answer_session(&self, handle: u64, kind: Answer, found: Vec<[u8; 32]>) -> Result<(), CoreError> {
+        let origin = match self.core.session_origin(handle) {
+            Ok(Some(origin)) => origin,
+            Ok(None) => {
+                self.noted.lock().expect("noted").remove(&(handle, kind));
+                return Ok(());
+            }
+            Err(e) => {
+                self.note_unplaced(handle, kind, found);
+                return Err(e);
+            }
         };
         let mut ids: Vec<[u8; 32]> = {
             let mut noted = self.noted.lock().expect("noted");
             let of = noted.entry((handle, kind)).or_default();
-            if of.origin != origin {
-                *of = Noted { origin, ids: Vec::new() };
+            if of.origin.is_some_and(|noted_on| noted_on != origin) {
+                of.ids.clear();
             }
-            found.sort_unstable();
-            found.dedup();
-            let known: HashSet<[u8; 32]> = of.ids.iter().copied().collect();
-            found.retain(|id| !known.contains(id));
-            found.truncate(NOTED_PER_SESSION.saturating_sub(of.ids.len()));
-            of.ids.append(&mut found);
+            of.origin = Some(origin);
+            of.add(found);
             if of.ids.is_empty() {
                 noted.remove(&(handle, kind));
                 return Ok(());
@@ -766,6 +770,26 @@ impl NetworkMessenger {
             }
         }
         Ok(())
+    }
+
+    /// Notes what a round found on the session `handle` when it cannot be read
+    /// which session that is (`ArciumCore::session_origin` failed). Where
+    /// there are notes of this kind (also emptied ones, from an answer in the
+    /// round before), it goes under the session named there: if that is no
+    /// longer the one here, all of them are dropped once it can be read
+    /// again. Otherwise only messages
+    /// to receipt again are kept, for whichever session is here then: they
+    /// were accepted, so a receipt says nothing false on any.
+    /// A message beyond recall is not: another process may have replaced the
+    /// session, and on the new one a GONE could give up a message that can be
+    /// read there. The contact sends it again, and it is found again.
+    fn note_unplaced(&self, handle: u64, kind: Answer, found: Vec<[u8; 32]>) {
+        let mut noted = self.noted.lock().expect("noted");
+        match noted.get_mut(&(handle, kind)) {
+            Some(of) => of.add(found),
+            None if kind == Answer::Receipt => noted.entry((handle, kind)).or_default().add(found),
+            None => {}
+        }
     }
 
     /// Commits a GONE naming `ids`. Whether one is in the outbox now; not if
@@ -813,6 +837,13 @@ impl NetworkMessenger {
             self.again.lock().expect("again").values().map(Vec::len).sum(),
             noted.iter().filter(|((_, kind), _)| *kind == Answer::Receipt).map(of).sum(),
         )
+    }
+
+    /// Test aid: how many messages wait for an answer of `kind` on the session
+    /// `handle`.
+    #[cfg(test)]
+    pub(crate) fn answers_noted(&self, handle: u64, kind: Answer) -> usize {
+        self.noted.lock().expect("noted").get(&(handle, kind)).map_or(0, |of| of.ids.len())
     }
 
     pub(super) fn receipt(&self, handle: u64, id: &[u8; 32], round: u64) -> Result<SendResult, CoreError> {

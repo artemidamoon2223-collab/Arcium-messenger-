@@ -65,6 +65,14 @@ fn block_commits_at(path: &str) -> Connection {
     reader
 }
 
+/// Nothing on `d`'s store can be read or written while the returned
+/// connection holds its lock. `release` ends it.
+pub(super) fn block_reads(d: &Device) -> Connection {
+    let writer = Connection::open(&d.path).unwrap();
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    writer
+}
+
 pub(super) fn release(reader: Connection) {
     reader.execute_batch("ROLLBACK").unwrap();
 }

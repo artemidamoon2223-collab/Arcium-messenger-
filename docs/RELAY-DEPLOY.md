@@ -122,7 +122,9 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 ## 7. Backups and updates
 
 - The database (`relay.db`, with its `-wal` and `-shm` files) holds only
-  undelivered envelopes and bundles; losing it delays delivery (senders
+  undelivered envelopes, bundles, and for up to a day a short row for each
+  envelope delivered (its sender's key, size and time of arrival, not its
+  recipient or its bytes); losing it delays delivery (senders
   retransmit) but loses no message. A backup is optional.
 - When a phone deletes an envelope, or the relay drops one past its
   lifetime, its row in `relay.db` is overwritten and `relay.db-wal` is cut
@@ -175,7 +177,12 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
   /56 or a /48 is common) can still take all 1024 places, from 32 of its
   networks.
 - One sender's stored envelopes count at most 64 MiB (`--max-sender-bytes`):
-  each one its bytes and 2432 more. A phone past it is answered as if the
+  each one its bytes and 2432 more. One the recipient deleted goes on
+  counting until the relay's next daily mark, at a time of day of the
+  relay's own that is the same for every sender: otherwise a sender could
+  see when a recipient's phone came for its messages (tracker R-93). That is
+  about 24,900 short messages and receipts of one phone from one mark to the
+  next. A phone past it is answered as if the
   recipient's mailbox were full, keeps its texts and tries again later.
   If you lower `--max-total-bytes` to 64 MiB or less, lower this with it,
   or one key can fill the relay.
@@ -279,7 +286,8 @@ What a longer lifetime means:
   purpose (section 8) holds it for the whole lifetime, not 7 days.
 - **Metadata stays longer.** While an envelope waits, the server's disk
   holds its recipient and sender keys, its size and the time it arrived
-  (section 1): with 30 days, up to 30 days instead of 7.
+  (section 1): with 30 days, up to 30 days instead of 7. The row left after
+  its delivery (section 7) goes at the next daily mark whatever the lifetime.
 - **A cancelled text can still arrive for the whole lifetime.** A text its
   sender cancels after the relay accepted it stays in the recipient's
   mailbox: only the recipient (and the server's operator) can delete it. If

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use relay::auth::RelayKeys;
 use relay::client::Connection;
-use relay::server::{serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, MAILBOX_COST, SENDER_COST};
+use relay::server::{serve, serve_v2, RelayConfig, BUNDLE_COST, ENVELOPE_COST, KEPT_COST, MAILBOX_COST, SENDER_COST};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 /// The system allocator, counting the bytes in use and, for each block, the
@@ -155,7 +155,8 @@ fn bundles_taken_and_counted(owners: usize, kept: usize, len: usize) -> (usize, 
 /// The memory a V2 relay holds after `senders` senders, each on a
 /// connection of its own, sent the smallest envelope to their own key, and
 /// each deleted it again once `kept` more had sent theirs (so `kept` are
-/// stored throughout, of ever new senders); and what the relay counts.
+/// stored throughout, of ever new senders); and what the relay counts, the
+/// room it keeps for the deleted ones included.
 fn senders_taken_and_counted(senders: usize, kept: usize) -> (usize, usize) {
     let keys = RelayKeys::generate().unwrap();
     let config = RelayConfig {
@@ -204,7 +205,35 @@ fn senders_taken_and_counted(senders: usize, kept: usize) -> (usize, usize) {
     std::thread::sleep(Duration::from_millis(500));
     let taken = (IN_USE.load(Ordering::Relaxed) - before).max(0) as usize;
     relay.stop();
-    (taken, kept * (MAILBOX_COST + SMALLEST + ENVELOPE_COST + SENDER_COST))
+    let stored = kept * (MAILBOX_COST + SMALLEST + ENVELOPE_COST + SENDER_COST);
+    (taken, stored + (senders - kept) * (KEPT_COST + SENDER_COST))
+}
+
+/// The memory a V2 relay holds for the room it keeps after one sender sent
+/// `sent` small envelopes to its own key and deleted each; and what the
+/// relay counts.
+fn kept_room_taken_and_counted(sent: usize) -> (usize, usize) {
+    let keys = RelayKeys::generate().unwrap();
+    let relay = serve_v2(TcpListener::bind("127.0.0.1:0").unwrap(), RelayConfig::default(), &keys).unwrap();
+    let addr = keys.address("127.0.0.1", relay.addr().port()).unwrap();
+    let sk = StaticSecret::from([0x40; 32]);
+    let pk = PublicKey::from(&sk).to_bytes();
+    let mut c = Connection::connect_v2(&addr, Duration::from_secs(10)).unwrap();
+    c.authenticate(pk, |auth_pk, out| *out = sk.diffie_hellman(&PublicKey::from(*auth_pk)).to_bytes())
+        .unwrap();
+    let send_and_delete = |c: &mut Connection, i: usize| {
+        c.send(pk, [&[0; 5][..], &pk, &(i as u64).to_le_bytes()].concat()).unwrap();
+        let seqs = relay.stored(&pk).iter().map(|(seq, _)| *seq).collect();
+        c.delete(pk, seqs).unwrap();
+    };
+    send_and_delete(&mut c, sent);
+    let before = IN_USE.load(Ordering::Relaxed);
+    for i in 0..sent {
+        send_and_delete(&mut c, i);
+    }
+    let taken = (IN_USE.load(Ordering::Relaxed) - before).max(0) as usize;
+    relay.stop();
+    (taken, sent * KEPT_COST)
 }
 
 /// One test, so that nothing else runs in the process while it counts. The
@@ -258,4 +287,9 @@ fn stored_envelopes_take_no_more_memory_than_the_cap_counts() {
         println!("{what}: {taken} bytes taken, {counted} counted");
         assert!(taken <= counted, "{what}: {taken} bytes taken, {counted} counted");
     }
+    // The room kept for deleted envelopes, by itself.
+    let (taken, counted) = kept_room_taken_and_counted(4000);
+    println!("room kept for 4000: {taken} bytes taken, {counted} counted");
+    assert!(taken <= counted, "room kept: {taken} bytes taken, {counted} counted");
+    assert!(counted <= 8 * taken, "room kept: {taken} bytes taken, {counted} counted");
 }

@@ -259,16 +259,21 @@ there, and so when the owner's rounds ran. What still shows:
 
 - FULL: a full mailbox answers new bytes FULL and stored bytes OK, so a
   sender who fills the mailbox still learns when the owner deletes (above).
-- FULL from a sender's own cap (Retention, below), a second way to the
-  same knowledge that needs no full mailbox: a stranger leaves one envelope
-  with the owner, fills the rest of its own cap with envelopes to a key of
-  its own, and then sends itself new bytes from time to time; the answer
-  is FULL until the owner's round deletes that one envelope, and OK after
-  it. Shown in the review of this change against the relay's request
-  handler. It tells the stranger when the owner deleted the stranger's own
-  envelope, exactly, without sending the owner anything more; nothing
-  about anyone else's envelopes. Closing it would mean giving a sender its
-  room back late or in coarse steps; not done.
+- FULL from a sender's own cap (Retention, below) shows, to within a day,
+  when the owner deleted a stranger's envelope (tracker R-93). A stranger
+  leaves one envelope with the owner, fills the rest of its own cap with
+  envelopes to a key of its own, and then sends itself new bytes from time
+  to time. The relay gives the room of a deleted envelope back only at its
+  next daily mark, the same moment for every sender (Retention, below), so
+  the answer stays FULL until then: it tells between which two marks the
+  owner deleted it, and so on which days the owner's device was there, but
+  not when, however many envelopes or keys the stranger uses. Sending the
+  envelope itself again is answered OK all that time, deleted or not. Before
+  this the answer changed at the moment of the DELETE. Nothing is shown
+  about anyone else's envelopes. Not closed by it: the ways above and below
+  that need no cap of a sender's own, and the relay-wide cap, under which a
+  DELETE still makes room at once: whoever has filled the whole relay (with
+  sixteen keys or more) sees that somebody deleted something.
 - Answer time, to the extent measured: release build, loopback TCP, a
   4-vCPU Linux VM, envelopes alike but for their last bytes, `relay` tests
   `send_answer_times_still_stored_versus_deleted` and
@@ -508,7 +513,8 @@ section 9), or the relay stops without `--db` (with it, the
 mailbox survives restarts; ages are computed from the host's wall clock at
 load, so the host needs a correct clock). For that, the database keeps with
 each envelope the host's wall-clock time, in milliseconds, at which the
-relay accepted it (`stored_at_ms`), until the envelope's row is deleted. No
+relay accepted it (`stored_at_ms`), until the envelope's row is deleted (on
+V2, in the row of its kept room for up to a day more, below). No
 client is sent it (the numbers in FETCH results come from the monotonic
 clock, above), but whoever reads the file learns when each envelope still
 stored arrived, by the wall clock. A mailbox holds at most 4096
@@ -529,8 +535,39 @@ whatever recipients it sends to; whoever makes sixteen keys still fills it
 (a key costs nothing). The two caps are set apart: a relay whose
 `--max-total-bytes` is lowered to 64 MiB or less needs `--max-sender-bytes`
 lowered with it, or one key fills it again. A device at its own cap is
-refused for every contact, its receipts included, until recipients delete
-or its envelopes expire. A SEND
+refused for every contact, its receipts included, until the daily mark
+after recipients deleted some, or until its envelopes expire.
+
+The room of an envelope the recipient deleted goes on counting for its sender
+until the relay's next daily mark (`ROOM_PERIOD`, 24 hours; `State::kept`),
+or until the envelope would have expired, if that is sooner (tracker R-93).
+The mark is the same for every sender: marks of their own would let many keys
+narrow the time down, and a random delay would average out over many
+envelopes. It lies at a random distance from midnight UTC, drawn once for a
+database (once for each start without one), so that the moment room comes
+back does not show the host's wall clock. The marks do not move at a restart,
+and a restart gives nothing back; a wall clock set across a mark counts as a
+mark. So a sender may send, in what is stored and what was deleted since the
+last mark together, 64 MiB: about 24,900 envelopes of 256 bytes (texts of up
+to 135 bytes, and receipts, one for each text received). Bytes sent again to
+the same recipient while their room is kept are stored in that room, with
+the time the envelope had at first, and count once: a device sends an
+envelope again until it is receipted, and an answer of FULL to it would show
+that it had been deleted. The room kept for one envelope counts 320 under the
+relay-wide cap (`KEPT_COST`), less than the envelope did, so a deletion still
+makes room there at once.
+
+With `--db`, the room kept is a row of the database (`kept_room`): the
+sender's key, the envelope's length, the time it was stored, the number of
+the period between two marks, and a hash of the recipient and the envelope.
+So whoever reads the file learns, for up to a day after a deletion and until
+the next request after the mark, that this key had sent an envelope of that
+length at that time, which the file did not hold before; not to whom, unless
+they also have the envelope, and not when it was deleted. The table is added
+when a relay of this build opens a database of an earlier one; an earlier
+build ignores it.
+
+A SEND
 beyond any of them is refused with FULL,
 never made room for by dropping an envelope younger than that lifetime. An older
 one is dropped when its mailbox is next sent to or fetched from, and from

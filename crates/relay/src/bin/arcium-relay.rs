@@ -28,7 +28,8 @@
 //! mailbox that holds one, and with `--keys` 448 for each sender that has
 //! one stored (default 1 GiB, at least 68416). `--max-sender-bytes N` caps,
 //! with `--keys`, what the stored envelopes of one sender count: each one's
-//! bytes and 2432 more (default 64 MiB, at least 67968). `--max-bundle-bytes
+//! bytes and 2432 more, also for up to a day after its recipient deleted it
+//! (default 64 MiB, at least 67968). `--max-bundle-bytes
 //! N` caps what all bundles together take: each one's bytes and 768 more
 //! (default 256 MiB, at least 2816); past it the bundles put longest ago are
 //! dropped.

@@ -77,6 +77,7 @@ transaction; if any precondition fails, nothing is written.
 | responder: first message authenticated | session gen 1, handle, inbox record (undelivered), the prekey record with a new one-time prekey and no previous signed prekey, provisional record deleted, `hsacc:` record written (option B) | session absent, handle absent, provisional record byte-identical to the one the session was derived from, inbox id absent, seen id absent, prekey record byte-identical to the one validated, `hsacc:` record byte-identical to the one read (or absent; one that could not be read is deleted first) |
 | handshake beside own session or an established one (4c) | provisional record only | session record byte-identical (SHA-256) to the one classified as this device's own initiator session with nothing received, or as one that has received from the peer, handle record naming the peer (read in the same transaction) |
 | send | session gen n+1, outbox record, send-id record | session is the record loaded (gen n, same SHA-256), outbox id absent, send-id absent |
+| send for several ids (`send_also_as`; the network layer's receipt for several messages) | as send, and a send-id record for each further id, all naming the one message | as send, and the send-id of each further id absent |
 | receive | session gen n+1, inbox record (undelivered); on the first message from the peer committed on the session, the peer's provisional record beside it deleted, and for this device's own initiator session the confirm hook's side writes (4c; the one-time prekey replaced, tracker R-6, option B) | session is the record loaded, inbox id absent, seen id absent; on that first message, that provisional record exactly the one read (or still absent if none was) and each record a side write was made from exactly as read |
 | acknowledge incoming | inbox record deleted, seen record written | inbox record present, else no-op (idempotent) |
 | acknowledge outgoing | outbox record deleted (send-id kept) | outbox record present, else no-op (idempotent) |
@@ -493,7 +494,11 @@ unreadable record (section 4). The rules of
 - In the same transaction, each pending outgoing message's `sendid:` record
   is rewritten as abandoned, as `abandon_outgoing` does. `send` and
   `prior_send` then report `Abandoned`, never `AlreadyAcknowledged`: only a
-  receipt acknowledges. For an outbox record that cannot be decoded, the
+  receipt acknowledges. (The exception: the further ids of one message
+  committed for several, `send_also_as`. The outbox record names only the
+  first, so the others read `AlreadyAcknowledged`. The network layer sends
+  only receipts that way, never a text, and there it means that the message
+  was receipted once, so a repeat of it is receipted again.) For an outbox record that cannot be decoded, the
   message id is taken from its key, and every `sendid:` record of the peer
   naming that id is rewritten as abandoned in the same transaction.
 - Each deleted `inbox:` record leaves a `seen:` record for its id (from its

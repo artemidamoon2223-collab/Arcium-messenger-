@@ -293,8 +293,8 @@ fn replayed_reordered_and_malformed_envelopes_advance_nothing_wrongly() {
     assert_eq!(r.dropped, 3, "{r:?}");
     assert_eq!(
         bob.generation_with(&alice),
-        gen + 3 + 3,
-        "3 messages and 3 receipts"
+        gen + 3 + 1,
+        "3 messages and one receipt"
     );
     let mut got = bob.texts(&alice);
     got.sort();

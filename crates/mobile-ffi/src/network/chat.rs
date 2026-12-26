@@ -2192,11 +2192,18 @@ impl NetworkMessenger {
         self.core.recover_if_unresolved(handle)?;
         let has_session = self.has_session_with(peer)?;
         if has_session {
-            // Received texts: into the history, then marked read.
+            // Received texts: into the history, then marked read. One
+            // whose receipt is not committed yet (a round commits it at its
+            // end, or later when the room for answers to the contact does
+            // not allow it: `commit_receipts`) is marked by a later call: in
+            // the inbox it is what a crash leaves of the receipt owed.
+            // Recording it again changes nothing.
             for (message_id, text) in self.pending_texts(peer)? {
                 self.record_incoming(peer, &message_id, text)?;
                 crash_point("chat_after_record");
-                self.mark_read(peer.to_vec(), message_id.to_vec())?;
+                if self.core.prior_send(peer, &client_id::receipt(&message_id, 0))?.is_some() {
+                    self.core.acknowledge_incoming(handle, message_id.to_vec())?;
+                }
             }
         }
         let pending: HashSet<Vec<u8>> = if has_session {

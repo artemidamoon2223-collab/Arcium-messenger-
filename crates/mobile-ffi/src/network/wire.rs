@@ -150,6 +150,25 @@ fn bucket(len: usize) -> Option<usize> {
     BUCKETS.into_iter().find(|&b| len <= b)
 }
 
+/// The length of the envelope of a receipt or a GONE that names `ids`
+/// messages (1 to [`MAX_RECEIPT_IDS`]).
+pub fn ids_envelope_len(ids: usize) -> usize {
+    bucket(MESSAGE_OVERHEAD + Prefix::None.len() + PAYLOAD_HEADER + 2 + 32 * ids).unwrap_or(LARGEST)
+}
+
+/// How many messages a receipt or a GONE names at most in an envelope of
+/// `len` bytes, itself at most [`MAX_RECEIPT_IDS`].
+pub fn ids_fitting(len: usize) -> usize {
+    (len.saturating_sub(MESSAGE_OVERHEAD + Prefix::None.len() + PAYLOAD_HEADER + 2) / 32).min(MAX_RECEIPT_IDS)
+}
+
+/// The length of the envelope of a carrier of a rekey answer.
+pub const ANSWER_CARRIER_ENVELOPE: usize = 2048;
+const _: () = assert!(
+    MESSAGE_OVERHEAD + Prefix::Answer.len() + PAYLOAD_HEADER <= ANSWER_CARRIER_ENVELOPE
+        && MESSAGE_OVERHEAD + Prefix::Answer.len() + PAYLOAD_HEADER > ANSWER_CARRIER_ENVELOPE / 2
+);
+
 /// Whether `len` is one of [`BUCKETS`].
 fn on_bucket(len: usize) -> bool {
     bucket(len) == Some(len)
@@ -473,8 +492,8 @@ pub mod client_id {
         [&[TEXT][..], app_id].concat()
     }
 
-    /// The receipt committed for `ids`, which the peer sent again, in the
-    /// round `round` > 0: as [`receipt`] with, in place of an id, the id
+    /// The receipt committed for `ids`: with `round` 0 the first for each of
+    /// them, with `round` > 0 one because the peer sent them again. As [`receipt`] with, in place of an id, the id
     /// itself if there is one, and otherwise the SHA-256 of them all.
     pub fn receipts(ids: &[[u8; 32]], round: u64) -> Vec<u8> {
         match ids {

@@ -523,7 +523,7 @@ impl NetworkMessenger {
 
     /// Applies every accepted message still in the inbox that the network
     /// layer, not the application, consumes.
-    pub(super) fn settle_inbox(&self, handle: u64, report: &mut SyncReport) -> Result<(), CoreError> {
+    pub(crate) fn settle_inbox(&self, handle: u64, report: &mut SyncReport) -> Result<(), CoreError> {
         for m in self.core.pending_committed(handle)? {
             self.settle(handle, &m.message_id, &m.plaintext, report)?;
         }
@@ -554,15 +554,20 @@ impl NetworkMessenger {
     ) -> Result<(), CoreError> {
         let id32: [u8; 32] = id.try_into().expect("32-byte id");
         match Payload::decode(plaintext) {
-            // Stays in the inbox for the application; the receipt is
-            // committed now, so it survives a crash before it is sent.
-            Some(Payload::Text(_)) => self.receipt(handle, &id32, 0).map(|_| ()),
+            // Stays in the inbox for the application. Its receipt is
+            // committed at the end of the round, with those of the other
+            // messages (`commit_receipts`); until then the inbox record is
+            // what a crash leaves of it, and the next round finds it there.
+            Some(Payload::Text(_)) => self.owe_receipt(handle, id32, Hold::Text).map(|_| ()),
+            // Stays in the inbox until its receipt is committed, for the
+            // same reason; it has one already after a crash between the
+            // two.
             Some(Payload::Open) => {
-                self.receipt(handle, &id32, 0)?;
-                crash_point("open_receipted");
-                self.core
-                    .acknowledge_incoming(handle, id.to_vec())
-                    .map(|_| ())
+                if self.owe_receipt(handle, id32, Hold::Open)? {
+                    crash_point("open_receipted");
+                    self.core.acknowledge_incoming(handle, id.to_vec())?;
+                }
+                Ok(())
             }
             // A rekey carrier (docs/PQ-REKEY-V3-DESIGN.md, section 4.3): the
             // ratchet applied its control block when it decrypted it; here
@@ -570,11 +575,11 @@ impl NetworkMessenger {
             // the contact's outbox. One without a control block changed
             // nothing and is answered the same.
             Some(Payload::Rekey) => {
-                self.receipt(handle, &id32, 0)?;
-                crash_point("rekey_receipted");
-                self.core
-                    .acknowledge_incoming(handle, id.to_vec())
-                    .map(|_| ())
+                if self.owe_receipt(handle, id32, Hold::Rekey)? {
+                    crash_point("rekey_receipted");
+                    self.core.acknowledge_incoming(handle, id.to_vec())?;
+                }
+                Ok(())
             }
             Some(Payload::Receipt(ids)) => {
                 for acked in ids {
@@ -620,6 +625,142 @@ impl NetworkMessenger {
                     .acknowledge_incoming(handle, id.to_vec())
                     .map(|_| ())
             }
+        }
+    }
+
+    /// Whether the message `id`, accepted on the session `handle`, has its
+    /// receipt committed. If not, it is noted for [`Self::commit_receipts`]
+    /// (`owed`).
+    fn owe_receipt(&self, handle: u64, id: [u8; 32], hold: Hold) -> Result<bool, CoreError> {
+        let Some(peer) = self.core.session_peer(handle)? else {
+            return Err(CoreError::NoSession { session_id: handle });
+        };
+        if self.core.prior_send(&peer, &client_id::receipt(&id, 0))?.is_some() {
+            return Ok(true);
+        }
+        let mut owed = self.owed.lock().expect("owed");
+        let of = owed.entry(handle).or_default();
+        if of.known.insert(id) {
+            of.ids.push((id, hold));
+        }
+        Ok(false)
+    }
+
+    /// Commits the receipts of the messages this round accepted or found in
+    /// the inbox without one (`owed`): for each session one receipt that
+    /// names them all, up to [`wire::MAX_RECEIPT_IDS`] in one, OPENs and
+    /// rekey carriers first (a session's start and its rekey wait for
+    /// theirs), then texts, each in the order found.
+    ///
+    /// Each receipt is an envelope that counts for this device under the
+    /// relay's cap for one sender until up to two of its daily marks after
+    /// the contact deleted it, and the contact decides how many it draws
+    /// (tracker R-97). So a receipt that names fewer than
+    /// [`wire::MAX_RECEIPT_IDS`] messages is committed only while the room
+    /// for answers to the contact allows it ([`Self::answer_ids`]), and
+    /// takes from it. What it does not allow stays in the inbox without a
+    /// receipt: the next rounds find it there, and commit one receipt for
+    /// all of it once the room has grown, or once
+    /// [`wire::MAX_RECEIPT_IDS`] wait. Their sender, still without a
+    /// receipt, sends its messages again meanwhile, which are read as
+    /// duplicates and not answered.
+    ///
+    /// Run at the start of a round for what the inbox holds, and at its end.
+    /// What gets no receipt stays noted between the two, so that it goes with
+    /// what the round accepts, and no answer to a repeat takes the room it
+    /// waits for (`answer_session`).
+    ///
+    /// A failure is reported and leaves the round going: the messages are in
+    /// the inbox, and the next round finds them.
+    pub(crate) fn commit_receipts(&self, report: &mut SyncReport) {
+        let owed = std::mem::take(&mut *self.owed.lock().expect("owed"));
+        let mut handles: Vec<u64> = owed.keys().copied().collect();
+        handles.sort_unstable();
+        for handle in handles {
+            match self.receipt_session(handle, &owed[&handle].ids) {
+                Ok(left) if left.is_empty() => {}
+                Ok(left) => {
+                    let known = left.iter().map(|(id, _)| *id).collect();
+                    self.owed.lock().expect("owed").insert(handle, Owed { ids: left, known });
+                }
+                Err(e) => report.errors.push(format!("receipting messages: {e}")),
+            }
+        }
+    }
+
+    /// [`Self::commit_receipts`] for one session, which `owed` was found on.
+    /// Returns what got no receipt.
+    fn receipt_session(
+        &self,
+        handle: u64,
+        owed: &[([u8; 32], Hold)],
+    ) -> Result<Vec<([u8; 32], Hold)>, CoreError> {
+        let Some(peer) = self.core.session_peer(handle)? else {
+            return Ok(Vec::new());
+        };
+        let mut owed = owed.to_vec();
+        // Stable: within texts, and within the rest, the order found.
+        owed.sort_by_key(|(_, hold)| *hold == Hold::Text);
+        let mut left = owed.as_slice();
+        while !left.is_empty() {
+            let free = left.len() >= wire::MAX_RECEIPT_IDS;
+            let count = if free {
+                wire::MAX_RECEIPT_IDS
+            } else {
+                self.answer_ids(handle, left.len(), 0)
+            };
+            if count == 0 {
+                break;
+            }
+            let (named, rest) = left.split_at(count);
+            // One receipted since it was noted (`mark_read`, or another
+            // instance on this store) is left out: naming it again would
+            // refuse the whole receipt.
+            let mut ids: Vec<[u8; 32]> = Vec::with_capacity(count);
+            for (id, _) in named {
+                if self.core.prior_send(&peer, &client_id::receipt(id, 0))?.is_none() {
+                    ids.push(*id);
+                }
+            }
+            if !ids.is_empty() {
+                self.receipts(handle, &ids)?;
+                if !free {
+                    self.spend_room(handle, relay_charge(wire::ids_envelope_len(ids.len())));
+                }
+            }
+            for (id, hold) in named {
+                match hold {
+                    Hold::Text => continue,
+                    Hold::Open => crash_point("open_receipted"),
+                    Hold::Rekey => crash_point("rekey_receipted"),
+                }
+                self.core.acknowledge_incoming(handle, id.to_vec())?;
+            }
+            left = rest;
+        }
+        Ok(left.to_vec())
+    }
+
+    /// Commits the first receipt for `ids`, none of which has one: for one
+    /// message as [`Self::receipt`] does; for several, one message found
+    /// again under the receipt id of each (`ArciumCore::send_committed_also`),
+    /// so that each reads as receipted wherever that is asked
+    /// (`owe_receipt`, `receipt_again`, `mark_read`). Its own id is made of
+    /// all of them.
+    fn receipts(&self, handle: u64, ids: &[[u8; 32]]) -> Result<(), CoreError> {
+        if let [id] = ids {
+            return self.receipt(handle, id, 0).map(|_| ());
+        }
+        let payload = Payload::Receipt(ids.to_vec()).encode()?;
+        let also: Vec<Vec<u8>> = ids.iter().map(|id| client_id::receipt(id, 0)).collect();
+        match self.core.send_committed_also(handle, &client_id::receipts(ids, 0), &also, &payload)? {
+            SendResult::Sent { .. } => Ok(()),
+            // Another instance on this store committed the receipt for the
+            // same messages since they were checked: the next round finds
+            // that they have one.
+            _ => Err(CoreError::Storage {
+                msg: "a receipt for these messages was committed before".into(),
+            }),
         }
     }
 
@@ -669,7 +810,7 @@ impl NetworkMessenger {
     /// answer at once). A receipt or a GONE does not count: it can itself be
     /// an answer to a repeat, and two devices whose old messages a relay
     /// repeats would keep each other's waits short for ever.
-    pub(super) fn contact_heard(&self, handle: u64, plaintext: &[u8]) {
+    pub(crate) fn contact_heard(&self, handle: u64, plaintext: &[u8]) {
         if !matches!(
             Payload::decode(plaintext),
             Some(Payload::Text(_) | Payload::Open | Payload::Rekey)
@@ -758,12 +899,26 @@ impl NetworkMessenger {
         if !self.answer_due(handle, kind, origin) {
             return Ok(());
         }
+        // Within the room for answers to the contact (tracker R-97): what it
+        // does not allow now stays noted, as while a wait runs. Not while a
+        // first receipt waits for that room (`commit_receipts`): answers to
+        // repeats, which are smaller, would take it as it grows, and whoever
+        // repeats old messages could keep the receipt back.
+        // And some room is always left for the first receipts to come.
+        if self.owed.lock().expect("owed").contains_key(&handle) {
+            return Ok(());
+        }
+        ids.truncate(self.answer_ids(handle, ids.len(), ANSWER_ROOM_FOR_RECEIPTS));
+        if ids.is_empty() {
+            return Ok(());
+        }
         ids.sort_unstable();
         let committed = match kind {
             Answer::Gone => self.name_gone(handle, &ids)?,
             Answer::Receipt => self.receipts_again(handle, &ids)?,
         };
         if committed {
+            self.spend_room(handle, relay_charge(wire::ids_envelope_len(ids.len())));
             self.note_answer(handle, kind, origin);
             if let Some(of) = self.noted.lock().expect("noted").get_mut(&(handle, kind)) {
                 of.ids.retain(|id| ids.binary_search(id).is_err());
@@ -860,9 +1015,8 @@ impl NetworkMessenger {
     /// ([`Self::commit_answers`]).
     ///
     /// Only a message that was answered when it was accepted is answered
-    /// again: a text, an OPEN or a rekey carrier, whose receipt `settle`
-    /// committed under
-    /// `client_id::receipt(id, 0)`. A receipt, or a payload this build does
+    /// again: a text, an OPEN or a rekey carrier, whose receipt
+    /// `commit_receipts` committed, found under `client_id::receipt(id, 0)`. A receipt, or a payload this build does
     /// not know, was never answered, so its duplicate is not either: a
     /// replayed receipt changes nothing (docs/NET-MESSAGING.md, section 5).
     /// Send-id records are never deleted, so the check holds for messages

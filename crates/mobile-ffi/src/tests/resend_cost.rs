@@ -427,7 +427,9 @@ fn a_dialogue_with_every_round_past_the_wait_stores_each_message_once() {
     }
     let messages = 2 * EACH_WAY;
     const CARRIERS: u32 = 2;
-    let least = 2 * (messages + CARRIERS);
+    // A carrier arrives in the round its sender's text or answer does: one
+    // receipt names both.
+    let least = 2 * messages + CARRIERS;
     eprintln!(
         "dialogue of {messages} texts, wait 0: {cost:?}; requests {}, stored {}, least {least}; closing rounds {closing}; epochs {} {}",
         cost.requests(),
@@ -452,7 +454,7 @@ fn a_dialogue_with_every_round_past_the_wait_stores_each_message_once() {
                 again: 0,
             },
             receipts: Sends {
-                first: messages + CARRIERS,
+                first: messages,
                 same_round: 0,
                 again: 0,
             },

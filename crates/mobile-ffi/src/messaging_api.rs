@@ -358,6 +358,25 @@ impl ArciumCore {
         Ok(send_result(outcome))
     }
 
+    /// [`send_committed`](Self::send_committed) for one message that stands
+    /// for several logical ones, `client_message_id` and each of `also`
+    /// (`Messenger::send_also_as`): the network layer's receipt for several
+    /// messages, found again under the receipt id of each.
+    pub(crate) fn send_committed_also(
+        &self,
+        session_id: u64,
+        client_message_id: &[u8],
+        also: &[Vec<u8>],
+        plaintext: &Zeroizing<Vec<u8>>,
+    ) -> Result<SendResult, CoreError> {
+        let our = self.our_identity_pk()?;
+        let (mut store, mut messenger) = self.lock()?;
+        let outcome = messenger
+            .send_also_as(&mut store, our, session_id, client_message_id, also, plaintext)
+            .map_err(|e| CoreError::messaging(session_id, e))?;
+        Ok(send_result(outcome))
+    }
+
     /// Runs [`recover_session`](Self::recover_session) if a commit on
     /// `session_id` left it unresolved, and nothing otherwise (no store or
     /// identity read). The network layer calls it before it sends on a

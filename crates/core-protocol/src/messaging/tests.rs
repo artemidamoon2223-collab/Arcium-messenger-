@@ -162,6 +162,100 @@ fn accepted(r: Received) -> IncomingMessage {
 
 // ── Outbox and inbox ──────────────────────────────────────────────────────
 
+/// One message for several logical ones: one ratchet step, a send-id record
+/// for each id, all telling what became of that message; and nothing at all
+/// when one of the ids was sent before, or the ids are not valid.
+#[test]
+fn a_message_sent_for_several_ids_is_found_under_each() {
+    let mut p = memory_peers();
+    let also = [b"b".to_vec(), b"c".to_vec()];
+    let send = |p: &mut Peers, id: &[u8], also: &[Vec<u8>]| {
+        p.am.send_also_as(&mut p.a, p.alice_pk, ALICE_HANDLE, id, also, b"for three")
+    };
+    let sent = new_message(send(&mut p, b"a", &also).unwrap());
+    assert_eq!(generation(&mut p.a, p.alice_pk, ALICE_HANDLE), 1);
+    let bob = p.bob_pk;
+    let prior = |p: &mut Peers, id: &[u8]| p.am.prior_send(&mut p.a, &bob, id).unwrap();
+    for id in [b"a", b"b", b"c"] {
+        assert_eq!(prior(&mut p, id), Some(SendOutcome::AlreadyPending(sent.clone())));
+    }
+    // Again under the first id, or alone under another: nothing new.
+    for (id, also) in [(b"a", &also[..]), (b"b", &[])] {
+        assert_eq!(send(&mut p, id, also).unwrap(), SendOutcome::AlreadyPending(sent.clone()));
+    }
+    assert_eq!(p.am.pending_outgoing(&p.a, ALICE_HANDLE).unwrap(), vec![sent.clone()]);
+
+    // An id among `also` that was sent before: refused whole.
+    let taken = send(&mut p, b"d", &[b"e".to_vec(), b"c".to_vec()]);
+    assert!(matches!(taken, Err(MessagingError::Conflict(_))), "{taken:?}");
+    for bad in [vec![b"f".to_vec()], vec![b"g".to_vec(), b"g".to_vec()], vec![Vec::new()], vec![vec![1; 65]]] {
+        let r = send(&mut p, b"f", &bad);
+        assert!(matches!(r, Err(MessagingError::InvalidClientMessageId)), "{bad:?}: {r:?}");
+    }
+    for id in [b"d", b"e", b"f", b"g"] {
+        assert_eq!(prior(&mut p, id), None);
+    }
+    assert_eq!(generation(&mut p.a, p.alice_pk, ALICE_HANDLE), 1, "no ratchet step");
+
+    assert!(p.am.acknowledge_outgoing(&mut p.a, ALICE_HANDLE, &sent.message_id).unwrap());
+    for id in [b"a", b"b", b"c"] {
+        assert_eq!(
+            prior(&mut p, id),
+            Some(SendOutcome::AlreadyAcknowledged { message_id: sent.message_id })
+        );
+    }
+    assert_eq!(*accepted(p.bob_receives(&sent.wire).unwrap()).plaintext, b"for three");
+}
+
+/// The records of all the ids stand or fall with the message when the
+/// commit's outcome is unknown, and a repeat of the call after recovery
+/// commits nothing twice.
+#[test]
+fn a_message_for_several_ids_with_an_unknown_outcome_has_all_records_or_none() {
+    for fault in [CommitFault::UnknownStored, CommitFault::UnknownLost] {
+        let mut p = memory_peers();
+        let bob = p.bob_pk;
+        let also = [b"b".to_vec(), b"c".to_vec()];
+        test_hooks::inject(fault);
+        let r = p.am.send_also_as(&mut p.a, p.alice_pk, ALICE_HANDLE, b"a", &also, b"x");
+        assert!(matches!(r, Err(MessagingError::OutcomeUnknown { .. })), "{r:?}");
+        let stored = matches!(fault, CommitFault::UnknownStored);
+        let recovery = p.am.recover(&mut p.a, p.alice_pk, ALICE_HANDLE).unwrap().unwrap();
+        assert_eq!(recovery.artifact_committed, stored);
+        for id in [b"a", b"b", b"c"] {
+            assert_eq!(p.am.prior_send(&mut p.a, &bob, id).unwrap().is_some(), stored);
+        }
+        let again = p.am.send_also_as(&mut p.a, p.alice_pk, ALICE_HANDLE, b"a", &also, b"x").unwrap();
+        assert_eq!(matches!(again, SendOutcome::AlreadyPending(_)), stored, "{again:?}");
+        assert_eq!(generation(&mut p.a, p.alice_pk, ALICE_HANDLE), 1, "one ratchet step in all");
+    }
+}
+
+/// Given up (abandoned, or the peer forgotten), such a message reads
+/// abandoned under its own id and acknowledged under the further ones, as
+/// `send_also_as` says: the outbox record names only the first.
+#[test]
+fn a_message_for_several_ids_given_up_reads_abandoned_under_its_own() {
+    for forget in [false, true] {
+        let mut p = memory_peers();
+        let bob = p.bob_pk;
+        let sent = new_message(
+            p.am.send_also_as(&mut p.a, p.alice_pk, ALICE_HANDLE, b"a", &[b"b".to_vec()], b"x").unwrap(),
+        );
+        if forget {
+            p.am.forget_peer(&mut p.a, ALICE_HANDLE, &bob, &[]).unwrap();
+        } else {
+            assert!(p.am.abandon_outgoing(&mut p.a, ALICE_HANDLE, &sent.message_id).unwrap());
+        }
+        let message_id = sent.message_id;
+        assert_eq!(p.am.prior_send(&mut p.a, &bob, b"a").unwrap(), Some(SendOutcome::Abandoned { message_id }));
+        assert_eq!(
+            p.am.prior_send(&mut p.a, &bob, b"b").unwrap(),
+            Some(SendOutcome::AlreadyAcknowledged { message_id })
+        );
+    }
+}
+
 #[test]
 fn a_send_is_committed_with_its_outbox_record_and_returned_unchanged() {
     let mut p = memory_peers();

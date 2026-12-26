@@ -139,7 +139,7 @@ fn a_gap_of_more_than_max_skip_in_one_chain_is_crossed() {
 #[cfg(unix)]
 #[test]
 fn a_recipient_killed_in_the_far_pass_keeps_the_message_and_confirms_it() {
-    for point in ["after_accept", "after_settle"] {
+    for point in ["after_accept", "after_settle", "after_receipts"] {
         let relay = start_relay();
         let addr = relay.addr().to_string();
         let (alice, bob) = connected(&addr);
@@ -173,9 +173,10 @@ fn a_recipient_killed_in_the_far_pass_keeps_the_message_and_confirms_it() {
             stored_messages(&relay, &bob).is_empty(),
             "{point}: the round did not reach its last publish"
         );
-        // The receipt tells the two points apart.
+        // The receipt tells the points apart: the round commits it at its
+        // end, and until then the inbox holds what it is owed for.
         let receipts = alice.core.pending_outgoing(to_bob).unwrap();
-        if point == "after_accept" {
+        if point != "after_receipts" {
             assert!(receipts.is_empty(), "{point}: no receipt yet: {}", receipts.len());
         } else {
             assert_eq!(receipts.len(), 1, "{point}: the receipt is committed, not sent");

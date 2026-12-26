@@ -1757,6 +1757,7 @@ mod dead_end;
 mod shared_handle;
 mod contact_cost;
 mod repeats;
+mod answer_room;
 // Kills child processes by abort(): Unix only, as `network_crash`.
 #[cfg(unix)]
 mod soak;

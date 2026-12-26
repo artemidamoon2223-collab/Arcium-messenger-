@@ -57,7 +57,7 @@ fn delivered(addr: &str) -> (Device, Device, Vec<u8>) {
     (alice, bob, env)
 }
 
-/// The relay loses the receipts of 300 texts. Alice sends the texts again;
+/// The relay loses the two receipts of 300 texts. Alice sends the texts again;
 /// Bob answers the round with one receipt for 256 of them, which delivers
 /// them, and a minute later with one for the other 44.
 #[test]
@@ -77,7 +77,7 @@ fn one_receipt_answers_all_messages_that_arrived_again() {
     let key: [u8; 32] = alice.pk.as_slice().try_into().unwrap();
     let mut conn = relay::client::Connection::connect(&addr, std::time::Duration::from_secs(2)).unwrap();
     let lost: Vec<u64> = relay.stored(&key).into_iter().map(|(seq, _)| seq).collect();
-    assert!(lost.len() >= 300, "the receipts");
+    assert_eq!(lost.len(), 3, "one receipt for 256 texts, one for 44, and Bob's rekey offer");
     conn.delete(key, lost).unwrap();
     assert_eq!(alice.undelivered(&bob), 300);
 

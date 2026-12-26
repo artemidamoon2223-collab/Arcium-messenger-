@@ -162,6 +162,13 @@ pub fn ids_fitting(len: usize) -> usize {
     (len.saturating_sub(MESSAGE_OVERHEAD + Prefix::None.len() + PAYLOAD_HEADER + 2) / 32).min(MAX_RECEIPT_IDS)
 }
 
+/// The length of the envelope of a handshake.
+pub const HANDSHAKE_ENVELOPE: usize = 2048;
+const _: () = assert!(
+    ENVELOPE_HEADER + crate::INITIATOR_HANDSHAKE_LEN <= HANDSHAKE_ENVELOPE
+        && ENVELOPE_HEADER + crate::INITIATOR_HANDSHAKE_LEN > HANDSHAKE_ENVELOPE / 2
+);
+
 /// The length of the envelope of a carrier of a rekey answer.
 pub const ANSWER_CARRIER_ENVELOPE: usize = 2048;
 const _: () = assert!(

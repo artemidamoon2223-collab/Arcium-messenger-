@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-25 UTC (after D-533), by session 1.44 (013Fd9w3e7zPbhybzq2g6ssw); open PRs: #419 (draft, R-97)
+Updated: 2026-12-26 UTC (after D-534), by session 1.44 (013Fd9w3e7zPbhybzq2g6ssw); open PRs: a tracker PR for #419 to come
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-534.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-535.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `0b93c090892e8e4e750ab3da4b2735e3316cb1e7` (merge of PR #418, D-532; earlier merges: `decisions.md`)
+- `main` = `03eba913b3cc93835c9d69760f0642e118bc459d` (merge of PR #419, D-534; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.44 (D-533): R-97, draft PR #419, rung 4. Next: Arcium 2 on «Проверка 419», merge on «Мерж 419», then a tracker PR (R-97 PARTIAL). Open for the Owner: the handshake-refusal way of R-97, not fixed (D-533).
+- Session 1.44 (D-533, D-534): R-97, #419 merged; next its tracker PR (R-97 PARTIAL, new R-98). On the Owner's word, before a relay is deployed: R-98, a contact that refuses every handshake (rung 4, Arcium 2).
 - Session 1.43 (D-530..D-532): done, R-93 PARTIAL (#417, #418 merged).
 - Session 1.42 (D-529): done, skills and CLAUDE.md in line with the code: #415, #416 merged. For the Owner's decision: П1–П4 (D-529).
 - Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.

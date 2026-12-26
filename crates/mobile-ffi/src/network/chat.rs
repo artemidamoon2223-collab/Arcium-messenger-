@@ -697,6 +697,12 @@ pub(super) fn set_flag(
 /// ([`FLAG_ACCEPT_ONLY`], beside a session of our own only if a conflict
 /// resolution was cut off); a later round would skip such a contact, so a
 /// start left to it ends that wait.
+///
+/// The same when the room for answers to the contact does not allow a start
+/// (`NetworkMessenger::room_to_start`; tracker R-98): a contact that refuses
+/// every handshake would otherwise draw a new handshake and OPEN in every
+/// round, each of which counts for this device on the relay. The refused
+/// session is given up at once all the same; the start waits for the room.
 pub(super) fn restart_after_refusal(
     messenger: &NetworkMessenger,
     peer: &[u8; 32],
@@ -705,7 +711,7 @@ pub(super) fn restart_after_refusal(
 ) -> Result<(), CoreError> {
     messenger.retire_unconfirmed_session(peer, "refusal")?;
     crash_point("refusal_after_remove");
-    if !budget.left() {
+    if !messenger.room_to_start(peer) || !budget.left() {
         messenger.update_meta(peer, |m| {
             m.flags = (m.flags & !(FLAG_CONFLICT | FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT)) | FLAG_RESTART;
         })?;
@@ -713,6 +719,9 @@ pub(super) fn restart_after_refusal(
     }
     messenger.update_meta(peer, |m| m.flags &= !FLAG_CONFLICT)?;
     let started = messenger.start_session(peer.to_vec());
+    if started.is_ok() {
+        messenger.spend_room_to_start(peer);
+    }
     crash_point("refusal_after_restart");
     match started {
         Ok(()) | Err(CoreError::SessionAlreadyExists { .. }) => Ok(()),
@@ -1551,12 +1560,15 @@ impl NetworkMessenger {
             if (refresh.waiting == 0 && flags & FLAG_RESTART == 0) || flags & FLAG_ACCEPT_ONLY != 0 {
                 continue;
             }
-            // Past the round's budget, the start waits for the next round.
-            if !budget.left() {
+            // Without room for it (`room_to_start`; tracker R-98), the start
+            // waits for a round that finds some: queued texts stay queued.
+            // Past the round's budget, it waits for the next round.
+            if !self.room_to_start(peer) || !budget.left() {
                 continue;
             }
             match self.start_session(peer.to_vec()) {
                 Ok(()) => {
+                    self.spend_room_to_start(peer);
                     started = true;
                     #[cfg(test)]
                     test_hooks::after_start();

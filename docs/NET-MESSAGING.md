@@ -207,8 +207,9 @@ UNAUTHORIZED (`protocol.rs`, `auth.rs`, `tls.rs`):
   it sends goes out on a connection authenticated as its sender;
   `start_session` (GET_BUNDLE only) makes none. A `sync` can open a second
   connection all the same: when it accepts a contact's refusal (section 6),
-  it starts the new session at once while the round's budget lasts
-  (`restart_after_refusal`; past it, a later round does), and that
+  it starts the new session at once while the round's budget lasts and the
+  contact's room for answers allows it (`restart_after_refusal`; section 5;
+  otherwise a later round does), and that
   `start_session` opens a connection of its own, without AUTH, for the one
   GET_BUNDLE, while the round's connection stays open; one more per refusal
   accepted in the round. No envelope goes out on it. The DH is `ArciumCore::identity_dh`, which

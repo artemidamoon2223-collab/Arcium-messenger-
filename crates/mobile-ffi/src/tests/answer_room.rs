@@ -634,11 +634,53 @@ fn a_refusal_without_room_gives_the_session_up_and_holds_nobody_else() {
     alice.net.sync_conversations();
     refuse(&addr, &alice, &bob);
     alice.net.set_answer_room(handle(&bob), 0);
+    // As a conflict resolution cut off by a crash leaves it: a wait for
+    // Bob's session, which would hold every later start back.
+    const ACCEPT_ONLY_AND_SWITCH_WAIT: u8 = 4 | 128;
+    alice.net.set_flags_for_test(&bob.pk, ACCEPT_ONLY_AND_SWITCH_WAIT);
     alice.net.chat_send(carol.pk.clone(), b"c".to_vec(), "hello".into()).unwrap();
     let r = alice.net.sync_conversations();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert!(!alice.core.has_session(handle(&bob)).unwrap(), "given up");
     assert!(own_start(&alice, &carol).is_some(), "Carol's was started");
     assert_eq!(alice.net.answer_room(handle(&bob)), 0);
+    // The start is asked for in the store, so it comes with no text queued:
+    // the one there was went with the refused session.
+    alice.net.set_answer_room(handle(&bob), SESSION_START_CHARGE);
+    alice.net.sync_conversations();
+    assert!(own_start(&alice, &bob).is_some(), "started once there is room");
+    relay.stop();
+}
+
+/// Only a session that was made takes from the room: a contact whose bundle
+/// is not on the relay costs nothing, however often a start is tried, in the
+/// round's own start and in the one after a refusal.
+#[test]
+fn a_start_that_fails_takes_no_room() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = strangers(&addr);
+    let carol = Device::new(&addr, 3);
+    alice.net.add_named_contact(carol.core.contact_card().unwrap(), "carol".into()).unwrap();
+    alice.net.chat_send(carol.pk.clone(), b"c".to_vec(), "hello".into()).unwrap();
+    for _ in 0..12 {
+        alice.net.sync_conversations();
+        assert_eq!(own_start(&alice, &carol), None);
+    }
+    assert_eq!(alice.net.answer_room(handle(&carol)), ANSWER_ROOM_AT_START);
+
+    // Bob refuses on a relay that has lost his bundle.
+    alice.net.chat_send(bob.pk.clone(), b"b".to_vec(), "hello".into()).unwrap();
+    alice.net.sync_conversations();
+    let empty = start_relay();
+    let addr = empty.addr().to_string();
+    let alice = alice.restart(&addr);
+    alice.net.set_room_clock(Some(0));
+    refuse(&addr, &alice, &bob);
+    let r = alice.net.sync();
+    assert!(r.errors.iter().any(|e| e.starts_with("restarting the session")), "{:?}", r.errors);
+    assert_eq!(own_start(&alice, &bob), None);
+    assert_eq!(alice.net.answer_room(handle(&bob)), ANSWER_ROOM_AT_START);
+    empty.stop();
     relay.stop();
 }

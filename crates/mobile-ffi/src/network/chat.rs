@@ -63,8 +63,8 @@ const FLAG_IDENTITY_MISMATCH: u8 = 2;
 /// device resolved a conflict, and by the switch to version 3 where this
 /// device's identity key is the smaller: [`switch_meta_writes`]). Cleared
 /// once a session the peer holds exists, by `reset_session`, and by a
-/// refusal of our session read past the round's budget
-/// (`restart_after_refusal`); the wait
+/// refusal of our session read past the round's budget or without room for a
+/// new start (`restart_after_refusal`); the wait
 /// the switch set (with [`FLAG_SWITCH_WAIT`]) also at a round with a text
 /// queued for the contact once its clock reads a day or more from when
 /// this device first saw that the contact has updated, in either direction
@@ -85,7 +85,9 @@ const FLAG_PEER_RESET: u8 = 32;
 /// queued: the user reset the session (`reset_session`), the switch to
 /// version 3 found this device's identity key the greater
 /// ([`switch_meta_writes`]), or the contact refused our session in a round
-/// whose budget was spent (`restart_after_refusal`). Cleared only once a session the contact holds
+/// whose budget was spent, or without room for a new start
+/// (`restart_after_refusal`, `NetworkMessenger::room_to_start`; while there
+/// is none, the later rounds wait too). Cleared only once a session the contact holds
 /// exists (as `FLAG_ACCEPT_ONLY`), not when this device starts one: until
 /// then, a start that fails and a started session the contact refuses
 /// (`restart_after_refusal`) are followed by a new start at the next round;
@@ -1247,7 +1249,8 @@ impl NetworkMessenger {
     /// (`resolve_session_conflict` is for that), is given up: texts committed
     /// to it are marked `NotDelivered` and abandoned, and it is removed; a
     /// handshake the contact sent beside it is kept. The next round
-    /// (`sync_conversations`) starts a new session from the contact's current
+    /// (`sync_conversations`), or a later one if the room for answers to the
+    /// contact does not allow a start yet (`room_to_start`), starts a new session from the contact's current
     /// bundle, also with no text queued. The contact replaces its own copy of
     /// the old session once this device's first message under the new one
     /// authenticates there, which it accepts at most once in ten minutes
@@ -1418,7 +1421,8 @@ impl NetworkMessenger {
     /// line once. The work on local state goes on for every contact. A
     /// start that a refusal causes inside a `sync` (`restart_after_refusal`)
     /// is checked against that `sync`'s budget, and left to a later round
-    /// once it has passed.
+    /// once it has passed. No start is made without room for it either
+    /// (`room_to_start`; tracker R-98).
     pub fn sync_conversations(&self) -> SyncReport {
         let mut report = SyncReport::default();
         if let Err(e) = self.sync_conversations_round(&mut report) {
@@ -1683,7 +1687,8 @@ impl NetworkMessenger {
     /// handshake recorded beside it kept), and records for the user that the
     /// session was started again from the contact's side (the banner of
     /// `FLAG_PEER_RESET`). The conversation pass of `sync_conversations`,
-    /// after the fetch, then starts a new session, as after a reset; the
+    /// after the fetch, then starts a new session, as after a reset (once
+    /// `room_to_start` allows it); the
     /// contact waits for one and accepts it. Every
     /// step repeats safely after a crash: the notice stays on the relay
     /// until it is processed, and once the session is gone it finds nothing
@@ -1902,7 +1907,8 @@ impl NetworkMessenger {
     /// The withdrawal to send `peer` now, if any: one is owed
     /// ([`withdrawal_key`]) and this device still waits for the contact's
     /// session (`FLAG_ACCEPT_ONLY`, set with the record). A reset (or a
-    /// refusal of our session read past the round's budget) ends that
+    /// refusal of our session read past the round's budget, or without room
+    /// for a new start) ends that
     /// wait, and the notice with it: the new session's handshake replaces
     /// whatever session the contact holds (option B), while a notice the
     /// contact read first would make it start one of its own beside ours.

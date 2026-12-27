@@ -3289,3 +3289,6 @@ D-541 (2026-12-27, OWNER «Р115 а», session `013Fd9w2qXZnj8irGaw6zwZX`; AGENT
 - Triage (SOURCE_VERIFIED, nothing fixed): 3 `NewApi` errors in the generated `arcium_core.kt` (`java.lang.ref.Cleaner`, API 33) are false: it is used only after `Class.forName` finds it, else the JNA cleaner. `InlinedApi` (`CoveredTouches.kt:107`) and `DataExtractionRules` (`allowBackup="false"` covers API below 31) are false. `MissingApplicationIcon` is real and cosmetic. 24 `GradleDependency`, 3 `AndroidGradlePluginVersion`: newer versions exist; Lint does not say any is vulnerable. 3 `ObsoleteLintCustomCheck`: the Navigation libraries' own checks were skipped. 1 `UseTomlInstead`: style. No security defect found.
 - `dl.google.com` stays in the allowed hosts of the environment "Arcium-messenger", added on the Owner's approval card for this run.
 - Both parts of the task of session 1.45 are done.
+
+D-542 (2026-12-27, OWNER «убери доступ», session `013Fd9w2qXZnj8irGaw6zwZX`; AGENT record of "Arcium 1.45").
+- `dl.google.com` removed from the allowed hosts of the environment "Arcium-messenger" (approval card). This replaces the D-541 line that it stays allowed.

@@ -15,6 +15,8 @@ pub mod x3dh_v2;
 
 #[cfg(test)]
 mod known_answers;
+#[cfg(test)]
+mod wycheproof_classical;
 
 #[cfg(test)]
 mod tests {

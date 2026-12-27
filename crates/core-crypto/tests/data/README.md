@@ -211,3 +211,43 @@ To compare a field with upstream, for example `k` of ACVP case 97:
 jq -r '.testGroups[].tests[] | select(.tcId == 97) | .k' internalProjection.json
 awk -F'\t' '$1 == 97 { print $7 }' acvp_mlkem_1024_decap.tsv
 ```
+
+# X25519, Ed25519 and XChaCha20-Poly1305
+
+All cases of three Wycheproof files, converted by a script kept outside the
+repository; each converted file's first line repeats its source and SHA-256.
+
+- <https://github.com/C2SP/wycheproof>, `testvectors_v1/`, commit
+  `cb2308fa39a7451e03405ef4796d62dc9924d82d` (the tip of `main` when they
+  were taken, 2026-12-27).
+- Licence: Apache License 2.0, as above (`WYCHEPROOF-LICENSE`; the upstream
+  `LICENSE` at that commit has the same SHA-256).
+
+| upstream file | SHA-256 of the upstream file | here | cases |
+|---|---|---|---|
+| `x25519_test.json` | `35c3f5231cf25cc640b524d403461deee9e49441d5d915a3a25b2c8ff5adbe7d` | `x25519.tsv` | 518 |
+| `ed25519_test.json` | `ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3` | `ed25519.tsv` | 210 |
+| `xchacha20_poly1305_test.json` | `a79de072571b90eb40c3a63ce0c7f75dcb4b62323c8870228e1f61dcc61d63a9` | `xchacha20_poly1305.tsv` | 315 |
+
+Format as for ML-KEM-768; for Ed25519 the `pk` column is the group's
+`publicKey.pk`.
+
+## What the tests run and how the app differs from "acceptable"
+
+- X25519 (`src/wycheproof_classical.rs`): every case goes through
+  `x25519-dalek` for the shared secret and through `x3dh_respond` as the
+  peer's identity key. 31 cases, all "acceptable", have an all-zero secret
+  (low-order public keys) and are refused with `LowOrderKey`; the other 487,
+  among them 216 flagged `Twist` and 13 flagged `NonCanonicalPublic`, are accepted. The other
+  callers of `was_contributory` (`x3dh_v2`, `hybrid`, `refusal_mac`, the
+  relay, `mobile-ffi`) are not run by these cases.
+- Ed25519 (same file): `VerifyingKey::from_bytes`, then `verify_strict`,
+  called directly, not through a prekey bundle (whose message is built by the
+  app). "acceptable", flag `SmallOrderPublicKey`, 8 cases: all refused. Flag
+  `MixedOrderPublicKey`, 21 cases: all accepted, because `verify_strict`
+  refuses keys of small order, not of mixed order.
+- XChaCha20-Poly1305 (`src/ratchet/wycheproof_classical.rs`): decryption
+  through the ratchet's `aead_decrypt`; encryption through the library,
+  since `aead_encrypt` draws its own nonce. The 9 cases with a nonce of the
+  wrong size cannot reach the wrapper and are skipped. `core-storage`, which
+  uses the same cipher, is not run by these cases.

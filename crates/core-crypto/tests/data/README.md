@@ -1,6 +1,8 @@
-# ML-KEM test vectors
+# Test vectors
 
-Two sets, both from outside the `ml-kem` crate under test, so they check it
+The X25519, Ed25519 and XChaCha20-Poly1305 set is in the last section.
+
+Two ML-KEM sets, both from outside the `ml-kem` crate under test, so they check it
 against independent sources:
 
 - ML-KEM-768, from Wycheproof, read by
@@ -235,17 +237,22 @@ Format as for ML-KEM-768; for Ed25519 the `pk` column is the group's
 ## What the tests run and how the app differs from "acceptable"
 
 - X25519 (`src/wycheproof_classical.rs`): every case goes through
-  `x25519-dalek` for the shared secret and through `x3dh_respond` as the
-  peer's identity key. 31 cases, all "acceptable", have an all-zero secret
-  (low-order public keys) and are refused with `LowOrderKey`; the other 487,
-  among them 216 flagged `Twist` and 13 flagged `NonCanonicalPublic`, are accepted. The other
-  callers of `was_contributory` (`x3dh_v2`, `hybrid`, `refusal_mac`, the
-  relay, `mobile-ffi`) are not run by these cases.
+  `x25519-dalek` for the shared secret, and as the peer's identity key
+  through the responder of a first contact, both `x3dh_respond_for` (version
+  3, the app's path) and `x3dh_respond` (version 1, not called by the app).
+  31 cases, all "acceptable", have an all-zero secret (low-order public keys)
+  and are refused with `LowOrderKey`; the other 487, among them 216 flagged
+  `Twist` and 13 flagged `NonCanonicalPublic`, are accepted.
+- That is the first contact's rule only. The Double Ratchet's DH steps have
+  no zero check (finding 1.2 K-12), and the relay refuses an owner key with
+  the top bit set. The other zero-output checks (`hybrid`, `refusal_mac`,
+  `mobile-ffi`, the relay's own comparison) are not run by these cases.
 - Ed25519 (same file): `VerifyingKey::from_bytes`, then `verify_strict`,
   called directly, not through a prekey bundle (whose message is built by the
-  app). "acceptable", flag `SmallOrderPublicKey`, 8 cases: all refused. Flag
-  `MixedOrderPublicKey`, 21 cases: all accepted, because `verify_strict`
-  refuses keys of small order, not of mixed order.
+  app). Of the "acceptable" cases, the 8 flagged `SmallOrderPublicKey` are
+  all refused and the 21 flagged `MixedOrderPublicKey` are all accepted,
+  because `verify_strict` refuses keys of small order, not of mixed order.
+  One more case with that flag is "invalid" and is refused.
 - XChaCha20-Poly1305 (`src/ratchet/wycheproof_classical.rs`): decryption
   through the ratchet's `aead_decrypt`; encryption through the library,
   since `aead_encrypt` draws its own nonce. The 9 cases with a nonce of the

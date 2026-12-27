@@ -5,11 +5,15 @@
 
 use std::collections::HashMap;
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::rng::os_rng;
 use crate::x3dh::{x3dh_respond, X3dhError};
+use crate::x3dh_v2::{
+    x3dh_respond_for, HandshakeVersion, PinnedIdentity, PqPrekeySecret, ResponderPrekeysV2,
+    X3dhV2Error, PQ_CIPHERTEXT_LEN,
+};
 
 const X25519: &str = include_str!("../tests/data/x25519.tsv");
 const ED25519: &str = include_str!("../tests/data/ed25519.tsv");
@@ -50,17 +54,24 @@ fn key32(s: &str) -> [u8; 32] {
 }
 
 /// Every case, "valid" and "acceptable" alike: the shared secret is the listed
-/// one, and X3DH refuses the peer key exactly when that secret is all zeros
-/// (R-24). Wycheproof lets a library accept or refuse the "acceptable" cases;
-/// what the app does with them is this rule: a zero output is refused, while
-/// non-canonical keys and twist points with a non-zero output are accepted, as
-/// RFC 7748 does.
+/// one, and a first contact refuses the peer key exactly when that secret is
+/// all zeros (R-24), both in the version the app answers with (`x3dh_v2`,
+/// version 3) and in version 1 (`x3dh`), which the app no longer calls.
+/// Wycheproof lets a library accept or refuse the "acceptable" cases; this is
+/// the first contact's rule. It is not every X25519 use of the app: see
+/// `tests/data/README.md`.
 #[test]
 fn x25519_all_cases() {
     let honest = || StaticSecret::random_from_rng(&mut os_rng());
     let identity = honest();
     let identity_pk = PublicKey::from(&identity);
     let ephemeral_pk = PublicKey::from(&honest());
+    let signing_pk = SigningKey::generate(&mut os_rng()).verifying_key();
+    let our_card = PinnedIdentity { identity_pk, signing_pk };
+    let pq_prekey_sk = PqPrekeySecret::generate();
+    let one_time_prekey_sk = honest();
+    // Any ciphertext of the right length decapsulates (implicit rejection).
+    let kem_ciphertext = [0u8; PQ_CIPHERTEXT_LEN];
     let (mut accepted, mut refused) = (0, 0);
     for case in cases(X25519) {
         let id = case["tcId"];
@@ -72,12 +83,31 @@ fn x25519_all_cases() {
 
         // dh1 of the responder is (signed prekey secret, peer identity key).
         let result = x3dh_respond(&identity, identity_pk, &secret, None, peer, ephemeral_pk);
+        // The same term in version 3: (signed prekey secret, peer identity key).
+        let prekeys = ResponderPrekeysV2 {
+            signed_prekey_sk: &secret,
+            pq_prekey_sk: &pq_prekey_sk,
+            one_time_prekey_id: 1,
+            one_time_prekey_sk: &one_time_prekey_sk,
+        };
+        let their_card = PinnedIdentity { identity_pk: peer, signing_pk };
+        let answered = x3dh_respond_for(
+            HandshakeVersion::V3,
+            &identity,
+            &our_card,
+            &prekeys,
+            &their_card,
+            ephemeral_pk,
+            &kem_ciphertext,
+        );
         if shared == [0u8; 32] {
             assert!(case["result"] == "acceptable", "tcId {id}: a valid case with a zero secret");
             assert!(matches!(result, Err(X3dhError::LowOrderKey)), "tcId {id}: zero secret not refused");
+            assert!(matches!(answered, Err(X3dhV2Error::LowOrderKey)), "tcId {id}: version 3 accepted a zero secret");
             refused += 1;
         } else {
             assert!(result.is_ok(), "tcId {id}: refused a non-zero secret");
+            assert!(answered.is_ok(), "tcId {id}: version 3 refused a non-zero secret");
             accepted += 1;
         }
     }

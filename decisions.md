@@ -3282,3 +3282,10 @@ D-540 (2026-12-27, OWNER «Да, делай часть 1», «Мерж 423», se
 - Noticed, not changed: the version-1 test `small_order_signing_key_is_rejected_by_strict_verification` (`x3dh.rs`) passes even with non-strict verification; the version-3 path has a test that catches it.
 - Part 2, not started. Android Lint needs `dl.google.com`, which this environment refuses. CodeQL: its terms allow only a codebase released under an OSI-approved licence; `Cargo.toml` says `MIT OR Apache-2.0`, there is no LICENSE file and GitHub reports no licence, so it is not run until the Owner decides.
 - For the Owner on github.com: delete `claude/wycheproof-classical`.
+
+D-541 (2026-12-27, OWNER «Р115 а», session `013Fd9w2qXZnj8irGaw6zwZX`; AGENT record of "Arcium 1.45").
+- «Р115 а»: CodeQL is not run now, and no licence is chosen or changed; the licence is for the Owner to settle before a release. Told to the Owner: `license = "MIT OR Apache-2.0"` in `Cargo.toml` is already public and could be read as a grant for the Rust crates.
+- Android Lint, one run of `:app:lintDebug :app:lintRelease` on `main` `a4317ac` in a temporary worktree with the generated UniFFI Kotlin; its only change there was `mavenCentral()` -> `gradlePluginPortal()` in `settings.gradle.kts` (Maven Central answered 429 many times). Nothing added to the repository. Debug: 3 errors, 34 warnings.
+- Triage (SOURCE_VERIFIED, nothing fixed): 3 `NewApi` errors in the generated `arcium_core.kt` (`java.lang.ref.Cleaner`, API 33) are false: it is used only after `Class.forName` finds it, else the JNA cleaner. `InlinedApi` (`CoveredTouches.kt:107`) and `DataExtractionRules` (`allowBackup="false"` covers API below 31) are false. `MissingApplicationIcon` is real and cosmetic. 24 `GradleDependency`, 3 `AndroidGradlePluginVersion`: newer versions exist; Lint does not say any is vulnerable. 3 `ObsoleteLintCustomCheck`: the Navigation libraries' own checks were skipped. 1 `UseTomlInstead`: style. No security defect found.
+- `dl.google.com` stays in the allowed hosts of the environment "Arcium-messenger", added on the Owner's approval card for this run.
+- Both parts of the task of session 1.45 are done.

@@ -3264,3 +3264,8 @@ D-537 (2026-12-27, OWNER «Проверка 421. Давай, делай.», «М
 - Arcium 2 on #421 (review chat `session_013Fd9w1sVrJDQmgWBArbjXf`, steps by the Owner's word there): APPROVE at `3221184`, by reading only; condition: the new tests green in CI, met (all four `ok` in the `core-rust` log). No blocking finding; R421-1 (nit): the room is asked and charged under two locks, at most one start more; left as is. The check of its own report: FAIL, last for a sentence about the check itself. Cost by its log: $4.92 for the run, the chat besides not known. Report `workspace/reviews/PR-421-3221184.md`, branch `review/pr-421` of the review repository, `a188476c`.
 - Fresh read before the merge: 9 of 9 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `83d2a2baba3782c45205ee78350e02c050e65eae`, parents `615e3b8`, `3221184`; its tree equals the head's (`ca1cfe3`).
 - Next: a tracker PR (R-98 FIXED with remaining items, R-97 narrowed), checked by a fresh agent before it is opened; its merge on the Owner's word. For the Owner on github.com: delete `claude/session-start-room`.
+
+D-538 (2026-12-27, AGENT record of "Arcium 1.44", session `013Fd9w3e7zPbhybzq2g6ssw`; within the Owner's task of D-536).
+- PR #422 (draft, rung 1), branch `claude/tracker-421`, head `d5ec3c2db1c1f8e8e749033911054859b2f55853`, base `main` `83d2a2b`: R-98 FIXED with remaining items, R-97 PARTIAL, narrowed.
+- A fresh agent (Opus) before it was opened: APPROVE, no must-fix, five should-fix and seven nits, all applied (a note on R-94 dropped); it did not read the corrected text.
+- Correction to the checkpoint of D-537: its rewrite dropped "Open: push test; server and computer." from the Tor line without a reason; put back.

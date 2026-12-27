@@ -982,7 +982,8 @@ whether they go into the same update is a separate question to the owner
 ## 11. What the relay sees, and what it costs
 
 - Per rekey: one 2048-byte message from the initiator and one from the
-  responder, and a 256-byte receipt for each.
+  responder, and a 256-byte receipt for each, which it can share with other
+  messages read in the same round.
 - A carrier's envelope is as long as that of a text of 904 to 1,927 bytes.
   The clear part of a message is unchanged.
 - The rhythm shows, and with it the carriers: a 2048-byte message from the

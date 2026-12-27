@@ -1,6 +1,6 @@
-//! What one contact can make this device send (tracker R-97): receipts for
-//! its messages, answers to its repeats and to its rekey offers all take
-//! from one room per contact (`docs/NET-MESSAGING.md`, section 5, "The room
+//! What one contact can make this device send (tracker R-97, R-98): receipts
+//! for its messages, answers to its repeats and to its rekey offers, and the
+//! sessions this device starts with it, all take from one room per contact (`docs/NET-MESSAGING.md`, section 5, "The room
 //! for answers"), and what the room does not allow waits without being lost.
 
 use super::net_harness::*;
@@ -8,7 +8,7 @@ use crate::network::chat::ChatEntryState;
 use crate::network::wire::{client_id, ids_envelope_len, ids_fitting, Envelope, Payload, BUCKETS, MAX_RECEIPT_IDS};
 use crate::network::{
     ids_a_size_below, relay_charge, Answer, SyncReport, ANSWER_CARRIER_CHARGE, ANSWER_ROOM_AT_START,
-    ANSWER_ROOM_FOR_RECEIPTS, ANSWER_ROOM_PER_WINDOW, ANSWER_ROOM_SAVED, ANSWER_WINDOW,
+    ANSWER_ROOM_FOR_RECEIPTS, ANSWER_ROOM_PER_WINDOW, ANSWER_ROOM_SAVED, ANSWER_WINDOW, SESSION_START_CHARGE,
 };
 use crate::SendResult;
 use relay::server::RelayHandle;
@@ -82,6 +82,7 @@ fn the_figures_of_the_room() {
     assert_eq!(BUCKETS.map(ids_fitting), [4, 12, 28, 60, 124, 252, 256, 256]);
     assert_eq!(ids_a_size_below(), 252);
     assert_eq!(ANSWER_ROOM_FOR_RECEIPTS, 16_128);
+    assert_eq!(SESSION_START_CHARGE, 7168);
     assert_eq!((relay_charge(256), relay_charge(8192), ANSWER_CARRIER_CHARGE), (2688, 10_624, 4480));
     // A receipt for all it can name costs this device less than a
     // thirty-sixth of what its messages cost the contact at the least.
@@ -473,5 +474,213 @@ fn a_message_receipted_with_others_is_answered_again() {
     assert_eq!(sync(&bob).duplicates, 3);
     alice.net.sync();
     assert_eq!(alice.undelivered(&bob), 0);
+    relay.stop();
+}
+
+/// Alice and Bob, contacts of each other by name, no session yet; Bob's
+/// bundle is on the relay, and Alice's room does not grow until the test
+/// says.
+fn strangers(addr: &str) -> (Device, Device) {
+    let (alice, bob) = (Device::new(addr, 1), Device::new(addr, 2));
+    alice.net.add_named_contact(bob.core.contact_card().unwrap(), "bob".into()).unwrap();
+    bob.net.add_named_contact(alice.core.contact_card().unwrap(), "alice".into()).unwrap();
+    bob.net.publish_prekeys().unwrap();
+    alice.net.set_room_clock(Some(0));
+    (alice, bob)
+}
+
+/// The handshake of Alice's own session with Bob, if she has one.
+fn own_start(alice: &Device, bob: &Device) -> Option<Vec<u8>> {
+    alice.core.initiator_handshake(handle(bob)).ok().flatten()
+}
+
+/// Bob refuses the handshake of Alice's session, as a modified app can as
+/// often as it likes.
+fn refuse(addr: &str, alice: &Device, bob: &Device) {
+    let hs = own_start(alice, bob).expect("a session of Alice's own");
+    let refusal = bob
+        .core
+        .make_handshake_refusal(key(alice), &hs, crate::RefusalReason::StaleSignedPrekey)
+        .unwrap()
+        .unwrap();
+    inject(addr, alice, Envelope::Refusal { sender: key(bob), refusal }.encode());
+}
+
+/// What the relay counts for the distinct envelopes stored for `of`, which
+/// are then deleted.
+fn counted(addr: &str, relay: &RelayHandle, of: &Device, seen: &mut std::collections::HashSet<Vec<u8>>) -> u64 {
+    let stored = relay.stored(&key(of));
+    if !stored.is_empty() {
+        relay::client::Connection::connect(addr, std::time::Duration::from_secs(2))
+            .unwrap()
+            .delete(key(of), stored.iter().map(|(seq, _)| *seq).collect())
+            .unwrap();
+    }
+    stored.into_iter().filter(|(_, env)| seen.insert(env.clone())).map(|(_, env)| relay_charge(env.len())).sum()
+}
+
+/// R-98: Bob refuses the handshake of every session Alice starts, and
+/// deletes what she sent. She starts nine and no more, in whole rounds as in
+/// single syncs; each costs what `SESSION_START_CHARGE` says. Her text stays
+/// queued meanwhile. Once there is room she starts one more, and with a Bob
+/// who refuses nothing the text arrives.
+#[test]
+fn a_contact_that_refuses_every_handshake_draws_only_what_the_room_allows() {
+    for whole_rounds in [true, false] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (alice, bob) = strangers(&addr);
+        let round = |alice: &Device| match whole_rounds {
+            true => alice.net.sync_conversations(),
+            false => alice.net.sync(),
+        };
+        // The first round starts the session for the text.
+        alice.net.chat_send(bob.pk.clone(), b"first".to_vec(), "hello".into()).unwrap();
+        alice.net.sync_conversations();
+        let (mut seen, mut drawn, mut starts) = (std::collections::HashSet::new(), 0, 0);
+        for n in 0..30 {
+            drawn += counted(&addr, &relay, &bob, &mut seen);
+            if own_start(&alice, &bob).is_none() {
+                assert_eq!(round(&alice).published, 0, "round {n}: no start, nothing sent");
+                continue;
+            }
+            starts += 1;
+            refuse(&addr, &alice, &bob);
+            round(&alice);
+            // Written again: the one before went with the session refused.
+            let id = format!("t{n}").into_bytes();
+            alice.net.chat_send(bob.pk.clone(), id, "hello".into()).unwrap();
+        }
+        assert_eq!(starts, ANSWER_ROOM_AT_START / SESSION_START_CHARGE);
+        assert_eq!(starts, 9);
+        let left = ANSWER_ROOM_AT_START - 9 * SESSION_START_CHARGE;
+        assert_eq!(alice.net.answer_room(handle(&bob)), left);
+        assert!(drawn >= 9 * SESSION_START_CHARGE, "{drawn}");
+
+        // A moment too early, then in time.
+        let due = growth(SESSION_START_CHARGE - left);
+        alice.net.set_room_clock(Some(due - 100));
+        alice.net.sync_conversations();
+        assert_eq!(own_start(&alice, &bob), None);
+        alice.net.set_room_clock(Some(due + 100));
+        alice.net.sync_conversations();
+        assert!(own_start(&alice, &bob).is_some());
+        for _ in 0..4 {
+            bob.net.sync_conversations();
+            alice.net.sync_conversations();
+        }
+        let entries = alice.net.chat_entries(bob.pk.clone()).unwrap();
+        assert_eq!(entries.last().unwrap().state, ChatEntryState::Delivered, "whole rounds {whole_rounds}");
+        relay.stop();
+    }
+}
+
+/// A start this device makes for another reason takes from the same room:
+/// after a reset, and after the contact withdrew its session. Without room it
+/// waits, asked for in the store, so also across a restart of the app.
+#[test]
+fn a_start_after_a_reset_or_a_withdrawal_waits_for_the_room_too() {
+    for withdrawn in [false, true] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (alice, bob) = strangers(&addr);
+        // Bob starts the session, so that he can withdraw it.
+        alice.net.publish_prekeys().unwrap();
+        bob.net.chat_send(alice.pk.clone(), b"b".to_vec(), "hi".into()).unwrap();
+        for _ in 0..3 {
+            bob.net.sync_conversations();
+            alice.net.sync_conversations();
+        }
+        assert!(alice.core.has_session(handle(&bob)).unwrap() && own_start(&alice, &bob).is_none());
+        alice.net.set_answer_room(handle(&bob), SESSION_START_CHARGE - 1);
+        if withdrawn {
+            let held = bob.core.initiator_handshake(handle(&alice)).unwrap().unwrap();
+            let refusal =
+                bob.core.make_withdrawal_notice(key(&alice), crate::handshake_identity(&held)).unwrap().unwrap();
+            inject(&addr, &alice, Envelope::Refusal { sender: key(&bob), refusal }.encode());
+        } else {
+            alice.net.reset_session(bob.pk.clone()).unwrap();
+        }
+        for _ in 0..3 {
+            alice.net.sync_conversations();
+            assert!(!alice.core.has_session(handle(&bob)).unwrap(), "withdrawn {withdrawn}: given up, none started");
+        }
+        let alice = alice.restart(&addr);
+        alice.net.set_room_clock(Some(0));
+        alice.net.set_answer_room(handle(&bob), SESSION_START_CHARGE - 1);
+        alice.net.sync_conversations();
+        assert_eq!(own_start(&alice, &bob), None, "withdrawn {withdrawn}: still waiting after a restart");
+        alice.net.set_answer_room(handle(&bob), SESSION_START_CHARGE);
+        alice.net.sync_conversations();
+        assert!(own_start(&alice, &bob).is_some(), "withdrawn {withdrawn}");
+        assert_eq!(alice.net.answer_room(handle(&bob)), 0);
+        relay.stop();
+    }
+}
+
+/// A refusal without room gives the refused session up at once and leaves
+/// the start to a later round, which is not a round cut short; another
+/// contact's session is not held back.
+#[test]
+fn a_refusal_without_room_gives_the_session_up_and_holds_nobody_else() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = strangers(&addr);
+    let carol = Device::new(&addr, 3);
+    alice.net.add_named_contact(carol.core.contact_card().unwrap(), "carol".into()).unwrap();
+    carol.net.add_named_contact(alice.core.contact_card().unwrap(), "alice".into()).unwrap();
+    carol.net.publish_prekeys().unwrap();
+    alice.net.chat_send(bob.pk.clone(), b"b".to_vec(), "hello".into()).unwrap();
+    alice.net.sync_conversations();
+    refuse(&addr, &alice, &bob);
+    alice.net.set_answer_room(handle(&bob), 0);
+    // As a conflict resolution cut off by a crash leaves it: a wait for
+    // Bob's session, which would hold every later start back.
+    const ACCEPT_ONLY_AND_SWITCH_WAIT: u8 = 4 | 128;
+    alice.net.set_flags_for_test(&bob.pk, ACCEPT_ONLY_AND_SWITCH_WAIT);
+    alice.net.chat_send(carol.pk.clone(), b"c".to_vec(), "hello".into()).unwrap();
+    let r = alice.net.sync_conversations();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert!(!alice.core.has_session(handle(&bob)).unwrap(), "given up");
+    assert!(own_start(&alice, &carol).is_some(), "Carol's was started");
+    assert_eq!(alice.net.answer_room(handle(&bob)), 0);
+    // The start is asked for in the store, so it comes with no text queued:
+    // the one there was went with the refused session.
+    alice.net.set_answer_room(handle(&bob), SESSION_START_CHARGE);
+    alice.net.sync_conversations();
+    assert!(own_start(&alice, &bob).is_some(), "started once there is room");
+    relay.stop();
+}
+
+/// Only a session that was made takes from the room: a contact whose bundle
+/// is not on the relay costs nothing, however often a start is tried, in the
+/// round's own start and in the one after a refusal.
+#[test]
+fn a_start_that_fails_takes_no_room() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (alice, bob) = strangers(&addr);
+    let carol = Device::new(&addr, 3);
+    alice.net.add_named_contact(carol.core.contact_card().unwrap(), "carol".into()).unwrap();
+    alice.net.chat_send(carol.pk.clone(), b"c".to_vec(), "hello".into()).unwrap();
+    for _ in 0..12 {
+        alice.net.sync_conversations();
+        assert_eq!(own_start(&alice, &carol), None);
+    }
+    assert_eq!(alice.net.answer_room(handle(&carol)), ANSWER_ROOM_AT_START);
+
+    // Bob refuses on a relay that has lost his bundle.
+    alice.net.chat_send(bob.pk.clone(), b"b".to_vec(), "hello".into()).unwrap();
+    alice.net.sync_conversations();
+    let empty = start_relay();
+    let addr = empty.addr().to_string();
+    let alice = alice.restart(&addr);
+    alice.net.set_room_clock(Some(0));
+    refuse(&addr, &alice, &bob);
+    let r = alice.net.sync();
+    assert!(r.errors.iter().any(|e| e.starts_with("restarting the session")), "{:?}", r.errors);
+    assert_eq!(own_start(&alice, &bob), None);
+    assert_eq!(alice.net.answer_room(handle(&bob)), ANSWER_ROOM_AT_START);
+    empty.stop();
     relay.stop();
 }

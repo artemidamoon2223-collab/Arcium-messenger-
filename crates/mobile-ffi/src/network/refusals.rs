@@ -264,7 +264,8 @@ impl NetworkMessenger {
     /// contact, which nothing confirmed yet (for reason 4, by the hash of the
     /// handshake's whole envelope body). Then that session can never
     /// be accepted: it is given up and a new one started (in a later round,
-    /// once this one's `budget` is spent). Anything else is
+    /// once this one's `budget` is spent, or while the room for answers to the
+    /// contact does not allow a start). Anything else is
     /// dropped and changes nothing. A withdrawal notice (reason 5, the same
     /// format) goes to [`Self::take_withdrawal`] instead, and only there:
     /// it never restarts a session as a refusal does, and a refusal never

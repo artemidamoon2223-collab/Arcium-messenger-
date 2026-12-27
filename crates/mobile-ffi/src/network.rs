@@ -312,8 +312,9 @@ pub struct NetworkMessenger {
     /// it.
     owed: Mutex<HashMap<u64, Owed>>,
     /// Per contact (by its handle, whichever session it has), the room this
-    /// device still gives to answers that the contact can draw from it
-    /// ([`Self::answer_room`]; tracker R-97). In memory only: a new process
+    /// device still gives to answers that the contact can draw from it, and
+    /// to the sessions it starts with the contact
+    /// ([`Self::answer_room`]; tracker R-97, R-98). In memory only: a new process
     /// starts each contact at [`ANSWER_ROOM_AT_START`].
     rooms: Mutex<HashMap<u64, AnswerRoom>>,
     /// Per session, messages of a chain it no longer knows that arrived,
@@ -490,7 +491,9 @@ const ANSWER_WINDOW_MS: u64 = ANSWER_WINDOW.as_millis() as u64;
 /// Counted against it (tracker R-97), since a contact decides how many of
 /// each this device sends: a receipt that names fewer than
 /// [`wire::MAX_RECEIPT_IDS`] messages accepted, every receipt and GONE for
-/// messages that arrived again, and every answer to a rekey offer. A receipt
+/// messages that arrived again, every answer to a rekey offer, and every
+/// session this device starts with the contact ([`SESSION_START_CHARGE`];
+/// tracker R-98). A receipt
 /// that names [`wire::MAX_RECEIPT_IDS`] messages newly accepted is not: each
 /// of them cost the contact an envelope of its own under the relay's cap for
 /// it, about 37 times what its line in that receipt costs this device.
@@ -516,6 +519,12 @@ pub(crate) const fn relay_charge(len: usize) -> u64 {
 /// old messages, or make ones that look late, and would otherwise keep the
 /// room empty when a new message comes.
 pub(crate) const ANSWER_ROOM_FOR_RECEIPTS: u64 = 6 * relay_charge(wire::BUCKETS[0]);
+
+/// What a session this device starts counts ([`relay_charge`]): its handshake
+/// and its OPEN. A contact decides how many it draws: it can refuse each
+/// handshake, and each refusal starts the next session (tracker R-98).
+pub(crate) const SESSION_START_CHARGE: u64 =
+    relay_charge(wire::HANDSHAKE_ENVELOPE) + relay_charge(wire::BUCKETS[0]);
 
 /// What a carrier of a rekey answer counts ([`relay_charge`]).
 pub(crate) const ANSWER_CARRIER_CHARGE: u64 = relay_charge(wire::ANSWER_CARRIER_ENVELOPE);
@@ -1505,6 +1514,24 @@ impl NetworkMessenger {
         room.units = room.units.saturating_add(grown).min(ANSWER_ROOM_SAVED * ANSWER_WINDOW_MS);
         room.at = now;
         room.units / ANSWER_WINDOW_MS
+    }
+
+    /// Whether the room for answers to `peer` allows this device to start a
+    /// session with it now ([`SESSION_START_CHARGE`]; tracker R-98). Asked
+    /// before every start this layer makes by itself: after a refusal, after
+    /// a withdrawal or a reset, and for a queued text. Whatever the reason, so
+    /// that no reason is a way around it: a refusal that finds no room leaves
+    /// the start to the same later rounds as a reset does. (The exported
+    /// [`Self::start_session`] does not ask: the application calls it, no
+    /// contact does.)
+    pub(super) fn room_to_start(&self, peer: &[u8; 32]) -> bool {
+        self.answer_room(handle_of(peer)) >= SESSION_START_CHARGE
+    }
+
+    /// Takes what a session start counts from the room for answers to
+    /// `peer`, after this layer started one.
+    pub(super) fn spend_room_to_start(&self, peer: &[u8; 32]) {
+        self.spend_room(handle_of(peer), SESSION_START_CHARGE);
     }
 
     /// Takes `bytes` from the room for answers to the contact under

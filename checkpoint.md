@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-26 UTC (after D-536), by session 1.44 (013Fd9w3e7zPbhybzq2g6ssw); open PRs: #421 (draft, R-98)
+Updated: 2026-12-27 UTC (after D-537), by session 1.44 (013Fd9w3e7zPbhybzq2g6ssw); open PRs: none yet (a tracker PR for #421 is being prepared)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,16 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-537.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-538.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `615e3b84ff25a931f1efb71e858c119e861deacd` (merge of PR #420, D-535; earlier merges: `decisions.md`)
+- `main` = `83d2a2baba3782c45205ee78350e02c050e65eae` (merge of PR #421, D-537; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.44 (D-533..D-536): R-97 PARTIAL (#419, #420 merged). R-98: draft PR #421, rung 4. Next: Arcium 2 on «Проверка 421», merge on «Мерж 421», then a tracker PR.
-- Session 1.43 (D-530..D-532): done, R-93 PARTIAL (#417, #418 merged).
+- Session 1.44 (D-533..D-537): R-97 PARTIAL (#419, #420 merged), R-98 fixed in code (#421 merged). Next: tracker PR from `claude/tracker-421`, merge on the Owner's word.
 - Session 1.42 (D-529): done, skills and CLAUDE.md in line with the code: #415, #416 merged. For the Owner's decision: П1–П4 (D-529).
 - Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.
 - Session 1.38 (D-513..D-518): done. On the Owner's word: the address limit behind Tor; the scan's next queues.
@@ -51,7 +50,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - Owner decisions (D-258): text only, no pictures or attachments; emoji as plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints (stages B, C).
 - Branch deletes are the Owner's, on github.com (proxy 403, D-219).
 - Working scheme (D-172, accepted D-173, page https://claude.ai/artifact/JzLLzbnkCuVN13PYVi9nVD). Board https://claude.ai/artifact/WRCc8usLjLaR8urG9z8TAV, New York time (D-181): republish whenever this file changes. Duet on request only, no GitHub (D-176, D-177). Review chats have no add_repo tool (D-184).
-- Tor 4.1 done in code (D-189..D-195). Stage 2 (app on the phone) when the Owner is home (D-188; APK by `workflow_dispatch` of `android-ci.yml`, D-222; no relay, D-187). Open: push test; server and computer.
+- Tor 4.1 done in code (D-189..D-195). Stage 2 (app on the phone) when the Owner is home (D-188; APK by `workflow_dispatch` of `android-ci.yml`, D-222; no relay, D-187).
 
 ## Standing rule
 Models: `CLAUDE.md` «Режим работы» on `main` is the rule (since D-319): only the Owner switches a session or child session to Fable; subagents on a model no dearer than Opus, named explicitly; Fable for a subagent only on a hard task.

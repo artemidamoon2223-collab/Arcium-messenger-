@@ -44,6 +44,8 @@ mod probe;
 mod rekey;
 #[cfg(test)]
 mod rekey_tests;
+#[cfg(test)]
+mod wycheproof_classical;
 pub use checkpoint::{
     CheckpointError, MAX_RESUMABLE_NR, MAX_SKIPPED_KEYS, RATCHET_CHECKPOINT_V3,
     RATCHET_CHECKPOINT_V3_MAX_LEN,

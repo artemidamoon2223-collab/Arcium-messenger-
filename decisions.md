@@ -3292,3 +3292,10 @@ D-541 (2026-12-27, OWNER «Р115 а», session `013Fd9w2qXZnj8irGaw6zwZX`; AGENT
 
 D-542 (2026-12-27, OWNER «убери доступ», session `013Fd9w2qXZnj8irGaw6zwZX`; AGENT record of "Arcium 1.45").
 - `dl.google.com` removed from the allowed hosts of the environment "Arcium-messenger" (approval card). This replaces the D-541 line that it stays allowed.
+
+D-543 (2026-12-28, OWNER «Да» to the plan shown in the chat, session `013Fd9w1po95HGcjEcSsjHNU`; AGENT record of "Arcium 1.46").
+- Task, set up by the adviser chat: measure the memory of `arcium-relay` under load, before the Owner rents a server. No change to the repository, no PR, nothing paid. Load only on own processes at 127.0.0.1 in the session's container.
+- Done on a release build of `main` `a4317ac`, V2 with keys: empty, 1024 logged-in connections, full store, mixed work of 25 minutes, restart with a full database, and repeats under a cgroup memory limit. The load generator is not in the repository.
+- RUNTIME_VERIFIED, peak memory of the process: empty 6 MiB; 1024 open connections 42 MiB; store full of the largest envelopes 1026 MiB; mixed work 105 MiB, 356142 envelopes sent and all received, no error. Its growth is the room kept for deleted envelopes (gone after a restart past the daily marks). Database at its fullest 1399 MiB; its write-ahead log 1028 MiB when all of it expired at a start.
+- The other results, the advice on the server's size and on the limits were given to the Owner in the chat. Waiting for the Owner's word: a change of `docs/RELAY-DEPLOY.md`.
+- Not established: a rented server's processor, disk and kernel limits, a real network, Tor.

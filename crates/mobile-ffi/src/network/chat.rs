@@ -578,11 +578,16 @@ impl Meta {
 }
 
 /// The meta change of `reset_session`: the next round starts a session,
-/// also with no text queued; a dead end or an earlier notice no longer
-/// applies.
+/// also with no text queued; a dead end, an earlier notice or a conflict of
+/// the session given up no longer applies (a genuine conflict is raised
+/// again by the contact's retransmitted first message).
 fn restart_requested(m: &mut Meta) {
     m.flags = (m.flags | FLAG_RESTART)
-        & !(FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT | FLAG_PEER_RESET | FLAG_HANDSHAKE_REFUSED);
+        & !(FLAG_ACCEPT_ONLY
+            | FLAG_SWITCH_WAIT
+            | FLAG_PEER_RESET
+            | FLAG_HANDSHAKE_REFUSED
+            | FLAG_CONFLICT);
     m.note.clear();
 }
 
@@ -1266,40 +1271,21 @@ impl NetworkMessenger {
     /// contact instead. The contact's device must run a build with option
     /// B; until it does, the restart waits, and once it does the restart is
     /// refused once and made again, so texts written meanwhile read
-    /// `NotDelivered` (`docs/NET-MESSAGING.md` section 10, "Reset"). Every step repeats safely after a crash, but a
-    /// process death part way is not completed by itself: calling it again
-    /// completes it. A round that runs before that sends none of the texts
+    /// `NotDelivered` (`docs/NET-MESSAGING.md` section 10, "Reset"). Every step repeats safely after a crash. A
+    /// process death part way is completed by calling it again, and by the
+    /// next round if it left an unconfirmed session without its first
+    /// message (`reset_was_cut_off`), also when a conflict was recorded
+    /// since; otherwise not by itself. A round that runs before that sends none of the texts
     /// already marked: it abandons them (`given_up_text`; R-55). Works
     /// without a connection.
     pub fn reset_session(&self, peer: Vec<u8>) -> Result<(), CoreError> {
         self.core.require_switched()?;
         let key = peer_key(&peer)?;
         self.require_contact(&key)?;
-        if self.meta(&key)?.flags & FLAG_CONFLICT != 0 {
+        if self.meta(&key)?.flags & FLAG_CONFLICT != 0 && !self.reset_was_cut_off(&key)? {
             return Err(invalid("resolve the session conflict instead"));
         }
-        let handle = handle_of(&key);
-        // The removal is refused while a commit has an unknown outcome.
-        self.core.recover_if_unresolved(handle)?;
-        if self.has_session_with(&key)? {
-            // A session record that cannot be read is refused by the
-            // removal; refuse it here, before any text is given up.
-            self.confirmed(handle)?;
-            // The request to start again is written with the removal, so
-            // a crash cannot leave the session gone and nothing started. A
-            // text committed after the abandon pass makes the removal fail;
-            // one more pass gives it up too.
-            match self.retire_session_texts(&key, "reset", Retire::Any, Some(&restart_requested)) {
-                Err(CoreError::PendingOutgoing { .. }) => {
-                    self.retire_session_texts(&key, "reset", Retire::Any, Some(&restart_requested))?
-                }
-                other => other?,
-            }
-        }
-        crash_point("reset_after_retire");
-        // With no session there was nothing to remove: only the request.
-        self.update_known_meta(&key, restart_requested)?;
-        self.forget_switch_seen(&key)
+        self.give_up_and_restart(&key)
     }
 
     /// Deletes the contact `peer` and everything this device keeps for it,
@@ -1467,6 +1453,58 @@ fn merge(into: &mut SyncReport, r: SyncReport) {
 }
 
 impl NetworkMessenger {
+    /// Whether giving up our own session with `peer` was cut off by a
+    /// process death after its first message left the outbox: the session is
+    /// unconfirmed and its OPEN is abandoned. A session is committed with its
+    /// OPEN (`start_session`), the only message the contact makes it from,
+    /// so nothing sent on such a session can be read, and no resolution of a
+    /// conflict helps: the contact would wait for a first message that never
+    /// comes. False while a conflict resolution holds the session (its wait
+    /// is recorded before it abandons anything): calling that again
+    /// completes it.
+    fn reset_was_cut_off(&self, peer: &[u8; 32]) -> Result<bool, CoreError> {
+        let handle = handle_of(peer);
+        if !self.has_session_with(peer)? || self.confirmed(handle)? {
+            return Ok(false);
+        }
+        if self.meta(peer)?.flags & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT) == FLAG_ACCEPT_ONLY {
+            return Ok(false);
+        }
+        let Some(handshake) = self.core.initiator_handshake(handle)? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.core.prior_send(peer, &client_id::open(&handshake))?,
+            Some(SendResult::Abandoned { .. })
+        ))
+    }
+
+    /// The body of `reset_session`, for a contact it may act on.
+    fn give_up_and_restart(&self, key: &[u8; 32]) -> Result<(), CoreError> {
+        let handle = handle_of(key);
+        // The removal is refused while a commit has an unknown outcome.
+        self.core.recover_if_unresolved(handle)?;
+        if self.has_session_with(key)? {
+            // A session record that cannot be read is refused by the
+            // removal; refuse it here, before any text is given up.
+            self.confirmed(handle)?;
+            // The request to start again is written with the removal, so
+            // a crash cannot leave the session gone and nothing started. A
+            // text committed after the abandon pass makes the removal fail;
+            // one more pass gives it up too.
+            match self.retire_session_texts(key, "reset", Retire::Any, Some(&restart_requested)) {
+                Err(CoreError::PendingOutgoing { .. }) => {
+                    self.retire_session_texts(key, "reset", Retire::Any, Some(&restart_requested))?
+                }
+                other => other?,
+            }
+        }
+        crash_point("reset_after_retire");
+        // With no session there was nothing to remove: only the request.
+        self.update_known_meta(key, restart_requested)?;
+        self.forget_switch_seen(key)
+    }
+
     fn sync_conversations_round(&self, report: &mut SyncReport) -> Result<(), CoreError> {
         self.core.require_switched()?;
         let start = Instant::now();
@@ -1477,6 +1515,13 @@ impl NetworkMessenger {
             .map(|p| peer_key(p))
             .collect::<Result<_, _>>()?;
         for peer in &peers {
+            // Before `refresh` commits a queued text to a session that no
+            // longer can be accepted.
+            if self.reset_was_cut_off(peer)? {
+                if let Err(e) = self.give_up_and_restart(peer) {
+                    report.failed(&e);
+                }
+            }
             self.refresh(peer)?;
         }
         let (first, opened) = self.sync_until(None);

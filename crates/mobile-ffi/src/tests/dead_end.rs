@@ -1074,7 +1074,93 @@ fn a_cut_off_reset_of_a_session_the_contact_confirms_is_not_completed() {
     assert_eq!(session(&b, &a), ChatSessionState::Established, "confirmed by the answer");
     round(&[&b]);
     assert_eq!(session(&b, &a), ChatSessionState::Established, "kept");
-    talks_again(&a, &b, "confirmed");
+    rounds(&[&b, &a], 2);
     assert!(!a.net.conversation(b.pk.clone()).unwrap().peer_reset, "nothing was restarted");
+    talks_again(&a, &b, "confirmed");
+    relay.stop();
+}
+
+/// A record of a contact with an unconfirmed session that cannot be read
+/// (its chat record, or its OPEN's send record) stops no round: another
+/// contact's text still arrives.
+#[test]
+fn a_damaged_record_beside_an_unconfirmed_session_does_not_stop_the_round() {
+    let hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{x:02x}")).collect() };
+    for damaged in ["chat-meta", "sendid"] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (a, b) = two(&addr);
+        let c = Device::new(&addr, 3);
+        meet(&a, &b);
+        meet(&a, &c);
+        round(&[&a, &b, &c]);
+        say(&a, &b, "a1", "one");
+        round(&[&a]);
+        assert_eq!(session(&a, &b), ChatSessionState::AwaitingPeer);
+        say(&c, &a, "c1", "from c");
+        round(&[&c]);
+        let record = if damaged == "chat-meta" {
+            format!("chat-meta:v1/{}", hex(&b.pk))
+        } else {
+            let handshake = a.core.initiator_handshake(handle(&b)).unwrap().unwrap();
+            let open = crate::network::wire::client_id::open(&handshake);
+            format!("sendid:v1/{}/{}", hex(&b.pk), hex(&open))
+        };
+        {
+            let mut store = a.core.store.lock().unwrap();
+            store.get(&record).expect("the record exists");
+            store.put(&record, &[0xff; 3]).unwrap();
+        }
+        let r = a.net.sync_conversations();
+        assert!(!r.errors.is_empty(), "{damaged}: reported");
+        assert!(chat(&a, &c).contains(&(false, S::Received, "from c".into())), "{damaged}: {r:?}");
+        relay.stop();
+    }
+}
+
+/// A conflict resolution on another thread that runs while a round looks for
+/// a cut-off reset is not taken for one: its wait stays.
+#[cfg(unix)]
+#[test]
+fn a_resolution_during_the_rounds_check_keeps_its_wait() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&a, &b, "a1", "one");
+    say(&b, &a, "b1", "two");
+    round(&[&a]);
+    take(&relay, &addr, &b, any);
+    round(&[&b, &a]);
+    assert_eq!(session(&a, &b), ChatSessionState::Conflict { can_resolve: true });
+    take(&relay, &addr, &a, any);
+    let (net, pk) = (a.net.clone(), b.pk.clone());
+    crate::network::chat::test_hooks::set_before_open_read(move || net.resolve_session_conflict(pk).unwrap());
+    round(&[&a]);
+    assert_eq!(session(&a, &b), ChatSessionState::AwaitingPeerSession);
+    talks_again(&a, &b, "resolved");
+    relay.stop();
+}
+
+/// The contact had accepted the session before the reset was cut off and its
+/// answer is still on the relay: the round completes the reset the user
+/// asked for, and the contact is told of the restart.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_reset_of_a_session_the_contact_accepted_restarts_it() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&b, &a, "b1", "one");
+    round(&[&b, &a]);
+    super::network_crash::run_child(&b, &addr, "reset", Some("reset_after_abandon"), &a.pk);
+    let b = b.restart(&addr);
+    assert_eq!(session(&a, &b), ChatSessionState::Established);
+    rounds(&[&b, &a], 2);
+    assert!(a.net.conversation(b.pk.clone()).unwrap().peer_reset, "the restart is shown");
+    talks_again(&a, &b, "restarted");
     relay.stop();
 }

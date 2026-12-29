@@ -579,8 +579,8 @@ impl Meta {
 
 /// The meta change of `reset_session`: the next round starts a session,
 /// also with no text queued; a dead end, an earlier notice or a conflict of
-/// the session given up no longer applies (a genuine conflict is raised
-/// again by the contact's retransmitted first message).
+/// the session given up no longer applies (the contact's retransmitted first
+/// message makes its session here, or raises a genuine conflict again).
 fn restart_requested(m: &mut Meta) {
     m.flags = (m.flags | FLAG_RESTART)
         & !(FLAG_ACCEPT_ONLY
@@ -1456,27 +1456,31 @@ impl NetworkMessenger {
     /// Whether giving up our own session with `peer` was cut off by a
     /// process death after its first message left the outbox: the session is
     /// unconfirmed and its OPEN is abandoned. A session is committed with its
-    /// OPEN (`start_session`), the only message the contact makes it from,
-    /// so nothing sent on such a session can be read, and no resolution of a
-    /// conflict helps: the contact would wait for a first message that never
-    /// comes. False while a conflict resolution holds the session (its wait
-    /// is recorded before it abandons anything): calling that again
-    /// completes it.
+    /// OPEN (`start_session`), the only message the contact makes it from. So
+    /// the contact either never holds this session, and a conflict resolved
+    /// for it would wait for good, or already accepted it before the death,
+    /// and gets the restart its owner asked for. False while a conflict
+    /// resolution holds the session: calling that again completes it. The
+    /// resolution records its wait before it abandons anything, so the flags
+    /// are read after the OPEN's record: one running on another thread is
+    /// then never taken for a reset.
     fn reset_was_cut_off(&self, peer: &[u8; 32]) -> Result<bool, CoreError> {
         let handle = handle_of(peer);
         if !self.has_session_with(peer)? || self.confirmed(handle)? {
             return Ok(false);
         }
-        if self.meta(peer)?.flags & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT) == FLAG_ACCEPT_ONLY {
-            return Ok(false);
-        }
         let Some(handshake) = self.core.initiator_handshake(handle)? else {
             return Ok(false);
         };
-        Ok(matches!(
+        #[cfg(test)]
+        test_hooks::before_open_read();
+        if !matches!(
             self.core.prior_send(peer, &client_id::open(&handshake))?,
             Some(SendResult::Abandoned { .. })
-        ))
+        ) {
+            return Ok(false);
+        }
+        Ok(self.meta(peer)?.flags & (FLAG_ACCEPT_ONLY | FLAG_SWITCH_WAIT) != FLAG_ACCEPT_ONLY)
     }
 
     /// The body of `reset_session`, for a contact it may act on.
@@ -1516,11 +1520,14 @@ impl NetworkMessenger {
             .collect::<Result<_, _>>()?;
         for peer in &peers {
             // Before `refresh` commits a queued text to a session that no
-            // longer can be accepted.
-            if self.reset_was_cut_off(peer)? {
-                if let Err(e) = self.give_up_and_restart(peer) {
-                    report.failed(&e);
-                }
+            // longer can be accepted. An error is reported and stops nothing:
+            // one contact's damaged record must not stop the others.
+            let completed = match self.reset_was_cut_off(peer) {
+                Ok(true) => self.give_up_and_restart(peer),
+                other => other.map(drop),
+            };
+            if let Err(e) = completed {
+                report.failed(&e);
             }
             self.refresh(peer)?;
         }
@@ -2515,6 +2522,7 @@ pub(crate) mod test_hooks {
     use std::cell::RefCell;
 
     thread_local! {
+        static BEFORE_OPEN_READ: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static BEFORE_RECORD: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         static AFTER_QUEUE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
@@ -2629,6 +2637,15 @@ pub(crate) mod test_hooks {
     /// Runs `f` once, on this thread, between the NotDelivered pass and the
     /// abandon pass of the next `resolve_session_conflict` on this thread:
     /// a deterministic stand-in for another thread's call landing there.
+    pub(crate) fn set_before_open_read(f: impl FnOnce() + 'static) {
+        BEFORE_OPEN_READ.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+    pub(super) fn before_open_read() {
+        if let Some(f) = BEFORE_OPEN_READ.with(|h| h.borrow_mut().take()) {
+            f();
+        }
+    }
+
     pub(crate) fn set_between_resolve_passes(f: impl FnOnce() + 'static) {
         BETWEEN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     }

@@ -2503,15 +2503,19 @@ entry per logical message, never written by the ratchet.
   cannot leave the old session gone and no new one coming. A process death
   after the abandoning and before the removal can leave an unconfirmed
   session of this device's own whose OPEN is abandoned. The contact makes
-  a session from the OPEN alone, so it can no longer accept this one, and
-  if the contact started one too, resolving that conflict would wait for
-  the OPEN for good. The next round therefore completes the reset, before
-  it reads the mailbox, and so does calling it again, also if a conflict
-  was recorded since (the conflict goes with the session; a genuine one is
-  recorded again under the new session). Texts committed to the session in
-  between read `NotDelivered`. A conflict resolution cut off at the same
-  place is not completed this way: its wait, recorded first, tells it
-  apart. A restart after a refusal cut off there is. A text the
+  a session from the OPEN alone. Unless it accepted that one before the
+  death, it never will, and if it started one too, resolving that conflict
+  would wait for the OPEN for good. The next round therefore completes the
+  reset, before it reads the mailbox, and so does calling it again, also if
+  a conflict was recorded since. The conflict goes with the session: the
+  contact's own session is then accepted, or a genuine conflict is recorded
+  again under the new one. Texts committed to the session in between read
+  `NotDelivered`. A restart after a refusal cut off at the same place is
+  completed the same way. A conflict resolution cut off there is not: its
+  wait, recorded first, tells it apart. That wait can also remain beside a
+  session made after a refusal of the one being resolved; a reset of that
+  session cut off there is completed only by calling it again (or by
+  resolving, if a conflict shows). A text the
   contact sent on the old session that arrives in the same round as the
   restart can enter the history after a text of the new session (only the
   order differs). Its
@@ -2615,7 +2619,8 @@ entry per logical message, never written by the ratchet.
   resolution is completed by no round, only by calling it again. So is a
   reset, unless it left an unconfirmed session of this device's own whose
   first message (the OPEN) is abandoned: that one the next round completes
-  before it reads the mailbox ("Reset" below). The
+  before it reads the mailbox ("Reset" above), and the same for the
+  restart after a refusal. Otherwise the
   restart after a refusal, and the contact's restart or withdrawal, are
   completed by the round that reaches the message that started the step
   (the refusal, the contact's first message under a new handshake, its

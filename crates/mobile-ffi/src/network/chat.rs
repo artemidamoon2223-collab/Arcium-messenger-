@@ -1457,8 +1457,8 @@ impl NetworkMessenger {
     /// process death after its first message left the outbox: the session is
     /// unconfirmed and its OPEN is abandoned. A session is committed with its
     /// OPEN (`start_session`), the only message the contact makes it from. So
-    /// the contact either never holds this session, and a conflict resolved
-    /// for it would wait for good, or already accepted it before the death,
+    /// the contact either never holds this session, and a conflict its device
+    /// resolves would leave it waiting for good, or already accepted it before the death,
     /// and gets the restart its owner asked for. False while a conflict
     /// resolution holds the session: calling that again completes it. The
     /// resolution records its wait before it abandons anything, so the flags
@@ -2634,9 +2634,8 @@ pub(crate) mod test_hooks {
         }
     }
 
-    /// Runs `f` once, on this thread, between the NotDelivered pass and the
-    /// abandon pass of the next `resolve_session_conflict` on this thread:
-    /// a deterministic stand-in for another thread's call landing there.
+    /// Runs once in this thread's next check for a cut-off reset
+    /// (`reset_was_cut_off`), before the OPEN's send record is read.
     pub(crate) fn set_before_open_read(f: impl FnOnce() + 'static) {
         BEFORE_OPEN_READ.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     }
@@ -2646,6 +2645,9 @@ pub(crate) mod test_hooks {
         }
     }
 
+    /// Runs `f` once, on this thread, between the NotDelivered pass and the
+    /// abandon pass of the next `resolve_session_conflict` on this thread:
+    /// a deterministic stand-in for another thread's call landing there.
     pub(crate) fn set_between_resolve_passes(f: impl FnOnce() + 'static) {
         BETWEEN.with(|h| *h.borrow_mut() = Some(Box::new(f)));
     }

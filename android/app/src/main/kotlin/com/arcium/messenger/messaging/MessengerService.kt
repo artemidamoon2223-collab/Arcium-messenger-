@@ -208,10 +208,13 @@ class MessengerService(
         if (current != null && messengerRelay == address) return current
         // A new relay starts a new messenger: its in-memory retransmission
         // clock restarts, so everything pending is sent once more.
+        // The one before it is not closed here: a [call] on another thread
+        // may still hold it between two of its calls, and a call on a closed
+        // object throws IllegalStateException, which no screen catches. The
+        // UniFFI cleaner frees it once nothing refers to it.
         return core.networkMessenger(address).also {
             messenger = it
             messengerRelay = address
-            current?.close()
         }
     }
 

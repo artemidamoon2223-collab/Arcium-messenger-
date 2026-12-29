@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-29 UTC (after D-546), by session 1.46 (013Fd9w1po95HGcjEcSsjHNU); open PRs: #425 (session 1.48 or its follow-up; read it on GitHub)
+Updated: 2026-12-29 UTC (after D-547), by session 1.48 (013Fd9w1TCrUMP7hbMvmAHJW); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,15 +19,15 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-547.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-548.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
-- `main` = `6120e5eb310ee54278daa8dcf7226ab63a94fe4c` (merge of PR #424, D-546; earlier merges: `decisions.md`)
+- `main` = `523ef483120700449c3d25f4abc10b63973028ea` (merge of PR #425, D-547; earlier merges: `decisions.md`)
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.48 (D-545): thread-race check done, lock order one, no race found by the runs. For the Owner: an unreproduced possible Android crash on changing the relay.
+- Session 1.48 (D-545, D-547): done. No thread race found; the Android crash on changing the relay fixed (#425). Never merge: `claude/android-relay-change-close-mut`.
 - Session 1.46 (D-543, D-544, D-546): done, relay memory measured; #424 merged (server of 2 GB, two lower limits in `docs/RELAY-DEPLOY.md`).
 - Session 1.45 (D-540..D-542): done (#423). On the Owner's word: licence before a release; app icon.
 - Session 1.44 (D-533..D-539): done (#419–#422). On the Owner's word: a screen hint why a session start waits.

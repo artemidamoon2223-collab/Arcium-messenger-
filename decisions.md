@@ -3315,3 +3315,10 @@ D-545 (2026-12-29, OWNER «Начинай» to the plan shown in the chat, sessi
 D-546 (2026-12-29, OWNER «Мерж 424», session `013Fd9w1po95HGcjEcSsjHNU`; AGENT record of "Arcium 1.46").
 - Fresh read before the merge: 6 of 6 check runs success, `clean`, no comments, head unchanged. Marked ready, merge commit pinned to the head: `main` = `6120e5eb310ee54278daa8dcf7226ab63a94fe4c`, parents `a4317ac`, `889fa29`; its tree equals the head's (`fd749179`).
 - The task of session 1.46 is done. For the Owner on github.com: delete `claude/relay-deploy-memory`. PR #425 (another session's) is open and was not touched.
+
+D-547 (2026-12-29, OWNER «Да, исправить сбой», «Мерж 425, когда все проверки станут зелёными», session `013Fd9w1TCrUMP7hbMvmAHJW`; AGENT record of "Arcium 1.48").
+- PR #425 (rung 3: ANDROID_LIFECYCLE, NETWORK), branch `claude/android-relay-change-close`: `MessengerService.messenger()` no longer closes the previous messenger when the relay changes; the UniFFI cleaner frees it. One line removed, one instrumentation test.
+- The crash named in D-545 as not reproduced is real on the emulator: with the old line back (branch `claude/android-relay-change-close-mut`, run 52422037074) only the new test failed, `IllegalStateException: NetworkMessenger object has already been destroyed`; with the fix 74 of 74 passed. No phone.
+- A fresh agent (Opus) at `ea36b2d`: APPROVE, no must-fix; two text corrections applied in the PR body. Arcium 2 was not run (not required at rung 3).
+- Head updated by a merge of `main` after #424 (`36edd78`, same patch). Fresh read before the merge: 10 of 10 check runs success, `clean`, no comments. Merge commit pinned to the head: `main` = `523ef483120700449c3d25f4abc10b63973028ea`, parents `6120e5e`, `36edd78`; its tree equals the head's. No open PR.
+- For the Owner on github.com: delete `claude/android-relay-change-close` and the test-only `claude/android-relay-change-close-mut` (never merge it).

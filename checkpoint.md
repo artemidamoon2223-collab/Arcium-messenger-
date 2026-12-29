@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-29 UTC (after D-547), by session 1.48 (013Fd9w1TCrUMP7hbMvmAHJW); open PRs: none
+Updated: 2026-12-29 UTC (after D-548), by session 1.47 (013Fd9w2S9PVVmRkWuKiLHEW); open PRs: none
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-548.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-549.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,10 +27,10 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
+- Session 1.47 (D-548): 8-hour fuzzing of message receive done; one low finding (session reset after a process death), not fixed, for the Owner to decide.
 - Session 1.48 (D-545, D-547): done. No thread race found; the Android crash on changing the relay fixed (#425). Never merge: `claude/android-relay-change-close-mut`.
 - Session 1.46 (D-543, D-544, D-546): done, relay memory measured; #424 merged (server of 2 GB, two lower limits in `docs/RELAY-DEPLOY.md`).
-- Session 1.45 (D-540..D-542): done (#423). On the Owner's word: licence before a release; app icon.
-- Session 1.44 (D-533..D-539): done (#419–#422). On the Owner's word: a screen hint why a session start waits.
+- Sessions 1.45, 1.44 (D-533..D-542): done. On the Owner's word: licence before a release; app icon; a screen hint why a session start waits.
 - Session 1.42 (D-529): done. For the Owner's decision: П1–П4 (D-529).
 - Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.
 - Session 1.38 (D-513..D-518): done. On the Owner's word: the address limit behind Tor; the scan's next queues.
@@ -40,7 +40,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - Task 1.34 (D-484..D-486): #394 merged; step 3 on the Owner's word.
 - Arcium 1.27 (D-463, D-466): #386 merged. Owner to decide on a fix task: first message kept below a raised floor, wrong "newer version" note (unreachable today).
 - Not built, by the Owner's order: joint handshake+rekey model (#385, D-459..D-465).
-- Arcium 1.25 (D-454..D-458): #373–#379 merged. Owner question Р100 open (before the PSI fix code). Test-only branches `…-azj4bm-r7*-mut*`, `-r72-probe`: never merge.
+- D-454..D-458: question Р100 open (before the PSI fix code). Test-only branches `…-azj4bm-r7*-mut*`, `-r72-probe`: never merge.
 - Older leftovers on the Owner's word: D-448..D-453, D-476 (R-67 first start, test-only branches `…-r57-mut*`).
 - PSI fix design merged (#340, D-417; `docs/PSI-QUERY-INTEGRITY-DESIGN.md`, revised in #379); tracker R-82, R-83 (#341). Fix code: rung 4, Arcium 2, only on the Owner's word; not started.
 - F-4: no PSI deploy anywhere, devnet included (D-410, #342).
@@ -49,7 +49,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - «Законы и выпуск» and «Р67» deferred by the Owner until the main work is done (D-320).
 - For the Owner, any time: delete merged branches. Next review chat: effort "high" (D-343).
 - PQ decisions «К1 а»–«К4 а» (D-259). Each handshake code PR: rung 4, Arcium 2, the Owner's merge word.
-- After that, «Р52 а» (D-258): "laws and release" section (D-285; plan page https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); stage B anti-spam research against the code, read-only; home phone test options with prices.
+- After that, «Р52 а» (D-258): laws and release (D-285, https://claude.ai/artifact/GA9R6UHQoTRzHNJtek4cYq); stage B anti-spam research, read-only; home phone test options with prices.
 - Owner decisions (D-258): text only, no pictures or attachments; emoji as plain characters, reactions later. Plan items, rung 4, not started: "delete for everyone", disappearing messages; blocking and complaints (stages B, C).
 - Branch deletes are the Owner's, on github.com (proxy 403, D-219).
 - Working scheme (D-172, accepted D-173, page https://claude.ai/artifact/JzLLzbnkCuVN13PYVi9nVD). Board https://claude.ai/artifact/WRCc8usLjLaR8urG9z8TAV, New York time (D-181): republish whenever this file changes. Duet on request only, no GitHub (D-176, D-177). Review chats have no add_repo tool (D-184).
@@ -66,13 +66,5 @@ Models: `CLAUDE.md` «Режим работы» on `main` is the rule (since D-3
 - A choice in #257 to revisit before a release (D-095): a directory that cannot be synced blocks first start.
 - R-9 keep/delete change deferred by the Owner (reconsider with the relay deployment).
 
-## Next work (from D-036, updated since; not a fresh Owner order)
-1. Relay on the Owner's server (`docs/RELAY-DEPLOY.md`): needs the server.
-2. Two phones through that relay, incl. background receive: needs phones.
-3. Release build and signing: needs the Owner's decision on the key.
-4. Phone checks: R-18 (b), H-8, F-9; memory and time of #200 and #205 on a phone; far-skip cost (#209) on a phone; Tor on the phone.
-5. Protocol residuals: R-9 (operator, V1, a sender counting its own messages, the far-wait write timing); R-14/R-20 (over 100,000, the delete after an accept, the device clock).
-6. Tor (F-15): 4.1 done in code → devnet (publish the circuit first) → PSI in the app.
-
-## Needs devices
-Two phones with a local relay; Pixel instrumentation; APK and `.so` signature check; H-8 on a release build; F-9 on a phone; devnet deploy at home (`docs/HOME-DEPLOY.md`).
+## Next work and device checks
+Not a fresh Owner order (D-036, updated since): relay on the Owner's server, two phones through it, release build and signing, phone checks (R-18 (b), H-8, F-9, memory and time of #200/#205/#209, Tor), protocol residuals R-9, R-14/R-20. Full lists: `checkpoint.md` before D-548 (`git log -p origin/continuity -- checkpoint.md`).

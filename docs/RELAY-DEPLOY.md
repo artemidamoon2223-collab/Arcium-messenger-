@@ -52,7 +52,8 @@ Wants=network-online.target
 User=arcium-relay
 Group=arcium-relay
 ExecStart=/usr/local/bin/arcium-relay --listen 0.0.0.0:7700 \
-  --db /var/lib/arcium-relay/relay.db --keys /var/lib/arcium-relay/keys
+  --db /var/lib/arcium-relay/relay.db --keys /var/lib/arcium-relay/keys \
+  --max-connections 256 --max-total-bytes 536870912
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
@@ -72,11 +73,25 @@ The relay does not start without `--keys`. Its other mode,
 port can read or delete any mailbox), is for development and tests and must
 never be in this unit.
 
+The last line of `ExecStart` is for a server with 2 GB of memory: at most 256
+connections (1024 by default) and 512 MiB of waiting envelopes (1 GiB by
+default). Do not take a server with less than 2 GB for this unit. At the
+default limits the relay can need more than 2 GB: leave the line out only on
+a server with 8 GB or more. Keep at least 3 GB of disk free for the database.
+
+Measured on 2026-12-28 with a release build of `a4317ac`, in a cloud
+container, over the loopback interface: with these two limits the relay's
+memory peaked at 1224 MiB in the heaviest load tried, and at the default
+limits at 3271 MiB. An empty relay took 6 MiB, and one with 1024 logged-in
+connections and little else to do 42 MiB. The system and its network buffers
+need memory besides. A rented server, a real network and Tor were not
+measured, and a heavier load than the one tried is not ruled out.
+
 `TasksMax` is how many threads the service may have. The relay uses one per
-connection and two more, so keep it above `--max-connections` (1024 by
-default). Without the line systemd sets a limit from the server's memory,
-which on a small server can be lower. A container or a rented virtual server
-may have a limit of its own below it.
+connection and two more, so keep it above `--max-connections`. Without the
+line systemd sets a limit from the server's memory, which on a small server
+can be lower. A container or a rented virtual server may have a limit of its
+own below it.
 
 ```bash
 sudo systemctl daemon-reload
@@ -160,6 +175,9 @@ Publish no AAAA record for the name unless the relay answers on IPv6 as well
 
 ## 8. Limits to know
 
+The numbers below are the default limits. The unit of section 4 lowers two of
+them: 256 connections and 512 MiB of envelopes.
+
 - One thread per connection; at most 1024 connections, 32 per address
   (`--max-connections`, `--max-connections-per-address`); 4096 envelopes per
   mailbox and 1 GiB in all (`--max-total-bytes`). That 1 GiB counts each
@@ -239,7 +257,7 @@ For 30 days, extend `ExecStart` in the unit of section 4:
 ```ini
 ExecStart=/usr/local/bin/arcium-relay --listen 0.0.0.0:7700 \
   --db /var/lib/arcium-relay/relay.db --keys /var/lib/arcium-relay/keys \
-  --ttl-secs 2592000
+  --max-connections 256 --max-total-bytes 536870912 --ttl-secs 2592000
 ```
 
 then `sudo systemctl daemon-reload` and `sudo systemctl restart arcium-relay`.
@@ -278,9 +296,9 @@ What a longer lifetime means:
 - **The limits fill sooner.** Envelopes stay longer, so more of them wait at
   once: for phones that stay offline, and for keys nobody reads. A mailbox
   holds at most 4096 envelopes (`--max-mailbox`) and all mailboxes together
-  at most `--max-total-bytes` (1 GiB by default, section 8), of which one
-  sender's envelopes count at most `--max-sender-bytes` (64 MiB by
-  default). When any of them is
+  at most `--max-total-bytes` (1 GiB by default, 512 MiB in the unit of
+  section 4), of which one sender's envelopes count at most
+  `--max-sender-bytes` (64 MiB by default). When any of them is
   reached, new envelopes are refused (FULL); the sender's phone keeps the text and
   tries again after a wait that grows. Whoever fills the relay-wide cap on
   purpose (section 8) holds it for the whole lifetime, not 7 days.

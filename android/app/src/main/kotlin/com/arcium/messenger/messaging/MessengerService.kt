@@ -215,6 +215,7 @@ class MessengerService(
         return core.networkMessenger(address).also {
             messenger = it
             messengerRelay = address
+            current?.close()
         }
     }
 

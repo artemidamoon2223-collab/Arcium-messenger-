@@ -908,3 +908,259 @@ fn a_withdrawal_past_the_rounds_budget_goes_out_in_the_next_round() {
     assert_eq!(notices(&relay, &b).len(), 1, "sent in the next round");
     relay.stop();
 }
+
+/// A and B (B the smaller key, which may not resolve a conflict) start a
+/// session each at once; B's user resets, and the app dies at `point`.
+/// Returns the devices, B started again, before any further round of B.
+#[cfg(unix)]
+fn reset_cut_off(addr: &str, relay: &relay::server::RelayHandle, point: &str) -> (Device, Device) {
+    let (a, b) = two(addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&b, &a, "b1", "one");
+    round(&[&b]);
+    let late = take(relay, addr, &a, any);
+    assert!(!late.is_empty());
+    say(&a, &b, "a1", "two");
+    round(&[&a]);
+    for e in late {
+        inject(addr, &a, e);
+    }
+    super::network_crash::run_child(&b, addr, "reset", Some(point), &a.pk);
+    let b = b.restart(addr);
+    (a, b)
+}
+
+/// Both hold one session and a text passes each way, with no user action
+/// but A's resolution of a conflict it is shown.
+#[cfg(unix)]
+fn talks_again(a: &Device, b: &Device, what: &str) {
+    let settle = |n| {
+        for _ in 0..n {
+            for d in [a, b] {
+                d.net.set_refusal_interval(std::time::Duration::ZERO);
+                d.net.set_restart_interval(std::time::Duration::ZERO);
+                round(&[d]);
+            }
+            if session(a, b) == (ChatSessionState::Conflict { can_resolve: true }) {
+                a.net.resolve_session_conflict(b.pk.clone()).unwrap();
+            }
+        }
+    };
+    settle(8);
+    assert_eq!(session(a, b), ChatSessionState::Established, "{what}");
+    assert_eq!(session(b, a), ChatSessionState::Established, "{what}");
+    say(a, b, "a9", "from a");
+    say(b, a, "b9", "from b");
+    settle(3);
+    assert!(chat(b, a).contains(&(false, S::Received, "from a".into())), "{what}");
+    assert!(chat(a, b).contains(&(false, S::Received, "from b".into())), "{what}");
+    assert!(chat(a, b).contains(&(true, S::Delivered, "from a".into())), "{what}");
+    assert!(chat(b, a).contains(&(true, S::Delivered, "from b".into())), "{what}");
+}
+
+/// The app dies inside `reset_session` after the session's first message was
+/// abandoned and before the session was removed, while the contact started
+/// one too. The next round completes the reset by itself. Before this, the
+/// round recorded a conflict only the contact may resolve, whose resolution
+/// waited for that first message for good, and refused a second reset.
+#[cfg(unix)]
+#[test]
+fn a_reset_cut_off_beside_the_contacts_own_start_is_completed_by_the_round() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = reset_cut_off(&addr, &relay, "reset_after_abandon");
+    assert_eq!(session(&b, &a), ChatSessionState::AwaitingPeer, "the session is left");
+    talks_again(&a, &b, "round");
+    assert!(chat(&b, &a).contains(&(true, S::NotDelivered, "one".into())));
+    relay.stop();
+}
+
+/// The same with the conflict already recorded, as a build before the fix
+/// left it: the second reset is not refused, and the round alone is enough.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_reset_is_completed_also_under_a_recorded_conflict() {
+    const FLAG_CONFLICT: u8 = 16;
+    // The switch's wait can stay beside a session a refusal made start.
+    const FLAG_ACCEPT_ONLY_AND_SWITCH_WAIT: u8 = 4 | 128;
+    for (reset_again, flags) in [
+        (true, FLAG_CONFLICT),
+        (false, FLAG_CONFLICT),
+        (false, FLAG_CONFLICT | FLAG_ACCEPT_ONLY_AND_SWITCH_WAIT),
+    ] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (a, b) = reset_cut_off(&addr, &relay, "reset_after_abandon");
+        b.net.set_flags_for_test(&a.pk, flags);
+        assert_eq!(session(&b, &a), ChatSessionState::Conflict { can_resolve: false });
+        if reset_again {
+            b.net.reset_session(a.pk.clone()).unwrap();
+            assert_eq!(session(&b, &a), ChatSessionState::None);
+            // The conflict went with the session: with nothing from the
+            // contact on the relay, the new start shows none.
+            take(&relay, &addr, &b, any);
+            round(&[&b]);
+            assert_eq!(session(&b, &a), ChatSessionState::AwaitingPeer);
+        }
+        talks_again(&a, &b, &format!("reset again {reset_again}, flags {flags}"));
+        relay.stop();
+    }
+}
+
+/// A death before anything is abandoned leaves a session the contact can
+/// still accept: the round does not give it up, and under a conflict the
+/// reset stays refused.
+#[cfg(unix)]
+#[test]
+fn a_reset_cut_off_before_the_first_message_goes_keeps_the_session() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = reset_cut_off(&addr, &relay, "reset_after_mark");
+    let before = b.core.initiator_handshake(handle(&a)).unwrap().expect("our start");
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Conflict { can_resolve: false });
+    assert_eq!(b.core.initiator_handshake(handle(&a)).unwrap(), Some(before));
+    assert!(matches!(b.net.reset_session(a.pk.clone()), Err(CoreError::InvalidArgument { .. })));
+    talks_again(&a, &b, "kept");
+    relay.stop();
+}
+
+/// A conflict resolution cut off at the same place is not taken for a reset:
+/// rounds leave it as it is, and calling it again completes it.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_resolution_is_not_completed_as_a_reset() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&a, &b, "a1", "one");
+    say(&b, &a, "b1", "two");
+    a.net.sync_conversations();
+    let late = take(&relay, &addr, &b, any);
+    round(&[&b, &a]);
+    assert!(!late.is_empty());
+    assert_eq!(session(&a, &b), ChatSessionState::Conflict { can_resolve: true });
+    super::network_crash::run_child(&a, &addr, "resolve", Some("resolve_after_abandon"), &b.pk);
+    let a = a.restart(&addr);
+    let before = a.core.initiator_handshake(handle(&b)).unwrap().expect("our start");
+    round(&[&a]);
+    assert_eq!(a.core.initiator_handshake(handle(&b)).unwrap(), Some(before), "left alone");
+    a.net.resolve_session_conflict(b.pk.clone()).unwrap();
+    assert_eq!(session(&a, &b), ChatSessionState::AwaitingPeerSession);
+    talks_again(&a, &b, "resolved");
+    relay.stop();
+}
+
+/// The contact had accepted the session before the reset was cut off, and
+/// its answer is read before the next round: the session works, so the round
+/// keeps it.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_reset_of_a_session_the_contact_confirms_is_not_completed() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&b, &a, "b1", "one");
+    round(&[&b, &a]);
+    super::network_crash::run_child(&b, &addr, "reset", Some("reset_after_abandon"), &a.pk);
+    let b = b.restart(&addr);
+    assert_eq!(session(&b, &a), ChatSessionState::AwaitingPeer);
+    assert!(b.net.sync().errors.is_empty());
+    assert_eq!(session(&b, &a), ChatSessionState::Established, "confirmed by the answer");
+    round(&[&b]);
+    assert_eq!(session(&b, &a), ChatSessionState::Established, "kept");
+    rounds(&[&b, &a], 2);
+    assert!(!a.net.conversation(b.pk.clone()).unwrap().peer_reset, "nothing was restarted");
+    talks_again(&a, &b, "confirmed");
+    relay.stop();
+}
+
+/// A record of a contact with an unconfirmed session that cannot be read
+/// (its chat record, or its OPEN's send record) stops no round: another
+/// contact's text still arrives.
+#[test]
+fn a_damaged_record_beside_an_unconfirmed_session_does_not_stop_the_round() {
+    let hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{x:02x}")).collect() };
+    for damaged in ["chat-meta", "sendid"] {
+        let relay = start_relay();
+        let addr = relay.addr().to_string();
+        let (a, b) = two(&addr);
+        let c = Device::new(&addr, 3);
+        meet(&a, &b);
+        meet(&a, &c);
+        round(&[&a, &b, &c]);
+        say(&a, &b, "a1", "one");
+        round(&[&a]);
+        assert_eq!(session(&a, &b), ChatSessionState::AwaitingPeer);
+        say(&c, &a, "c1", "from c");
+        round(&[&c]);
+        let record = if damaged == "chat-meta" {
+            format!("chat-meta:v1/{}", hex(&b.pk))
+        } else {
+            let handshake = a.core.initiator_handshake(handle(&b)).unwrap().unwrap();
+            let open = crate::network::wire::client_id::open(&handshake);
+            format!("sendid:v1/{}/{}", hex(&b.pk), hex(&open))
+        };
+        {
+            let mut store = a.core.store.lock().unwrap();
+            store.get(&record).expect("the record exists");
+            store.put(&record, &[0xff; 3]).unwrap();
+        }
+        let r = a.net.sync_conversations();
+        assert!(!r.errors.is_empty(), "{damaged}: reported");
+        assert!(chat(&a, &c).contains(&(false, S::Received, "from c".into())), "{damaged}: {r:?}");
+        relay.stop();
+    }
+}
+
+/// A conflict resolution on another thread that runs while a round looks for
+/// a cut-off reset is not taken for one: its wait stays.
+#[cfg(unix)]
+#[test]
+fn a_resolution_during_the_rounds_check_keeps_its_wait() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&a, &b, "a1", "one");
+    say(&b, &a, "b1", "two");
+    round(&[&a]);
+    take(&relay, &addr, &b, any);
+    round(&[&b, &a]);
+    assert_eq!(session(&a, &b), ChatSessionState::Conflict { can_resolve: true });
+    take(&relay, &addr, &a, any);
+    let (net, pk) = (a.net.clone(), b.pk.clone());
+    crate::network::chat::test_hooks::set_before_open_read(move || net.resolve_session_conflict(pk).unwrap());
+    round(&[&a]);
+    assert_eq!(session(&a, &b), ChatSessionState::AwaitingPeerSession);
+    talks_again(&a, &b, "resolved");
+    relay.stop();
+}
+
+/// The contact had accepted the session before the reset was cut off and its
+/// answer is still on the relay: the round completes the reset the user
+/// asked for, and the contact is told of the restart.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_reset_of_a_session_the_contact_accepted_restarts_it() {
+    let relay = start_relay();
+    let addr = relay.addr().to_string();
+    let (a, b) = two(&addr);
+    meet(&a, &b);
+    round(&[&a, &b]);
+    say(&b, &a, "b1", "one");
+    round(&[&b, &a]);
+    super::network_crash::run_child(&b, &addr, "reset", Some("reset_after_abandon"), &a.pk);
+    let b = b.restart(&addr);
+    assert_eq!(session(&a, &b), ChatSessionState::Established);
+    rounds(&[&b, &a], 2);
+    assert!(a.net.conversation(b.pk.clone()).unwrap().peer_reset, "the restart is shown");
+    talks_again(&a, &b, "restarted");
+    relay.stop();
+}

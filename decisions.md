@@ -3311,3 +3311,7 @@ D-545 (2026-12-29, OWNER «Начинай» to the plan shown in the chat, sessi
 - Mutations in the copy: the two core locks reversed in one function (hang, caught by the watchdog and the tracker, 2 of 2); the in-transaction "still pinned" check removed from the chat meta write (deleted contact came back 60 times) and from `chat_send` (126 times); unchanged code 0. The first version of the scenario's own check listed nothing (a prefix listing is per namespace) and was fixed before these counts.
 - Read, not run: Android `MessengerService.messenger()` closes the previous messenger when the relay setting changes, while a screen may still be calling it; screens catch only `CoreException`. Possible crash, not reproduced. Not fixed; for the Owner to decide.
 - Not established: only the interleavings that happened; no phone, no Android scheduler, no Tor; Kotlin read only; no loom/shuttle model (no suspicious lock order was found).
+
+D-546 (2026-12-29, OWNER «Мерж 424», session `013Fd9w1po95HGcjEcSsjHNU`; AGENT record of "Arcium 1.46").
+- Fresh read before the merge: 6 of 6 check runs success, `clean`, no comments, head unchanged. Marked ready, merge commit pinned to the head: `main` = `6120e5eb310ee54278daa8dcf7226ab63a94fe4c`, parents `a4317ac`, `889fa29`; its tree equals the head's (`fd749179`).
+- The task of session 1.46 is done. For the Owner on github.com: delete `claude/relay-deploy-memory`. PR #425 (another session's) is open and was not touched.

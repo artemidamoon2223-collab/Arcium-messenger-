@@ -3343,3 +3343,9 @@ D-550 (2026-12-29, OWNER «Зарускай» (start the paid review of #426), s
 - Traced by the Builder: an OPEN cannot be too large (256 bytes against 65,536); clearing the conflict flag does no harm in `accept_withdrawal`; the untested refusal case (R426-1) run once in a scratch copy, passed, not added. True and older than the PR: `self.refresh(peer)?` at the start of a round can end it for all contacts when one contact's record is damaged in some other way. Not fixed; for the Owner to decide.
 - Cost: $5.98 for the run, the chat about $3.5 by the platform's estimate; the Owner had been told about $5 to $8 in all.
 - CI at the head 9 of 9 success, `clean`, no comments. Next: merge only on «Мерж 426»; then a tracker PR (R-55's row). Nothing merged.
+
+D-551 (2026-12-29, OWNER «Мерж 426», session `013Fd9w2S9PVVmRkWuKiLHEW`; AGENT record of "Arcium 1.47").
+- Fresh read before the merge: head `1d110d6c3a7725d197d2d62b24aa06cf93820715`, 9 of 9 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `53c2ee28df40cabf3f0ebf997e59a11ac2aad573`, parents `523ef48`, `1d110d6`; its tree equals the head's. Unsubscribed. Branch kept.
+- Tracker PR #427 (draft, rung 1, one file), branch `claude/tracker-426`, head `73c04cb0c6f578be2b904f06eeb43df0bfdb7885`: new R-99 FIXED with remaining items, R-55 PARTIAL, narrowed, a note on R-38 (OPEN). A fresh agent (Opus) on the first version: two must-fix, five should-fix, five nits, all applied; it did not read the corrected text.
+- Its main point, a correction for the Owner: before the fix the stuck state did not last for good; by the source it ended once the contact's prekeys rotated, within about two weeks (INFERRED). `docs/NET-MESSAGING.md:2508` still says "for good".
+- Next: merge #427 only on «Мерж 427». For the Owner on github.com: delete `claude/reset-cut-off`; the review chat of #426 can be archived. On the Owner's word: R-38 (one damaged record can end a round for all).

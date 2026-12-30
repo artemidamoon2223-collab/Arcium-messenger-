@@ -49,7 +49,9 @@
 //!
 //! What the run cannot do without a change to the program's code, and so
 //! leaves out: the far-skip wait reads the real clock (`this_millis`), so
-//! clock jumps do not move it; the refusal limiter (at most one refusal to a
+//! clock jumps do not move it (the room for answers to a contact, which
+//! grows by the same clock in the program, follows the scenario's here:
+//! [`set_clock`]); the refusal limiter (at most one refusal to a
 //! contact per `REFUSAL_INTERVAL`) reads the real clock too, so the calm lifts
 //! it once per interval of its own clock ([`World::refusal_wait`]), and with
 //! it the restart limiter (`RESTART_INTERVAL`), which reads it as well; a death
@@ -98,7 +100,7 @@
 use super::net_harness::*;
 use super::*;
 use crate::network::chat::{ChatEntry, ChatEntryState as S, ChatSessionState};
-use crate::network::{SyncReport, REFUSAL_INTERVAL, RESTART_INTERVAL};
+use crate::network::{relay_charge, SyncReport, REFUSAL_INTERVAL, RESTART_INTERVAL};
 use relay::protocol::{read_frame, write_frame, ErrorCode, Response};
 use relay::server::{serve, RelayConfig, RelayHandle};
 use std::collections::{BTreeMap, HashSet};
@@ -703,6 +705,23 @@ fn blank_numbers(s: &str) -> String {
     out.chars().take(160).collect()
 }
 
+/// Sets every reading of the device's clock that has a test aid to `now`,
+/// in seconds since the Unix epoch: seconds, minutes, and the milliseconds
+/// the room for answers to a contact grows by (`network.rs`, `room_clock`).
+/// On a phone they are one clock, so they move together here: during the
+/// events as in the calm, with the jumps of [`Ev::Clock`] (forward fills the
+/// room at most, back gives nothing), and in a phone opened again, whose
+/// room starts anew as in the program. The room's limit itself stays the
+/// program's. Left on the real clock, the room would get back in a run of
+/// seconds almost nothing of what a real phone gets in the hours the
+/// scenario plays, and the calm would report as stuck texts whose receipts
+/// only wait for room.
+fn set_clock(d: &Device, now: u64) {
+    d.net.set_now(Some(now));
+    d.net.set_minute(Some(now / 60));
+    d.net.set_room_clock(Some(now * 1000));
+}
+
 fn key_of(pk: &[u8]) -> [u8; 32] {
     pk.try_into().unwrap()
 }
@@ -824,9 +843,7 @@ impl World {
     fn clocks(&self) {
         for who in [Who::A, Who::B] {
             if let Some(d) = &self.phones[who.i()].dev {
-                let now = self.now(who);
-                d.net.set_now(Some(now));
-                d.net.set_minute(Some(now / 60));
+                set_clock(d, self.now(who));
             }
         }
     }
@@ -1463,8 +1480,7 @@ fn soak_child() {
     let s = |n: &str| String::from_utf8(read(n)).unwrap();
     let device = Device::reopen(&s("path"), s("byte").parse().unwrap(), &s("relay"));
     let now: u64 = s("now").parse().unwrap();
-    device.net.set_now(Some(now));
-    device.net.set_minute(Some(now / 60));
+    set_clock(&device, now);
     if dir.join("app_id").exists() {
         if device.net.chat_send(read("peer"), read("app_id"), s("text")).is_ok() {
             std::fs::write(dir.join("ok"), b"").unwrap();
@@ -1698,6 +1714,40 @@ fn soak_dead_end_reaches_the_notices_crash_points() {
         let hit = tally.stats.get(&format!("kill hit {point}")).copied().unwrap_or(0);
         assert!(hit > 0, "the death at {point} was not reached: {:?}", tally.stats);
     }
+}
+
+/// The room for answers to one contact (tracker R-97) runs out and comes
+/// back by the scenario's clock: A writes one text at a time, each draws a
+/// receipt of its own from B, until B has no room for one more. The last
+/// text then waits for its receipt, and the calm, minutes of the phones'
+/// clocks and moments of the real one, must bring it. Fails when the room
+/// does not grow in the scenario, be it that the program never refills it
+/// or that this file leaves its clock behind.
+#[test]
+fn soak_room_for_answers_comes_back_in_the_calm() {
+    let shape = Shape {
+        steps: 0,
+        cold: false,
+        level: 1,
+        strict: true,
+    };
+    let mut w = World::new(0, shape).unwrap_or_else(|f| panic!("{}: {}", f.kind, f.detail));
+    let a = core_crypto::session_handle::local_session_handle(&key_of(&w.phones[0].pk));
+    let mut texts = 0;
+    loop {
+        assert!(texts < 60, "{texts} texts, a receipt each, did not use up the room");
+        for ev in [Ev::Send(Who::A, 10), Ev::Round(Who::A), Ev::Round(Who::B), Ev::Round(Who::A)] {
+            w.step(ev).unwrap_or_else(|f| panic!("text {texts}, {ev:?}: {}: {}", f.kind, f.detail));
+        }
+        texts += 1;
+        if w.phones[0].shown.last().unwrap().state != S::Delivered {
+            break;
+        }
+    }
+    let left = w.phones[1].dev().net.answer_room(a);
+    let receipt = relay_charge(crate::network::wire::ids_envelope_len(1));
+    assert!(left < 2 * receipt, "the receipt waits for something else: {left} bytes of room left");
+    w.calm_and_check().unwrap_or_else(|f| panic!("after {texts} texts: {}: {}", f.kind, f.detail));
 }
 
 /// Panics on threads other than the scenario's own (the relay's, the

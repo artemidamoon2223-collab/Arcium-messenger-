@@ -81,6 +81,12 @@
 //! events almost never build; so one seed in 16 of those that start with a
 //! session starts in that dead end ([`dead_end`]).
 //!
+//! The room for answers to a contact rarely runs low in a random scenario:
+//! it grows with the scenario's clock, jumps forward included. So in one seed
+//! in 8 ([`starts_without_room`]) each phone has none left when the
+//! events begin and each time it is opened again, and deaths, resets and
+//! lost envelopes meet answers and session starts that wait for room.
+//!
 //! The quick test ([`soak_quick`]) runs two seeds and a dozen short aimed
 //! scenarios, in about 20 s of a debug build on an idle machine (more under
 //! load). The long one is `#[ignore]`, best in release, and alone in its
@@ -296,6 +302,13 @@ pub(super) fn shape(seed: u64, steps: usize) -> Shape {
 /// list is longer than the steps asked.
 fn starts_in_dead_end(seed: u64, shape: Shape) -> bool {
     !shape.cold && seed % 16 == 5
+}
+
+/// Whether the phones of `seed` have no room left for answers to each other
+/// ([`World::use_up_room`]): one seed in 8. The events are the same with it
+/// or without.
+fn starts_without_room(seed: u64) -> bool {
+    seed % 8 == 3
 }
 
 /// The dead end of `docs/PRE-CONFIRMATION-DESIGN.md` section 3, as
@@ -714,12 +727,17 @@ fn blank_numbers(s: &str) -> String {
 /// room starts anew as in the program. The room's limit itself stays the
 /// program's. Left on the real clock, the room would get back in a run of
 /// seconds almost nothing of what a real phone gets in the hours the
-/// scenario plays, and the calm would report as stuck texts whose receipts
-/// only wait for room.
+/// scenario plays, and the calm would report as stuck texts that only wait
+/// for room, for their receipt or for a new session.
 fn set_clock(d: &Device, now: u64) {
     d.net.set_now(Some(now));
     d.net.set_minute(Some(now / 60));
     d.net.set_room_clock(Some(now * 1000));
+}
+
+/// What the smallest receipt takes from the room for answers.
+fn receipt_charge() -> u64 {
+    relay_charge(crate::network::wire::ids_envelope_len(1))
 }
 
 fn key_of(pk: &[u8]) -> [u8; 32] {
@@ -827,7 +845,27 @@ impl World {
                 w.observe(who)?;
             }
         }
+        for who in [Who::A, Who::B] {
+            w.use_up_room(who);
+        }
         Ok(w)
+    }
+
+    /// In a seed that asks for it ([`starts_without_room`]): `who`'s room for
+    /// answers to its contact is used up, as by a contact that drew many
+    /// answers just before. From here on it is the program's: it grows by the
+    /// phone's clock and is spent. Not in a child ([`Self::kill`]), which has
+    /// the room of a new process for its one step.
+    fn use_up_room(&self, who: Who) {
+        if starts_without_room(self.seed) {
+            let phone = &self.phones[who.i()];
+            phone.dev().net.set_answer_room(self.contact(who), 0);
+        }
+    }
+
+    /// The handle of `who`'s session with the other phone.
+    fn contact(&self, who: Who) -> u64 {
+        core_crypto::session_handle::local_session_handle(&key_of(&self.phones[who.other().i()].pk))
     }
 
     fn count(&mut self, what: &str) {
@@ -1028,6 +1066,7 @@ impl World {
         // `shown` stays: the history must survive the restart.
         p.dev = Some(Device::reopen(&p.path, p.byte, &p.proxy.addr));
         self.clocks();
+        self.use_up_room(who);
     }
 
     /// Runs `who`'s next step in a child process that dies at `point`.
@@ -1141,6 +1180,9 @@ impl World {
                 }
                 None => {
                     self.round(who)?;
+                    if self.phones[who.i()].dev().net.answer_room(self.contact(who)) < receipt_charge() {
+                        self.count("rounds among the events that end without room for a receipt");
+                    }
                 }
             },
             Ev::Open(who) => {
@@ -1732,7 +1774,6 @@ fn soak_room_for_answers_comes_back_in_the_calm() {
         strict: true,
     };
     let mut w = World::new(0, shape).unwrap_or_else(|f| panic!("{}: {}", f.kind, f.detail));
-    let a = core_crypto::session_handle::local_session_handle(&key_of(&w.phones[0].pk));
     let mut texts = 0;
     loop {
         assert!(texts < 60, "{texts} texts, a receipt each, did not use up the room");
@@ -1744,9 +1785,9 @@ fn soak_room_for_answers_comes_back_in_the_calm() {
             break;
         }
     }
-    let left = w.phones[1].dev().net.answer_room(a);
-    let receipt = relay_charge(crate::network::wire::ids_envelope_len(1));
-    assert!(left < 2 * receipt, "the receipt waits for something else: {left} bytes of room left");
+    // Since B's round only A's last one passed: 7 s, about 170 bytes.
+    let left = w.phones[1].dev().net.answer_room(w.contact(Who::B));
+    assert!(left < receipt_charge() + 256, "the receipt waits for something else: {left} bytes of room left");
     w.calm_and_check().unwrap_or_else(|f| panic!("after {texts} texts: {}: {}", f.kind, f.detail));
 }
 

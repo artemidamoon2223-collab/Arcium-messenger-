@@ -10,7 +10,7 @@ verification step — "it looks right" is not one.
 ☐ cargo test --locked -p core-transport              →  0 упавших
 ☐ cargo clippy --workspace --locked -- -D warnings   →  0 предупреждений
 ☐ tsc --noEmit                              →  0 ошибок  (если трогал TS)
-☐ длинный тест переписки (ниже, «The long conversation test»)  →  SOAK DONE … 0 failed, 0 hung  (если менялось поведение сети, доставки или relay)
+☐ длинный тест переписки, если нужен        →  SOAK DONE … 0 failed, 0 hung, 0 panics … и test result: ok  (когда нужен: ниже, «The long conversation test», When)
 ☐ grep на висячие ссылки                    →  нет
 ☐ diff затрагивает ТОЛЬКО запрошенное       →  да
 ☐ инженерное ревью (karpathy-review.md)     →  блок результата в отчёте
@@ -50,41 +50,55 @@ short tests (`soak_quick` and its neighbours, part of `cargo test`);
 **When.** The change alters the behaviour of program code in
 `crates/mobile-ffi/src/network.rs`, `crates/mobile-ffi/src/network/`,
 `crates/mobile-ffi/src/messaging_api.rs`, `crates/core-protocol/src/` or
-`crates/relay/src/`. A change to tests, comments, documentation or error
-texts alone does not need it; a change to `soak.rs` itself does. Whether
-behaviour changes is confirmed as the ladder in `CLAUDE.md` says
-(«Ревью и CI»); if in doubt, run it.
+`crates/relay/src/`. The list is a minimum: it is needed too when a change
+to other code (the ratchet, prekeys, handshakes, the store) alters how texts
+are delivered, or how a session is started, renewed or recovered. A change
+to tests, comments, documentation or error texts alone does not need it; a
+change to `soak.rs` itself does. Whether behaviour changes is confirmed as
+the ladder in `CLAUDE.md` says («Ревью и CI»); if in doubt, run it.
 
-**How.** 30 minutes, in release, on the code that will be merged, from a
-first seed no earlier run used: without `SOAK_FROM` every run starts from
-the same seed and mostly repeats the last one. Run it in the background,
-with no other build or test beside it:
+**How.** 30 minutes, in release, on the code that will be merged, from a new
+first seed: without `SOAK_FROM` every run starts from the same seed and
+mostly repeats the last one. Run it in the background, with no other build
+or test beside it, and give the command a time limit of at least 90 minutes:
+the build comes before the 30 minutes, and the last scenarios and the
+shrinking of a failure after them.
 
 ```bash
-SOAK_FROM=<new first seed> SOAK_MINUTES=30 SOAK_THREADS=4 \
+SOAK_FROM=$(date +%s)000 SOAK_MINUTES=30 SOAK_THREADS=4 \
   cargo test --locked -p mobile-ffi --release soak_long -- --ignored --nocapture
 ```
 
-Quote the `SOAK DONE …` line word for word in the PR, with the first seed
-and the SHA it ran on. Code of the paths above, or `soak.rs`, changed after
-the run: run it again, unless only comments changed.
+Quote the `SOAK DONE …` and `test result:` lines word for word in the PR,
+with the first seed and the SHA it ran on. A run without its `SOAK DONE`
+line is no result. After a later change to the branch that by **When** needs
+the run, run it again; an update of the branch that only merges the base
+(`repo-change-protocol` §7, step 3) does not need one.
 
 **If it fails.** A failed or hung seed, or a panic, is explained in the PR,
-never left out or waved off as noise. Replay the seed with `soak_one` (the
-commands are in the file's description) on the change and on its base:
+never left out or waved off as noise. Replay the seed several times with
+`soak_one` (the commands are in the file's description) on the change and on
+its base, with the same `soak.rs` on both, since a change to it can change
+what a seed does; if it cannot be the same, say so:
 
-- it passes on the base: the change broke something, or changed a rule the
-  test has not learned (a new wait or limit). Say which, and show it. Teach
-  the test the new rule; never make it ask for less to get it to pass;
-- it fails on the base too: an older defect of the program or of the test.
-  Report it to the owner; its fix is another PR;
-- it does not repeat: say so. The keys are new in every run, so one pass
-  does not clear a seed.
+- it fails on the change and passes each time on the base: most likely the
+  change broke something, or changed a rule the test has not learned (a new
+  wait or limit). Find out which, and show it. Teach the test the new rule;
+  never make it ask for less to get it to pass;
+- it fails on the base too, in the same way: an older defect of the program
+  or of the test. Report it to the owner; its fix is another PR;
+- it does not repeat: say so. The keys are new in every run, so a pass does
+  not clear a seed.
+
+The item is met only by a clean run on the final code. After a failure that
+this PR does not fix, it stays unmet: say so in the PR and to the owner, who
+decides. A later clean run does not replace the report of the failed one.
 
 **What it does not show.** A clean run is not proof: a rare failure can be
 missed in 30 minutes, and the file's description lists what the scenarios
 leave out. Its relay is a V1 one (`serve`), so what only V2 does (TLS, AUTH,
-the cap for one sender and the room kept after a deletion) is not run. It
+the cap for one sender and the room kept after a deletion) is not run, nor
+is Tor: for a change there, name the tests that do cover it. The long test
 replaces no other test and no review.
 
 ## Which CI checks a diff actually triggers

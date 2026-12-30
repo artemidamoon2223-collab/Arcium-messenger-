@@ -244,12 +244,17 @@ Android contact-card and add-contact code. Specification:
   round completes the reset before it reads the mailbox; `reset_session`
   completes it too, also under a recorded conflict (tracker R-99;
   `docs/NET-MESSAGING.md` §10, "Reset"). A conflict resolution cut the same
-  way is told apart by the wait it records before it abandons anything. For
+  way is told apart by the wait it records before it abandons anything; a
+  restart after a refusal cut at the same place leaves the same state and is
+  completed the same way, on purpose. Other cuts of a reset or a resolution
+  are completed by no round, only by calling it again or by resolving the
+  conflict (tracker R-55; §10). For
   a change to the steps of giving a session up, or to their order: at each
   point where the process can die, what does the next round find, and does
   the conversation go on? A new step must not leave a state that neither a
-  round nor the user's repeated call completes, nor one that
-  `reset_was_cut_off` takes for another.
+  round nor the user's repeated call or resolve completes, nor one that
+  `reset_was_cut_off` takes for a cut reset when completing it as one would
+  be wrong.
 - **How often a contact may restart.** Every accepted restart consumes this
   device's one-time prekey, so a contact restarting over and over could keep
   every other contact from starting a session. At most one restart of an
@@ -350,17 +355,26 @@ Specification: `docs/NET-MESSAGING.md`.
   `ANSWER_ROOM_*` and `ANSWER_WINDOW`), counted as the relay counts
   (`relay_charge`) and growing by this device's clock (`room_clock`). From it
   are taken receipts (`commit_receipts` in `network/inbox.rs`), except one
-  that names `MAX_RECEIPT_IDS` messages; answers to repeats, GONE included
+  that names `MAX_RECEIPT_IDS` messages; the receipt `mark_read` commits
+  (`network.rs`); answers to repeats, GONE included
   (`commit_answers`); answers to rekey offers (`network/rekey.rs`); and the
   sessions this layer starts by itself, whatever the reason
-  (`room_to_start`, `spend_room_to_start`). Check that a change:
+  (`room_to_start`, `spend_room_to_start`). Do not claim more for it than §5
+  does: it is kept in memory, so each new process starts it at
+  `ANSWER_ROOM_AT_START`; contacts together draw as many times as much; and
+  it is a share of the default cap, not of the relay's own setting. Check
+  that a change:
   - asks the room before, and takes from it after, everything new that a
     contact can make this device send, or names another bound for it;
   - adds no reason to start a session that goes around `room_to_start` (the
     exported `start_session` does not ask, and the app must not come to call
     it on something a contact does);
-  - loses nothing when there is no room: what is owed waits in the inbox, the
-    state or the store, and goes in a later round;
+  - drops nothing for lack of room that will not be found again: a first
+    receipt waits in the inbox, the answer to a rekey offer in the session's
+    state, a session start in the store. Answers to repeats wait in memory
+    only (at most `NOTED_PER_SESSION`), and one lost there is found again
+    when the message arrives again. §5 ("Limits") names the known cost when
+    the contact replaces the session meanwhile;
   - keeps the room kept back for the answer to a rekey offer (`answer_ids`)
     and for first receipts (`ANSWER_ROOM_FOR_RECEIPTS`), so that repeats
     cannot hold up either;
@@ -382,12 +396,16 @@ Specification: `docs/NET-MESSAGING.md`.
   through one forwarder (an onion service) share one address.
 - **When a sender gets room back.** `max_sender_bytes` counts more than what
   is stored: the room of an envelope its recipient deleted goes on counting
-  for its sender until one of the relay's daily marks (`ROOM_PERIOD`,
-  `State::kept` in `crates/relay/src/server.rs`; the rule is in the module's
-  description and in `docs/NET-MESSAGING.md` §3, Retention; tracker R-93).
-  Given back at once, it would show the sender when the recipient deleted
-  the envelope. Check that a change gives no room back at a moment that
-  depends on the deletion, a restart of the relay included; that the marks
+  for its sender until the first of the relay's daily marks after the
+  deletion, but not before the second after the envelope was last sent; or
+  until the envelope would have expired, if that is sooner (`ROOM_PERIOD`,
+  `release_period`, `State::kept` in `crates/relay/src/server.rs`;
+  `docs/NET-MESSAGING.md` §3, Retention; tracker R-93). Given back at once,
+  or already at the first mark after it was sent, it would show the sender
+  when the recipient deleted the envelope. In which periods an owner deletes
+  still shows (§3): do not claim more. Check that a change gives room back
+  only at those moments, never at one that shows when within a period the
+  deletion was, a restart of the relay included; that the marks
   stay the same for every sender; that an envelope sent again while its room
   is kept does not count twice and is not answered FULL for that reason; and
   that nothing else in an answer (its byte, or a disk write it waits for)

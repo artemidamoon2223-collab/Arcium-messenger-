@@ -73,8 +73,9 @@ Two test assets that are easy to miss:
   phones and a relay; CI runs only its short part. When to run the long one:
   `delivery-checklist.md`, "The long conversation test".
 - `crates/core-crypto/tests/data/` — published test vectors (Wycheproof, and
-  NIST ACVP for ML-KEM-1024) for the primitives the crate uses; its
-  `README.md` names the sources, the hashes and the tests that read them.
+  NIST ACVP for ML-KEM-1024) for X25519, Ed25519, XChaCha20-Poly1305 and
+  ML-KEM; its `README.md` names the sources, the hashes and the tests that
+  read them.
 
 Crypto layering rules for these crates are in `CLAUDE.md` and are not repeated
 here.

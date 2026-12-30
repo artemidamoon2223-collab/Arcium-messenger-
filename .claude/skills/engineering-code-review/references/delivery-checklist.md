@@ -10,6 +10,7 @@ verification step — "it looks right" is not one.
 ☐ cargo test --locked -p core-transport              →  0 упавших
 ☐ cargo clippy --workspace --locked -- -D warnings   →  0 предупреждений
 ☐ tsc --noEmit                              →  0 ошибок  (если трогал TS)
+☐ длинный тест переписки (ниже, «The long conversation test»)  →  SOAK DONE … 0 failed, 0 hung  (если менялось поведение сети, доставки или relay)
 ☐ grep на висячие ссылки                    →  нет
 ☐ diff затрагивает ТОЛЬКО запрошенное       →  да
 ☐ инженерное ревью (karpathy-review.md)     →  блок результата в отчёте
@@ -37,6 +38,54 @@ a constant of a standard algorithm, and that no owner-gated rule covers
 not every crypto use); until it has one, `qc.py classify` classes such a
 change by its contents. Renaming or removing a file a rule names fails
 `qc.py self-test` in CI until the rule follows.
+
+## The long conversation test
+
+`crates/mobile-ffi/src/tests/soak.rs` plays random conversations of two
+phones and a relay under a bad network, with crashes, restarts and clock
+jumps, and looks for a text lost, shown twice or stuck. CI runs only its
+short tests (`soak_quick` and its neighbours, part of `cargo test`);
+`soak_long` is `#[ignore]` and runs only when somebody starts it.
+
+**When.** The change alters the behaviour of program code in
+`crates/mobile-ffi/src/network.rs`, `crates/mobile-ffi/src/network/`,
+`crates/mobile-ffi/src/messaging_api.rs`, `crates/core-protocol/src/` or
+`crates/relay/src/`. A change to tests, comments, documentation or error
+texts alone does not need it; a change to `soak.rs` itself does. Whether
+behaviour changes is confirmed as the ladder in `CLAUDE.md` says
+(«Ревью и CI»); if in doubt, run it.
+
+**How.** 30 minutes, in release, on the code that will be merged, from a
+first seed no earlier run used: without `SOAK_FROM` every run starts from
+the same seed and mostly repeats the last one. Run it in the background,
+with no other build or test beside it:
+
+```bash
+SOAK_FROM=<new first seed> SOAK_MINUTES=30 SOAK_THREADS=4 \
+  cargo test --locked -p mobile-ffi --release soak_long -- --ignored --nocapture
+```
+
+Quote the `SOAK DONE …` line word for word in the PR, with the first seed
+and the SHA it ran on. Code of the paths above, or `soak.rs`, changed after
+the run: run it again, unless only comments changed.
+
+**If it fails.** A failed or hung seed, or a panic, is explained in the PR,
+never left out or waved off as noise. Replay the seed with `soak_one` (the
+commands are in the file's description) on the change and on its base:
+
+- it passes on the base: the change broke something, or changed a rule the
+  test has not learned (a new wait or limit). Say which, and show it. Teach
+  the test the new rule; never make it ask for less to get it to pass;
+- it fails on the base too: an older defect of the program or of the test.
+  Report it to the owner; its fix is another PR;
+- it does not repeat: say so. The keys are new in every run, so one pass
+  does not clear a seed.
+
+**What it does not show.** A clean run is not proof: a rare failure can be
+missed in 30 minutes, and the file's description lists what the scenarios
+leave out. Its relay is a V1 one (`serve`), so what only V2 does (TLS, AUTH,
+the cap for one sender and the room kept after a deletion) is not run. It
+replaces no other test and no review.
 
 ## Which CI checks a diff actually triggers
 

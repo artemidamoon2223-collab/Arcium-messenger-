@@ -75,7 +75,8 @@ with the first seed and the SHA it ran on. A run without its `SOAK DONE`
 line is no result. After a later change to the branch that by **When** needs
 the run, run it again. An update that only merges the base
 (`repo-change-protocol` §7, step 3) needs a new run only if what the base
-brought would need one by **When**; otherwise the earlier run stands.
+brought would need one by **When**; otherwise the earlier run stands, and
+the PR says so.
 
 **If it fails.** A failed or hung seed, or a panic, is explained in the PR,
 never left out or waved off as noise. Replay the seed several times with

@@ -246,9 +246,10 @@ Android contact-card and add-contact code. Specification:
   `docs/NET-MESSAGING.md` §10, "Reset"). A conflict resolution cut the same
   way is told apart by the wait it records before it abandons anything; a
   restart after a refusal cut at the same place leaves the same state and is
-  completed the same way, on purpose. A reset or a resolution cut earlier,
-  before the session is removed, is completed by no round, only by calling
-  it again or by resolving the conflict; so is a reset cut at the place
+  completed the same way, on purpose. A reset cut before that place, a
+  reset of an established session cut before its removal, and any such cut
+  of a resolution are completed by no round, only by calling it again or by
+  resolving the conflict; so is a reset cut at the place
   above while the wait of an earlier resolution remains (tracker R-55, R-99;
   §10). A reset stores its request to start again in the same commit that
   removes the session, so one cut after that goes on in a later round. For

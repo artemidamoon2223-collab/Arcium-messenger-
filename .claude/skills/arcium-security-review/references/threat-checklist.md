@@ -246,9 +246,12 @@ Android contact-card and add-contact code. Specification:
   `docs/NET-MESSAGING.md` §10, "Reset"). A conflict resolution cut the same
   way is told apart by the wait it records before it abandons anything; a
   restart after a refusal cut at the same place leaves the same state and is
-  completed the same way, on purpose. Other cuts of a reset or a resolution
-  are completed by no round, only by calling it again or by resolving the
-  conflict (tracker R-55; §10). For
+  completed the same way, on purpose. A reset or a resolution cut earlier,
+  before the session is removed, is completed by no round, only by calling
+  it again or by resolving the conflict; so is a reset cut at the place
+  above while the wait of an earlier resolution remains (tracker R-55, R-99;
+  §10). A reset stores its request to start again in the same commit that
+  removes the session, so one cut after that goes on in a later round. For
   a change to the steps of giving a session up, or to their order: at each
   point where the process can die, what does the next round find, and does
   the conversation go on? A new step must not leave a state that neither a
@@ -402,10 +405,11 @@ Specification: `docs/NET-MESSAGING.md`.
   `release_period`, `State::kept` in `crates/relay/src/server.rs`;
   `docs/NET-MESSAGING.md` §3, Retention; tracker R-93). Given back at once,
   or already at the first mark after it was sent, it would show the sender
-  when the recipient deleted the envelope. In which periods an owner deletes
-  still shows (§3): do not claim more. Check that a change gives room back
-  only at those moments, never at one that shows when within a period the
-  deletion was, a restart of the relay included; that the marks
+  when the recipient deleted the envelope. What still shows is in §3: in
+  which periods an owner deletes and, a period late, about when its last
+  round was before a whole period without one. Do not claim more. Check that
+  a change gives room back only at those moments, and at none that shows
+  more than that, a restart of the relay included; that the marks
   stay the same for every sender; that an envelope sent again while its room
   is kept does not count twice and is not answered FULL for that reason; and
   that nothing else in an answer (its byte, or a disk write it waits for)

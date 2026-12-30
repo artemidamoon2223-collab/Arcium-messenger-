@@ -65,15 +65,17 @@ the build comes before the 30 minutes, and the last scenarios and the
 shrinking of a failure after them.
 
 ```bash
-SOAK_FROM=$(date +%s)000 SOAK_MINUTES=30 SOAK_THREADS=4 \
+FROM=$(date +%s)000; echo "first seed $FROM"
+SOAK_FROM=$FROM SOAK_MINUTES=30 SOAK_THREADS=4 \
   cargo test --locked -p mobile-ffi --release soak_long -- --ignored --nocapture
 ```
 
 Quote the `SOAK DONE …` and `test result:` lines word for word in the PR,
 with the first seed and the SHA it ran on. A run without its `SOAK DONE`
 line is no result. After a later change to the branch that by **When** needs
-the run, run it again; an update of the branch that only merges the base
-(`repo-change-protocol` §7, step 3) does not need one.
+the run, run it again. An update that only merges the base
+(`repo-change-protocol` §7, step 3) needs a new run only if what the base
+brought would need one by **When**; otherwise the earlier run stands.
 
 **If it fails.** A failed or hung seed, or a panic, is explained in the PR,
 never left out or waved off as noise. Replay the seed several times with
@@ -85,12 +87,15 @@ what a seed does; if it cannot be the same, say so:
   change broke something, or changed a rule the test has not learned (a new
   wait or limit). Find out which, and show it. Teach the test the new rule;
   never make it ask for less to get it to pass;
-- it fails on the base too, in the same way: an older defect of the program
-  or of the test. Report it to the owner; its fix is another PR;
+- it fails on the base too, with the same kind (the word after `failed:`; a
+  hang hangs there too): an older defect of the program or of the test.
+  Report it to the owner; its fix is another PR. Another kind on the base
+  says nothing about this failure: look for both;
 - it does not repeat: say so. The keys are new in every run, so a pass does
   not clear a seed.
 
-The item is met only by a clean run on the final code. After a failure that
+The item is met only by a clean run that, by the rules above, stands for the
+final code. After a failure that
 this PR does not fix, it stays unmet: say so in the PR and to the owner, who
 decides. A later clean run does not replace the report of the failed one.
 

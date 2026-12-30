@@ -724,8 +724,8 @@ fn blank_numbers(s: &str) -> String {
 /// On a phone they are one clock, so they move together here: during the
 /// events as in the calm, with the jumps of [`Ev::Clock`] (forward fills the
 /// room at most, back gives nothing), and in a phone opened again, whose
-/// room starts anew as in the program. The room's limit itself stays the
-/// program's. Left on the real clock, the room would get back in a run of
+/// room starts anew as in the program (and is then used up in the seeds of
+/// [`starts_without_room`]). The room's limit itself stays the program's. Left on the real clock, the room would get back in a run of
 /// seconds almost nothing of what a real phone gets in the hours the
 /// scenario plays, and the calm would report as stuck texts that only wait
 /// for room, for their receipt or for a new session.
@@ -853,7 +853,8 @@ impl World {
 
     /// In a seed that asks for it ([`starts_without_room`]): `who`'s room for
     /// answers to its contact is used up, as by a contact that drew many
-    /// answers just before. From here on it is the program's: it grows by the
+    /// answers just before. Harsher than a phone, where a new process starts
+    /// with 64 KiB and only answers and session starts use it up. From here on it is the program's: it grows by the
     /// phone's clock and is spent. Not in a child ([`Self::kill`]), which has
     /// the room of a new process for its one step.
     fn use_up_room(&self, who: Who) {
@@ -1701,7 +1702,8 @@ fn aimed() -> Vec<(&'static str, Vec<Ev>)> {
 }
 
 /// On every `cargo test`, in about 20 s of an idle debug build: two seeds with
-/// faults at the highest level (seed 1 starts cold), then the aimed
+/// faults at the highest level (seed 1 starts cold, seed 3 has no
+/// room for answers), then the aimed
 /// scenarios.
 #[test]
 fn soak_quick() {

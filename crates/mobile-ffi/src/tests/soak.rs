@@ -854,9 +854,10 @@ impl World {
     /// In a seed that asks for it ([`starts_without_room`]): `who`'s room for
     /// answers to its contact is used up, as by a contact that drew many
     /// answers just before. Harsher than a phone, where a new process starts
-    /// with 64 KiB and only answers and session starts use it up. From here on it is the program's: it grows by the
-    /// phone's clock and is spent. Not in a child ([`Self::kill`]), which has
-    /// the room of a new process for its one step.
+    /// with 64 KiB and only answers and session starts use it up. From here
+    /// on it is the program's: it grows by the phone's clock and is spent.
+    /// Not in a child ([`Self::kill`]), which has the room of a new process
+    /// for its one step.
     fn use_up_room(&self, who: Who) {
         if starts_without_room(self.seed) {
             let phone = &self.phones[who.i()];
@@ -1702,9 +1703,8 @@ fn aimed() -> Vec<(&'static str, Vec<Ev>)> {
 }
 
 /// On every `cargo test`, in about 20 s of an idle debug build: two seeds with
-/// faults at the highest level (seed 1 starts cold, seed 3 has no
-/// room for answers), then the aimed
-/// scenarios.
+/// faults at the highest level (seed 1 starts cold, seed 3 has no room for
+/// answers), then the aimed scenarios.
 #[test]
 fn soak_quick() {
     for seed in [1u64, 3] {

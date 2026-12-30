@@ -4,7 +4,7 @@
 > an action. Verify each line against its source before acting; the source
 > wins. Public repository — no secrets. Replace wholesale; git keeps history.
 
-Updated: 2026-12-29 UTC (after D-552), by session 1.47 (013Fd9w2S9PVVmRkWuKiLHEW); open PRs: none
+Updated: 2026-12-30 UTC (after D-553), by session 1.49 (013Fd9w2szeSN3XCdTQQScbG); open PRs: #428 (draft)
 
 ## Read first
 The session hook shows only the first 8,000 bytes of this file and almost nothing of `decisions.md`. The handoff from Arcium 1 (roles, how a change travels, the Arcium 2 review recipe, platform facts, open items) is entry **D-165**, with the Owner's order in D-166 and corrections in D-167 and D-168 (the later entry wins). Read all four in full before any work:
@@ -19,7 +19,7 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 1. Read this file and D-165 to D-168 (command above); older entries of `decisions.md` when a line here cites them.
 2. Re-verify the main SHA and the open PRs on GitHub. On any mismatch, this file is stale.
 3. Act only on the Owner's current instruction. AGENT and PROPOSAL records are not Owner decisions.
-4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-553.
+4. To update: append to `decisions.md`, replace this file, commit only these two files, push normally (never force) (`repo-change-protocol` §10). Next entry: D-554.
 5. At the start, `git fetch origin main` and compare `git rev-parse HEAD` with `origin/main`. If they differ, now or later, read CLAUDE.md and the skills from `origin/main`, not from the working tree.
 
 ## Baseline (re-verify)
@@ -27,9 +27,9 @@ Russian, plain words, result first, one step at a time. Answer rules (D-178, D-1
 - reliability-system (private) `main` = `70c287e`: Reliability System V1.2-review with the Owner's baseline (D-143).
 
 ## Open now
-- Session 1.47 (D-548..D-552): done. Fuzzing of message receive; its one low finding fixed (#426, tracker #427). On the Owner's word: R-38, one damaged record can end a round for all.
-- Session 1.48 (D-545, D-547): done. No thread race found; the Android crash on changing the relay fixed (#425). Never merge: `claude/android-relay-change-close-mut`.
-- Session 1.46 (D-543, D-544, D-546): done, relay memory measured; #424 merged (server of 2 GB, two lower limits in `docs/RELAY-DEPLOY.md`).
+- Session 1.49 (D-553): PAUSED by the Owner («Пока не делаем тесты»). #428, the long test's false failures, ready but its CI never left GitHub's queue; no test runs until the Owner says so. Then green CI and «Мерж 428».
+- Session 1.47 (D-548..D-552): done. On the Owner's word: R-38, one damaged record can end a round for all.
+- Session 1.48 (D-545, D-547): done. Never merge: `claude/android-relay-change-close-mut`.
 - Sessions 1.45, 1.44 (D-533..D-542): done. On the Owner's word: licence before a release; app icon; a screen hint why a session start waits.
 - Session 1.42 (D-529): done. For the Owner's decision: П1–П4 (D-529).
 - Session 1.41 (D-526..D-528): done. Left on the Owner's word: D-528. Never merge: `claude/android-confirm-resolve-add-mut`.

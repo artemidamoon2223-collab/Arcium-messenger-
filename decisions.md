@@ -3374,3 +3374,7 @@ D-555 (2026-12-31, OWNER «Да» to the plan, session `013Fd9w4FHq6KCn74WfuCy7N
 - New rule, approved with the plan: a change in the behaviour of the network layer, durable delivery or the relay runs `soak_long` for 30 minutes from a new first seed and quotes its lines in the PR. A failure the PR does not fix leaves the item unmet; the Owner decides.
 - Checks: `SOAK DONE 2842 scenarios (400 steps each) in 1802 s; 0 failed, 0 hung, 0 panics off the scenarios' threads` (seed 400000, code of `bd9793d`); CI 6 of 6 success at the head. Fresh agent (Opus), three passes: WEAKENING none; its 16 findings corrected; it did not re-read the last commit (two wordings it proposed). Arcium 2 not run (not advised).
 - Next, on the Owner's word: «Мерж 429».
+
+D-556 (2026-12-31, OWNER «Мерж 429», session `013Fd9w4FHq6KCn74WfuCy7N`; AGENT record of "Arcium 1.50").
+- Fresh read before the merge: head `ef7af08c2c2768707a77566af2ad77e286125dde`, 6 of 6 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `400a5e02eb96a1fceeff99a68bdd6ca4db2875da`, parents `bd9793d`, `ef7af08`; its tree equals the head's. Branch kept. No open PR.
+- From now on the long test rule of `delivery-checklist.md` ("The long conversation test") applies. The task of session 1.50 is done. For the Owner on github.com: delete `claude/skills-answer-room-soak`.

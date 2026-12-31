@@ -235,6 +235,30 @@ Android contact-card and add-contact code. Specification:
   the keys it derives, not its bytes); and that the old session's texts are
   given up (`NotDelivered`), never shown `Delivered` without a receipt.
   Local removal follows the S2-B2 §6a rules.
+- **A reset cut off by a process death.** A reset is several commits, and the
+  process can die between any two of them. A death after the OPEN of this
+  device's own unconfirmed session was abandoned and before the session was
+  removed leaves a session the contact can never accept, unless it had
+  accepted it before. `reset_was_cut_off` (`network/chat.rs`) recognises
+  that state from the stored records, and the next `sync_conversations`
+  round completes the reset before it reads the mailbox; `reset_session`
+  completes it too, also under a recorded conflict (tracker R-99;
+  `docs/NET-MESSAGING.md` §10, "Reset"). A conflict resolution cut the same
+  way is told apart by the wait it records before it abandons anything; a
+  restart after a refusal cut at the same place leaves the same state and is
+  completed the same way, on purpose. A reset cut before that place, a
+  reset of an established session cut before its removal, and any such cut
+  of a resolution are completed by no round, only by calling it again or by
+  resolving the conflict; so is a reset cut at the place
+  above while the wait of an earlier resolution remains (tracker R-55, R-99;
+  §10). A reset stores its request to start again in the same commit that
+  removes the session, so one cut after that goes on in a later round. For
+  a change to the steps of giving a session up, or to their order: at each
+  point where the process can die, what does the next round find, and does
+  the conversation go on? A new step must not leave a state that neither a
+  round nor the user's repeated call or resolve completes, nor one that
+  `reset_was_cut_off` takes for a cut reset when completing it as one would
+  be wrong.
 - **How often a contact may restart.** Every accepted restart consumes this
   device's one-time prekey, so a contact restarting over and over could keep
   every other contact from starting a session. At most one restart of an
@@ -326,6 +350,40 @@ Specification: `docs/NET-MESSAGING.md`.
   tracker R-37), and refusals to one contact are spaced by
   `REFUSAL_INTERVAL` (`network/refusals.rs`). A new automatic reply to
   something the relay can replay needs such a bound.
+- **The room for answers to one contact.** What this device sends counts
+  under the relay's cap for one sender, also after the contact deleted it
+  (next item), and a contact decides how many answers it draws; without a
+  bound one contact could use up what this device may send to everybody
+  (tracker R-97, R-98; `docs/NET-MESSAGING.md` §5, "The room for answers").
+  So each contact has a room (`answer_room` in `network.rs`; the constants
+  `ANSWER_ROOM_*` and `ANSWER_WINDOW`), counted as the relay counts
+  (`relay_charge`) and growing by this device's clock (`room_clock`). From it
+  are taken receipts (`commit_receipts` in `network/inbox.rs`), except one
+  that names `MAX_RECEIPT_IDS` messages; the receipt `mark_read` commits
+  (`network.rs`); answers to repeats, GONE included
+  (`commit_answers`); answers to rekey offers (`network/rekey.rs`); and the
+  sessions this layer starts by itself, whatever the reason
+  (`room_to_start`, `spend_room_to_start`). Do not claim more for it than §5
+  does: it is kept in memory, so each new process starts it at
+  `ANSWER_ROOM_AT_START`; contacts together draw as many times as much; and
+  it is a share of the default cap, not of the relay's own setting. Check
+  that a change:
+  - asks the room before, and takes from it after, everything new that a
+    contact can make this device send, or names another bound for it;
+  - adds no reason to start a session that goes around `room_to_start` (the
+    exported `start_session` does not ask, and the app must not come to call
+    it on something a contact does);
+  - drops nothing for lack of room that will not be found again: a first
+    receipt waits in the inbox, the answer to a rekey offer in the session's
+    state, a session start in the store. Answers to repeats wait in memory
+    only (at most `NOTED_PER_SESSION`), and one lost there is found again
+    when the message arrives again. §5 ("Limits") names the known cost when
+    the contact replaces the session meanwhile;
+  - keeps the room kept back for the answer to a rekey offer (`answer_ids`)
+    and for first receipts (`ANSWER_ROOM_FOR_RECEIPTS`), so that repeats
+    cannot hold up either;
+  - lets no contact set or refill the room: it is per contact, not per
+    session, so a new session gives no new room.
 - **Relay resource limits.** What one client can make the relay hold is
   bounded in `crates/relay/src/server.rs` (`RelayConfig`; `serve` refuses values out of range): all stored
   envelopes together (`max_total_bytes`) and per mailbox (`max_mailbox`);
@@ -340,6 +398,24 @@ Specification: `docs/NET-MESSAGING.md`.
   for them than the module does: the per-sender and per-address limits do
   not bound someone with many keys or addresses, and clients that arrive
   through one forwarder (an onion service) share one address.
+- **When a sender gets room back.** `max_sender_bytes` counts more than what
+  is stored: the room of an envelope its recipient deleted goes on counting
+  for its sender until the first of the relay's daily marks after the
+  deletion, but not before the second after the envelope was last sent; or
+  until the envelope would have expired, if that is sooner (`ROOM_PERIOD`,
+  `release_period`, `State::kept` in `crates/relay/src/server.rs`;
+  `docs/NET-MESSAGING.md` §3, Retention; tracker R-93). Given back at once,
+  or already at the first mark after it was sent, it would show the sender
+  when the recipient deleted the envelope. What still shows is in §3: in
+  which periods an owner deletes and, a period late, about when its last
+  round was before a whole period without one. Do not claim more. Check that
+  a change gives room back only at those moments, and at none that shows
+  more than that, a restart of the relay included; that the marks
+  stay the same for every sender; that an envelope sent again while its room
+  is kept does not count twice and is not answered FULL for that reason; and
+  that nothing else in an answer (its byte, or a disk write it waits for)
+  comes to show a deletion. A change to `ROOM_PERIOD` or to the default cap
+  also changes the phone's room for answers, which is computed from both.
 - **Retransmission identity.** A retransmission carries identical bytes and so
   the same message id.
 - **Time bounds.** One relay request is bounded as a whole by

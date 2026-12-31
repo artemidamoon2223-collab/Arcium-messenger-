@@ -67,6 +67,16 @@ citing them; they drift.
 | `mobile-ffi` | UniFFI cdylib, `[lib] name = "arcium_core"` → `libarcium_core.so`; `src/lib.rs` is `ArciumCore`, with `src/error.rs` (`CoreError`), `src/identity.rs`, `src/prekeys.rs`, `src/handshake.rs` (the X3DH wire formats) and `src/responder.rs` beside it, `src/contacts.rs` (pinned contact cards), `src/messaging_api.rs` (the durable messaging calls), `src/failed_first.rs` (failed first messages and early prekey rotation), `src/version_floor.rs` (the per-contact version floor), `src/switch.rs` (the start-up gate, the one-time switch to version 3 and the list of store namespaces), `src/plaintext.rs` (the redacting plaintext types of the FFI) and `fixtures/` (stores written by earlier builds, for the switch tests); `src/network.rs` is `NetworkMessenger`, the app's sync and chat path over the relay, with its internals by topic in `src/network/` (`mailbox.rs`, `outbox.rs`, `inbox.rs`, `far_skip.rs`, `refusals.rs`, `rekey.rs`, `tor.rs`); `src/network/wire.rs` is the envelope and payload format; `src/network/chat.rs` is the per-contact history |
 | `relay` | Untrusted store-and-forward relay: wire protocol (`protocol.rs`), client, server with its resource limits (`server.rs`), mailbox authentication (`auth.rs`), TLS (`tls.rs`), storage (`disk.rs`), the connection string (`address.rs`) and the `arcium-relay` server binary. V2: TLS 1.3 with a pinned key, mailbox authentication, SQLite persistence (`--db`); V1: plain TCP, development and tests only |
 
+Two test assets that are easy to miss:
+
+- `crates/mobile-ffi/src/tests/soak.rs` — the long conversation test of two
+  phones and a relay; CI runs only its short part. When to run the long one:
+  `delivery-checklist.md`, "The long conversation test".
+- `crates/core-crypto/tests/data/` — published test vectors (Wycheproof, and
+  NIST ACVP for ML-KEM-1024) for X25519, Ed25519, XChaCha20-Poly1305 and
+  ML-KEM; its `README.md` names the sources, the hashes and the tests that
+  read them.
+
 Crypto layering rules for these crates are in `CLAUDE.md` and are not repeated
 here.
 

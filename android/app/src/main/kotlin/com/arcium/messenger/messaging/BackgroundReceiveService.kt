@@ -166,7 +166,6 @@ object BackgroundReceive {
             messenger.relay.address.value,
             notificationsAllowed(context),
         )
-        if (state != BackgroundState.RUN) return false
         return try {
             context.startForegroundService(Intent(context, BackgroundReceiveService::class.java)) != null
         } catch (e: IllegalStateException) {

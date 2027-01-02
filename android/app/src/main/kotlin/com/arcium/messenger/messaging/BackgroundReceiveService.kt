@@ -172,7 +172,6 @@ object BackgroundReceive {
             lockscreenVisibility = Notification.VISIBILITY_SECRET
             // The app icon's badge stands for new messages; this notice is
             // shown all the time and would keep it lit.
-            setShowBadge(false)
         }
         val messages = NotificationChannel(
             MESSAGE_CHANNEL,

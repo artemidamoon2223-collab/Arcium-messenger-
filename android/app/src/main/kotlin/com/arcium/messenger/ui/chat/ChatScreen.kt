@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -109,24 +110,12 @@ fun ChatScreen(
             )
         },
         bottomBar = {
-            Row(
-                modifier = Modifier.fillMaxWidth().imePadding().padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = state.input,
-                    onValueChange = viewModel::onInput,
-                    modifier = Modifier.weight(1f).testTag("messageInput"),
-                    placeholder = { Text("Message") },
-                )
-                IconButton(
-                    onClick = viewModel::send,
-                    enabled = state.input.isNotBlank() && !state.sending,
-                    modifier = Modifier.testTag("send"),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
-                }
-            }
+            MessageBar(
+                input = state.input,
+                onInput = viewModel::onInput,
+                canSend = state.input.isNotBlank() && !state.sending,
+                onSend = viewModel::send,
+            )
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -195,6 +184,30 @@ fun ChatScreen(
             },
             onDismiss = { cancelTarget = null },
         )
+    }
+}
+
+/**
+ * The field and the send button, above the system's navigation bar and, while
+ * it is open, above the keyboard. A Scaffold adds no such space to its bottom
+ * bar by itself. The keyboard's height includes the navigation bar's, and
+ * [imePadding] adds only what [navigationBarsPadding] has not.
+ */
+@Composable
+internal fun MessageBar(input: String, onInput: (String) -> Unit, canSend: Boolean, onSend: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = onInput,
+            modifier = Modifier.weight(1f).testTag("messageInput"),
+            placeholder = { Text("Message") },
+        )
+        IconButton(onClick = onSend, enabled = canSend, modifier = Modifier.testTag("send")) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+        }
     }
 }
 

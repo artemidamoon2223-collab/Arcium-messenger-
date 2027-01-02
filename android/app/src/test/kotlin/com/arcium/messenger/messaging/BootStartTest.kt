@@ -14,6 +14,11 @@ import org.w3c.dom.Element
  * device does with them is not checked here.
  */
 class BootStartTest {
+    private companion object {
+        val NOT_AT_BOOT_FROM_35 =
+            setOf("dataSync", "camera", "mediaPlayback", "phoneCall", "mediaProjection", "microphone")
+    }
+
     private val android = "http://schemas.android.com/apk/res/android"
     private val manifest: Element = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml")).documentElement
@@ -43,9 +48,9 @@ class BootStartTest {
     }
 
     /**
-     * An app that targets Android 15 (SDK 35) or later may not start a
-     * dataSync service on BOOT_COMPLETED, and may run one for 6 hours a day
-     * only (developer.android.com, "Behavior changes: Apps targeting Android
+     * An app that targets Android 15 (SDK 35) or later may not start a service
+     * of the types below on BOOT_COMPLETED, and may run a dataSync one for 6
+     * hours a day only (developer.android.com, "Behavior changes: Apps targeting Android
      * 15"). Raising the target therefore needs another service type first.
      */
     @Test
@@ -55,8 +60,8 @@ class BootStartTest {
         val types = named("service", ".messaging.BackgroundReceiveService")
             .getAttributeNS(android, "foregroundServiceType").split("|")
         assertTrue(
-            "targetSdk $target does not let a dataSync service start after a reboot",
-            target < 35 || "dataSync" !in types,
+            "targetSdk $target does not let a service of type $types start after a reboot",
+            target < 35 || types.none { it in NOT_AT_BOOT_FROM_35 },
         )
     }
 }

@@ -173,7 +173,8 @@ fun SettingsScreen(
                     "off. After the phone restarts it starts again by itself once you unlock the " +
                     "phone: the app then opens its stored messages and contacts the relay without " +
                     "you opening it. It stops if Android ends the app or you force it to stop, until " +
-                    "you open the app again. Some phones also keep apps from starting by themselves.",
+                    "you open the app again. Battery settings, such as Android's \"Restricted\", can also " +
+                    "keep it from starting after a restart.",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {

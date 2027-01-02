@@ -69,7 +69,7 @@ class SettingsViewModel(
 
     /**
      * Stores the user's choice. The visible app starts the background service
-     * when it may run (MainActivity); the service stops itself when it is
+     * when it may run (MainActivity), and so does a reboot; the service stops itself when it is
      * turned off.
      */
     fun setBackground(on: Boolean) {

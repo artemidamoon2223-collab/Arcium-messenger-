@@ -50,7 +50,8 @@
         <!--
           Off until the user turns background receive on (BackgroundSettings):
           otherwise every reboot would start the app and open its store. Not
-          directBootAware, so Android calls it only after the first unlock.
+          directBootAware, so with file-based encryption Android
+          calls it only after the first unlock.
         -->
         <receiver
             android:name=".messaging.BootReceiver"

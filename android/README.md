@@ -125,6 +125,9 @@ server of its own: the service runs the app's sync loop
   user has unlocked the device for the first time (`messaging/BootReceiver.kt`,
   permission `RECEIVE_BOOT_COMPLETED`). Before that Android does not run the
   app at all: its files and its store are not read, and nothing is created.
+  That holds for file-based encryption. An older phone (Android 12 or
+  earlier) that encrypts the whole disk instead has no such stage, and the
+  service may start there while the phone is still locked (not tested).
   The receiver is enabled only while the switch is on, so with the switch off
   a reboot does not start the app. The user who turns it on accepts that from
   the first unlock on the store is open in the process's memory and the relay
@@ -168,9 +171,10 @@ What it does not do:
   or after the user forces the app to stop, which by Android's documentation
   also keeps a reboot from starting it. Nothing is received then until the
   app is opened (or, after Android ended it, the device restarts).
-- Start after a reboot whatever the phone does: a manufacturer's battery or
-  autostart settings can prevent it, and if the store cannot be opened at
-  that moment nothing is retried until the app is opened.
+- Start after a reboot whatever the phone does: Android's "Restricted" battery
+  setting for the app, or a manufacturer's autostart settings, can prevent
+  it. If the store cannot be opened at that moment, nothing is retried until
+  the user opens the app and, if it shows the error, taps "Try again".
 - Keep the device awake: it holds no wake lock, so while the device sleeps
   rounds can pause and texts can arrive late. Not measured.
 - Cost nothing: about 120 idle rounds an hour while the device is awake.
@@ -184,8 +188,8 @@ What it does not do:
   (`ArciumApp.onCreate`), also when a reboot starts the process. Requiring an
   unlocked device or user authentication for the wrapping key (R-18 (b) in
   `docs/SECURITY-FINDINGS.md`) would bear on that start, which happens without
-  the user, rather than on a running service. While it runs, the store stays open, with its key in the
-  process's memory, also while the device is locked.
+  the user, rather than on a running service. While it runs, the store stays
+  open, with its key in the process's memory, also while the device is locked.
 
 ## Not implemented yet
 

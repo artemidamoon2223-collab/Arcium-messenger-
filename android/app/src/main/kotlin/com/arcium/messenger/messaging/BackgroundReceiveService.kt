@@ -170,9 +170,9 @@ object BackgroundReceive {
         return try {
             context.startForegroundService(Intent(context, BackgroundReceiveService::class.java)) != null
         } catch (e: IllegalStateException) {
-            // Android refused (ForegroundServiceStartNotAllowedException, for
-            // example under the user's battery limits). Not a reason to crash
-            // at boot: messages wait on the relay until the app is opened.
+            // Android refused (ForegroundServiceStartNotAllowedException). Not
+            // a reason to crash at boot: messages wait on the relay until the
+            // app is opened.
             false
         }
     }

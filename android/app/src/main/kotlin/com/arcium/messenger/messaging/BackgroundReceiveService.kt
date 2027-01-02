@@ -182,7 +182,6 @@ object BackgroundReceive {
             description = "Says that a message arrived, without the sender or the text."
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
-        manager(context).deleteNotificationChannel(OLD_CONNECTION_CHANNEL)
         manager(context).createNotificationChannels(listOf(connection, messages))
     }
 

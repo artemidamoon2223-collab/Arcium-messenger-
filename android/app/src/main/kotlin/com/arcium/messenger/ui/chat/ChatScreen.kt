@@ -196,7 +196,7 @@ fun ChatScreen(
 @Composable
 internal fun MessageBar(input: String, onInput: (String) -> Unit, canSend: Boolean, onSend: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(8.dp),
+        modifier = Modifier.fillMaxWidth().imePadding().padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedTextField(

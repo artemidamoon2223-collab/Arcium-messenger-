@@ -32,7 +32,8 @@ Private contact discovery is a separate component: private set intersection
   if the user turned on background receive in Settings (off by default): a
   foreground service with a permanent notification
   (`android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt`).
-  There is no push; after a reboot nothing arrives until the app is opened.
+  There is no push. With it on, a reboot starts it again after the first
+  unlock (`android/README.md`, "Background receive").
 - Contacts are added by exchanging contact cards out of band and comparing
   their fingerprints.
 - Tor is used only for a relay at an onion address: the app's core then

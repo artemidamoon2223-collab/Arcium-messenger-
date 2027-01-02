@@ -35,11 +35,12 @@ import kotlinx.coroutines.launch
  * foreground service of type dataSync with an ongoing notice. No push service
  * and no server of its own: it is the same loop, talking to the same relay.
  *
- * Opt-in ([BackgroundSettings], off by default). Only the visible app starts
- * it ([BackgroundReceive.startWhileAllowed]), and it stops itself once
+ * Opt-in ([BackgroundSettings], off by default). The visible app starts it
+ * ([BackgroundReceive.startWhileAllowed]), and so does a reboot, after the
+ * first unlock ([BackgroundReceive.startAfterBoot]). It stops itself once
  * [backgroundState] is no longer RUN: the user turned it off or removed the
  * relay. `START_NOT_STICKY`: once its process ends, nothing runs until the app
- * is opened again, and nothing starts it after a reboot.
+ * is opened again or the device restarts.
  */
 class BackgroundReceiveService : Service() {
 
@@ -144,6 +145,38 @@ object BackgroundReceive {
             if (state == BackgroundState.RUN) {
                 context.startForegroundService(Intent(context, BackgroundReceiveService::class.java))
             }
+        }
+    }
+
+    /**
+     * Starts [BackgroundReceiveService] after a reboot, if [backgroundState]
+     * is RUN; returns whether it did. Start-up has ended by then, because
+     * `ArciumApp.onCreate` runs it before any receiver. If it is blocked (the
+     * key or the store could not be opened), nothing is started or retried:
+     * that needs the app's own screen.
+     *
+     * Android lets an app start a foreground service on BOOT_COMPLETED, but
+     * not one of type dataSync if the app targets Android 15 (SDK 35) or
+     * later: the type has to change before targetSdk does (`BootStartTest`).
+     */
+    fun startAfterBoot(context: Context): Boolean {
+        val startup = ArciumApp.startup.state.value
+        if (startup != StartupState.Ready) return false
+        val messenger = ArciumApp.messenger
+        val state = backgroundState(
+            messenger.background.enabled.value,
+            startup,
+            messenger.relay.address.value,
+            notificationsAllowed(context),
+        )
+        if (state != BackgroundState.RUN) return false
+        return try {
+            context.startForegroundService(Intent(context, BackgroundReceiveService::class.java)) != null
+        } catch (e: IllegalStateException) {
+            // Android refused (ForegroundServiceStartNotAllowedException). Not
+            // a reason to crash at boot: messages wait on the relay until the
+            // app is opened.
+            false
         }
     }
 

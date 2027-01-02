@@ -121,6 +121,17 @@ server of its own: the service runs the app's sync loop
   itself when the switch is turned off or the relay is removed
   (`backgroundState` in `messaging/BackgroundRules.kt`). The open app starts
   it; Settings says why it is not running.
+- After a reboot it starts by itself, under the same conditions, once the
+  user has unlocked the device for the first time (`messaging/BootReceiver.kt`,
+  permission `RECEIVE_BOOT_COMPLETED`). Before that Android does not run the
+  app at all: its files and its store are not read, and nothing is created.
+  That holds for file-based encryption. An older phone (Android 12 or
+  earlier) that encrypts the whole disk instead has no such stage, and the
+  service may start there while the phone is still locked (not tested).
+  The receiver is enabled only while the switch is on, so with the switch off
+  a reboot does not start the app. The user who turns it on accepts that from
+  the first unlock on the store is open in the process's memory and the relay
+  sees the device, without the app having been opened.
 - While it runs, a low-importance notification says that the app stays
   connected to the relay in the background. When a round records a text from
   a contact while the app is not visible, a notification says "New message":
@@ -146,31 +157,40 @@ in Settings and leaves the app with the Home key; Alice's text then reaches
 his store while the app is off the screen, his service sends the receipt,
 and the "New message" notification is shown, without the text or the
 contact's name (`bobReceivesInTheBackground` in `TwoDeviceMessengerTest`).
+The same job then restarts Bob's emulator with the switch on: with nobody
+opening the app, his service runs again and Alice's next text is delivered.
+That emulator has no screen lock, so waiting for the first unlock is Android's
+documented behaviour, not something the job shows.
 Not exercised there: the Android 13 notification prompt, turning it off with
 the switch (the test turns the setting off directly), the lock screen, and a
 phone's sleep modes, vendor battery limits or real networks.
 
 What it does not do:
 
-- Start after a reboot (there is no `BOOT_COMPLETED` receiver), or start
-  again after Android ends the app's process (`START_NOT_STICKY`: a start
-  request already sent is still delivered, but nothing new is started).
-  Nothing is received then until the app is opened.
+- Start again after Android ends the app's process (`START_NOT_STICKY`: a
+  start request already sent is still delivered, but nothing new is started),
+  or after the user forces the app to stop, which by Android's documentation
+  also keeps a reboot from starting it. Nothing is received then until the
+  app is opened (or, after Android ended it, the device restarts).
+- Start after a reboot whatever the phone does: Android's "Restricted" battery
+  setting for the app, or a manufacturer's autostart settings, can prevent
+  it. If the store cannot be opened at that moment, nothing is retried until
+  the user opens the app and, if it shows the error, taps "Try again".
 - Keep the device awake: it holds no wake lock, so while the device sleeps
   rounds can pause and texts can arrive late. Not measured.
 - Cost nothing: about 120 idle rounds an hour while the device is awake.
   Battery and data cost have not been measured on a phone.
 - Run without limit on Android 15 targets: the app targets SDK 34 today. A
   target of 35 or later limits `dataSync` services to 6 hours a day and
-  needs `onTimeout` handled; that is not done.
+  needs `onTimeout` handled, and forbids starting one from `BOOT_COMPLETED`;
+  another service type has to be chosen first. `BootStartTest` fails when the
+  target is raised without that.
 - Use the Keystore: the store is opened once per process, at start-up
-  (`ArciumApp.onCreate`), and the service is started only from the open app
-  and never restarted. Requiring an unlocked device or user authentication
-  for the wrapping key (R-18 (b) in `docs/SECURITY-FINDINGS.md`) would bear
-  on starting the process without the user (after a reboot, or after the
-  process was ended), which this service does not do, rather than on a
-  running service. While it runs, the store stays open, with its key in the
-  process's memory, also while the device is locked.
+  (`ArciumApp.onCreate`), also when a reboot starts the process. Requiring an
+  unlocked device or user authentication for the wrapping key (R-18 (b) in
+  `docs/SECURITY-FINDINGS.md`) would bear on that start, which happens without
+  the user, rather than on a running service. While it runs, the store stays
+  open, with its key in the process's memory, also while the device is locked.
 
 ## Not implemented yet
 

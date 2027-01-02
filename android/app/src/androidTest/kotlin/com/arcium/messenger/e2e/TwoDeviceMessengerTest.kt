@@ -249,6 +249,36 @@ class TwoDeviceMessengerTest {
         assertEquals(1, stored(text("over the encrypted relay"), outgoing = false).size)
     }
 
+    /** Background receive is on and runs; the driver then restarts Bob's device. */
+    @Test
+    fun bobTurnsOnBackgroundReceiveBeforeARestart() {
+        waitFor("openAddContact", WAIT_MS)
+        ArciumApp.messenger.background.set(true)
+        poll("the background service's notice", UI_MS) { notificationShown(CONNECTED_TITLE) }
+    }
+
+    /**
+     * Bob's device restarted and nobody opened his app: the receipt can only
+     * come from the service the reboot started (the driver checks it runs).
+     */
+    @Test
+    fun aliceWritesAfterBobsDeviceRestarted() {
+        openChat()
+        send(text("after the reboot"))
+        waitForStatus(text("after the reboot"), "Delivered")
+        assertEquals(1, stored(text("after the reboot"), outgoing = true).size)
+    }
+
+    /** Bob opens the app at last: the text is there once. */
+    @Test
+    fun bobFindsTheTextFromAfterTheRestart() {
+        openChat()
+        waitForMessage(text("after the reboot"))
+        assertEquals(1, stored(text("after the reboot"), outgoing = false).size)
+        ArciumApp.messenger.background.set(false)
+        poll("the background service to stop", UI_MS) { !notificationShown(CONNECTED_TITLE) }
+    }
+
     /** Alice writes first; the session starts from that text. */
     @Test
     fun aliceSendsHello() {

@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 
 internal val DarkColorScheme = darkColorScheme(
     primary = ArciumPurple,
-    onPrimary = ArciumDark,
     secondary = ArciumPurpleVariant,
     background = ArciumDark,
     surface = ArciumSurface,

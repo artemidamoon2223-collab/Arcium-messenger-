@@ -170,8 +170,10 @@ fun SettingsScreen(
                     "shows a notice for as long as this runs, and a \"New message\" notification, " +
                     "without the sender or the text and hidden on the lock screen, when one arrives. " +
                     "It costs battery and data, and messages can arrive late while the screen is " +
-                    "off. It stops if Android ends the app, and after the phone restarts, until you " +
-                    "open the app again.",
+                    "off. After the phone restarts it starts again by itself once you unlock the " +
+                    "phone: the app then opens its stored messages and contacts the relay without " +
+                    "you opening it. It stops if Android ends the app or you force it to stop, until " +
+                    "you open the app again. Some phones also keep apps from starting by themselves.",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {

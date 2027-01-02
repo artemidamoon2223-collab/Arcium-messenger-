@@ -16,6 +16,9 @@ One step turns background receive on and sends Bob's app off the screen
 with the Home key, then reports that it is ready; Alice's step starts only
 then, and Bob's waits until the text arrives.
 
+Near the end Bob's emulator is restarted with background receive on: the
+service must run again with nobody opening the app, and take Alice's text.
+
 A device's network is switched off and on around the offline steps with
 airplane mode; the switch is checked in Android's settings and connectivity
 state, and the app on that device must itself report having no network.
@@ -224,6 +227,40 @@ class Run:
             time.sleep(2)
         raise SystemExit(f"{who}: network did not turn {'on' if on else 'off'}")
 
+    def service_runs(self, who):
+        """Whether the background-receive service is a running foreground service."""
+        services = self.adb(who, "shell", "dumpsys", "activity", "services", APP).stdout
+        return "BackgroundReceiveService" in services and "isForeground=true" in services
+
+    def wait_for(self, what, timeout, condition):
+        deadline = time.time() + timeout
+        while not condition():
+            if time.time() > deadline:
+                raise SystemExit(f"timed out after {timeout} s waiting for {what}")
+            time.sleep(2)
+
+    def reboot_with_background_receive(self, who):
+        """Restarts the device and waits until the service runs, with nobody opening the app."""
+        # The step before ended with a force-stop, after which Android keeps
+        # BOOT_COMPLETED from the app until the user opens it: open it, leave it.
+        self.adb(who, "shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+        self.wait_for(f"{who}'s service before the restart", 60, lambda: self.service_runs(who))
+        self.adb(who, "shell", "input", "keyevent", "KEYCODE_HOME")
+        boots = lambda: self.adb(who, "shell", "settings", "get", "global", "boot_count", check=False).stdout.strip()
+        before = int(boots())
+        # Android writes its package state (here: no longer stopped) with a delay.
+        time.sleep(15)
+        self.adb(who, "reboot")
+        self.wait_for(f"{who} to restart", 300, lambda: boots() == str(before + 1) and self.adb(
+            who, "shell", "getprop", "sys.boot_completed", check=False).stdout.strip() == "1")
+        self.wait_for(f"{who}'s service after the restart", 180, lambda: self.service_runs(who))
+        resumed = [l for l in self.adb(who, "shell", "dumpsys", "activity", "activities").stdout.splitlines()
+                   if "ResumedActivity" in l]
+        if not resumed or any(APP in l for l in resumed):
+            raise SystemExit(f"{who}: the app is on screen after the restart, or that cannot be told: {resumed}")
+        self.last_pid.pop(who, None)
+        print(f"  {who}: restarted (boot_count {before} -> {before + 1}); the service runs, the app is not on screen")
+
     def summary(self):
         line = f"E2E steps={self.passed + self.failed} passed={self.passed} failed={self.failed}"
         (self.out / "summary.txt").write_text(line + "\n")
@@ -348,9 +385,15 @@ def main():
     r.together(("alice", "switchesToTheEncryptedRelay"), ("bob", "switchesToTheEncryptedRelay"))
     r.together(("alice", "aliceWritesOverTheEncryptedRelay"), ("bob", "bobAnswersOverTheEncryptedRelay"))
 
+    print("15. Bob's device restarts with background receive on; Alice's text reaches it unopened")
+    r.step("bob", "bobTurnsOnBackgroundReceiveBeforeARestart")
+    r.reboot_with_background_receive("bob")
+    r.step("alice", "aliceWritesAfterBobsDeviceRestarted")
+    r.step("bob", "bobFindsTheTextFromAfterTheRestart")
+
     print(r.summary())
 
-    print("15. Master key on Alice's emulator: loss and corruption across real restarts (D-007), "
+    print("16. Master key on Alice's emulator: loss and corruption across real restarts (D-007), "
           "and a first run killed while it creates the key")
     restart = subprocess.run([sys.executable, str(Path(__file__).with_name("master_key_restart.py")),
                               "--serial", r.serial["alice"], "--out", str(r.out / "master-key-restart")])

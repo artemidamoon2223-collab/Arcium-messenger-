@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- To start background receive again after a reboot (messaging/BootReceiver.kt). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Granted at install: hides other apps' floating windows (MainActivity), Android 12 and later. -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
@@ -45,6 +47,19 @@
             android:name=".messaging.BackgroundReceiveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!--
+          Off until the user turns background receive on (BackgroundSettings):
+          otherwise every reboot would start the app and open its store. Not
+          directBootAware, so Android calls it only after the first unlock.
+        -->
+        <receiver
+            android:name=".messaging.BootReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

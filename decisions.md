@@ -3378,3 +3378,12 @@ D-555 (2026-12-31, OWNER «Да» to the plan, session `013Fd9w4FHq6KCn74WfuCy7N
 D-556 (2026-12-31, OWNER «Мерж 429», session `013Fd9w4FHq6KCn74WfuCy7N`; AGENT record of "Arcium 1.50").
 - Fresh read before the merge: head `ef7af08c2c2768707a77566af2ad77e286125dde`, 6 of 6 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `400a5e02eb96a1fceeff99a68bdd6ca4db2875da`, parents `bd9793d`, `ef7af08`; its tree equals the head's. Branch kept. No open PR.
 - From now on the long test rule of `delivery-checklist.md` ("The long conversation test") applies. The task of session 1.50 is done. For the Owner on github.com: delete `claude/skills-answer-room-soak`.
+
+D-557 (2027-01-02, session `013Fd9w4ELYJRpxySEVGqPPi`, AGENT record of "Arcium 1.51"; the plan of two PRs was approved by the OWNER: «Да, начинай оба PR по плану»).
+- Source: the owner's first run on real devices (Pixel 10a, Galaxy Tab S9 FE; debug build of `400a5e0`): four findings.
+- PR #430 (draft), head `2eb9061f2aa009d75a828a66afb22a1582e49ebb`, rung 3: readable buttons, the message field above the navigation bar, no badge for the permanent notice (new channel, the old one deleted). 10 of 10 check runs success; fresh review: nothing above LOW; 5 mutations caught, one (`onPrimary` removed) is no defect.
+- PR #431 (draft), head `9bb58ad364d733661387b0a45d5cfb0b6e99a7bf`, rung 3: a BOOT_COMPLETED receiver, enabled only while the switch is on, starts background receive after a reboot. 10 of 10 success; the two-device job restarts Bob's emulator and the text is delivered unopened; fresh review and re-check; 8 mutations caught.
+- Limits: API 30 emulators only. That Samsung's badge came from the permanent notice is INFERRED. At targetSdk 35 a dataSync service may not start at boot and gets 6 hours a day: `BootStartTest` fails then.
+- Left, on the Owner's word: a tracker PR after the merge of #431 (1.2 A-6, the note on R-18 (b)); status-bar icons may be dark on dark when the phone is in light mode. Not touched: the slow receive with the screen off (the Owner runs a night test first).
+- Never merge, for the Owner to delete: `claude/android-first-device-fixes-mut-*` (6), `claude/android-receive-after-reboot-mut-*` (8).
+- Next, on the Owner's word: «Мерж 430», then «Мерж 431».

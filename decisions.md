@@ -3392,3 +3392,8 @@ D-558 (2027-01-02, OWNER «Мнрж430», read as «Мерж 430»; session `013
 - Fresh read before the merge: head `2eb9061f2aa009d75a828a66afb22a1582e49ebb`, 10 of 10 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `84f8d018d186445636b80a05b607bfee126249c6`, parents `400a5e0`, `2eb9061`; its tree equals the head's. Branch kept.
 - PR #431 updated by a merge of the base only (§7 step 3): head `1a78465684da5feab03d7c982385f2b714ed4ddf`, parents `9bb58ad`, `84f8d01`; same 13 files, 391 insertions, 22 deletions. Its checks run again.
 - Next, on the Owner's word, once they are green: «Мерж 431».
+
+D-559 (2027-01-02, OWNER «Мерж 431», session `013Fd9w4ELYJRpxySEVGqPPi`; AGENT record of "Arcium 1.51").
+- The word came while the checks still ran; merged only after a fresh read: head `1a78465684da5feab03d7c982385f2b714ed4ddf`, 10 of 10 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `82b891699250bba5e2928ecd24ca2fb16ce6eb73`, parents `84f8d01`, `1a78465`; its tree equals the head's. Branch kept. No open PR.
+- Left: the Owner's check on the Pixel and the tablet (real reboot, badge, message field). A new CI build probably does not install over the old one (no signing config, so each runner makes its own debug key; INFERRED): the app would have to be removed, and the identity and history with it.
+- On the Owner's word: the tracker PR (1.2 A-6, the note on R-18 (b)); the status-bar icons in light mode; one fixed debug signing key, so that builds install over each other.

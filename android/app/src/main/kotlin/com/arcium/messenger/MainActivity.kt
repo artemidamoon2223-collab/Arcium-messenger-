@@ -8,6 +8,10 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -65,7 +69,12 @@ class MainActivity : ComponentActivity() {
                 // Wraps every screen of this activity, so each of their text
                 // fields asks the keyboard not to learn from what is typed.
                 NoPersonalizedLearning {
-                    StartupGate(ArciumApp.startup) { AppNavigation() }
+                    // The dark background and its text colour also for what is
+                    // shown outside a Scaffold (start-up, its errors): the
+                    // window's own background is light.
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        StartupGate(ArciumApp.startup) { AppNavigation() }
+                    }
                 }
             }
         }

@@ -4,8 +4,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 
-private val DarkColorScheme = darkColorScheme(
+internal val DarkColorScheme = darkColorScheme(
     primary = ArciumPurple,
+    onPrimary = ArciumDark,
     secondary = ArciumPurpleVariant,
     background = ArciumDark,
     surface = ArciumSurface,

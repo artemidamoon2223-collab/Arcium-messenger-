@@ -124,8 +124,11 @@ object BackgroundReceive {
 
     internal const val CONNECTION_ID = 1
     private const val MESSAGE_ID = 2
-    private const val CONNECTION_CHANNEL = "background_connection"
-    private const val MESSAGE_CHANNEL = "new_messages"
+    internal const val CONNECTION_CHANNEL = "background_connection_no_badge"
+
+    /** The channel of earlier builds. Android keeps a channel's badge setting, so it is replaced. */
+    internal const val OLD_CONNECTION_CHANNEL = "background_connection"
+    internal const val MESSAGE_CHANNEL = "new_messages"
 
     /**
      * Until cancelled, starts [BackgroundReceiveService] at once and whenever
@@ -167,6 +170,9 @@ object BackgroundReceive {
         ).apply {
             description = "Shown while the app stays connected to the relay in the background."
             lockscreenVisibility = Notification.VISIBILITY_SECRET
+            // The app icon's badge stands for new messages; this notice is
+            // shown all the time and would keep it lit.
+            setShowBadge(false)
         }
         val messages = NotificationChannel(
             MESSAGE_CHANNEL,
@@ -176,6 +182,7 @@ object BackgroundReceive {
             description = "Says that a message arrived, without the sender or the text."
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
+        manager(context).deleteNotificationChannel(OLD_CONNECTION_CHANNEL)
         manager(context).createNotificationChannels(listOf(connection, messages))
     }
 

@@ -61,6 +61,7 @@ F-17 additionally keeps its own 2026-07-28 closure record, with a re-check note 
 **R-97 recorded as partial and R-98 added, 2026-12-26 against `main` @ `03eba91`** (PR #419; see "Update 2026-12-26: what one contact can make a device send (R-97 partial, R-98)"): R-97 (a contact can use up what a device may send) PARTIAL, R-98 (a contact that refuses every handshake can do the same) OPEN, with notes on R-37 and R-95; no earlier row was changed beyond a dated note.
 **R-98 recorded as fixed and R-97 narrowed, 2026-12-27 against `main` @ `83d2a2b`** (PR #421; see "Update 2026-12-27: sessions started for a contact that refuses them (R-98 fixed, R-97 narrowed)"): R-98 (a contact that refuses every handshake can use up what a device may send) FIXED with remaining items, R-97 (a contact can use up what a device may send) stays PARTIAL; no earlier row was changed beyond a dated note.
 **R-99 added as fixed and R-55 narrowed, 2026-12-29 against `main` @ `53c2ee2`** (PR #426; see "Update 2026-12-29: a reset cut off by a process death (R-99 fixed, R-55 narrowed)"): R-99 (a reset cut off by a process death beside the contact's own start left the conversation stuck) FIXED with remaining items, R-55 (a crash inside `reset_session`) stays PARTIAL, with a note on R-38; no earlier row was changed beyond a dated note.
+**R-100 added as open and the 1.2 A-6 item closed, 2027-01-02 against `main` @ `82b8916`** (PR #431; see "Update 2027-01-02: background receive after a reboot (R-100, 1.2 A-6)"): background receive now starts again after a reboot (1.2 A-6), and on a phone with full-disk encryption it may do so before any unlock (R-100, OPEN), with notes on R-18 and the 1.2 A-4 item; no earlier row was changed beyond a dated note.
 
 ## What this file is — and is not
 
@@ -970,7 +971,7 @@ same day (continuity record D-029).
 |----|---------------------|-------------------------------|-------|
 | **R-13** (a false conflict dead-ends the conversation) | **PARTIAL — the forgeable trigger is removed** (option A, PR #174, merge `efd4c0e`). A handshake that arrives beside this device's own unconfirmed session is recorded there and raises nothing; the conflict is raised only when the contact's first message under that handshake authenticates (in memory: nothing written, no one-time prekey consumed, our session untouched). A forged handshake or message therefore no longer leads to the dead end. **Remaining:** a genuine handshake and first message replayed later can still raise a conflict when this device never accepted that handshake and its one-time prekey is still current; a dead end then also needs the contact to have given that session up, its messages withheld until the resolve, and the user to resolve (S2-B2 section 4c). The way out stays deleting the contact on both devices. Option B is still open. Two steps beyond the option A outline, approved with the merge: an unanswerable handshake beside our session queues the R-1 refusal, and the conflict flag moved to a new bit (the old one, raised by a handshake alone, is no longer read). *(Note 2026-12-17, `e37c4c2`: a dead end of a resolved conflict is also reached with no replay and no attacker: ordinary timing, a reset on the contact's side and the user resolving reach it (`docs/PRE-CONFIRMATION-DESIGN.md` section 3); since PR #349 a withdrawal notice ends it, with residuals; see "Update 2026-12-17: R-13 after the withdrawal notice, R-84's tests, F-3's count".)* | `Messenger::record_handshake_beside` (`crates/core-protocol/src/messaging/beside.rs:56`), `first_message_authenticates` (`:130`), `discard_beside` (`:169`); `responder_session` (`crates/mobile-ffi/src/lib.rs:1028`), `beside_authenticates` (`:1217`); the message branch (`crates/mobile-ffi/src/network.rs:1028`), `record_beside` (`:1089`); `FLAG_CONFLICT` (`crates/mobile-ffi/src/network/chat.rs:47`). Tests `tests::false_conflict::*` (`crates/mobile-ffi/src/tests/false_conflict.rs:176`, `:227`, `:269`, `:341`, `:417`, `:462`, `:495`; the first seven fail on `4266537`), `messaging::tests::beside`, two crash tests. Specification: `docs/S2-B2-DURABLE-MESSAGING.md:200`. | `SV`, tests `RV`; replay residual `INF` |
 | **R-19** (PSI circuit registered on chain) | **FIXED in code — merged** in PR #175 (merge `fcabf55`); **not yet deployable**. `init_psi_intersect_comp_def` registers an off-chain source: a release URL and the SHA-256 of the compiled `build/psi_intersect.arcis`, both program constants, so no caller chooses them. The arcium-build CI job fails if the constant, `build/psi_intersect.hash` and the URL disagree, or if the built program lacks the URL. The localnet MPC scenarios run on a build with `ARCIUM_PSI_LOCALNET_ONCHAIN_CIRCUIT` set (the localnet Arx nodes refuse private-address URLs); the deploy build is checked for its registration only. **Remaining:** the circuit file is not published (that needs the Owner's approval, `docs/HOME-DEPLOY.md` Step 1b); no computation has run against the off-chain source; whether the Arx nodes follow GitHub's redirect is unknown. | `PSI_INTERSECT_CIRCUIT_HASH` (`arcium-psi/programs/arcium-psi/src/lib.rs:18`), `PSI_INTERSECT_CIRCUIT_URL` (`:29`), `psi_intersect_circuit_source` (`:39`), used at `:88`; the "Verify build artifacts" step and the `off-chain-registration` scenario in `.github/workflows/arcium-ci.yml`. | `SV`, CI `RV`; fetch by Arx nodes `NV` |
-| **R-18** (Android hardening) | Note only; status unchanged (PARTIAL). With background receive on, the store stays open with its key in memory while the service runs, also on a locked device; an unlocked-device or user-authentication key flag (item b) would bear on starting the process without the user, which the service does not do. | `android/README.md:77` ("Background receive") | `SV` |
+| **R-18** (Android hardening) | Note only; status unchanged (PARTIAL). With background receive on, the store stays open with its key in memory while the service runs, also on a locked device; an unlocked-device or user-authentication key flag (item b) would bear on starting the process without the user, which the service does not do. *(Note 2027-01-02, `82b8916`: since PR #431 it does, after a reboot; see "Update 2027-01-02: background receive after a reboot (R-100, 1.2 A-6)".)* | `android/README.md:77` ("Background receive") | `SV` |
 | **R-5** (retransmission) | Note only; status unchanged. Retransmission now also runs while the app is closed if the user turned background receive on (PR #173, merge `d36a95e`): an idle round every 30 s instead of 4 s on screen; the backoff is unchanged. Battery and data cost not measured. | `BACKGROUND_IDLE_DELAY_MS` and `idleDelayMs` (`android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundRules.kt:58`, `:61`); `BackgroundReceiveService` (`android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:44`) | `SV`; cost `NV` |
 
 ---
@@ -2261,7 +2262,8 @@ Not rows:
   limit on `dataSync` services come from memory (`NOT_VERIFIED`: outside this environment's network). **1.2 A-5**
   (MEDIUM, usability): a V2 connection string typed by hand, no default relay, cards exchanged by copy and paste
   (`messaging/RelayRules.kt:19`, `:30`). **1.2 A-6** (LOW–MEDIUM): background receive is `START_NOT_STICKY` and does
-  not start after a reboot, by design (`messaging/BackgroundReceiveService.kt:73`). **1.2 A-7** (INFO): start-up opens
+  not start after a reboot, by design (`messaging/BackgroundReceiveService.kt:73`). *(Note 2027-01-02,
+  `82b8916`: it starts after a reboot since PR #431; see "Update 2027-01-02: background receive after a reboot (R-100, 1.2 A-6)".)* **1.2 A-7** (INFO): start-up opens
   the store on the main thread in `Application.onCreate` (`android/app/src/main/kotlin/com/arcium/messenger/ArciumApp.kt:20-21`;
   `startup/AppStartup.kt:47-50`, blocking). `SOURCE_VERIFIED`; behaviour on phones `NOT_VERIFIED`.
 - Not re-run: the pass's probes and its `cargo test --workspace --locked` (804 passed, 0 failed, 4 ignored at
@@ -3849,6 +3851,53 @@ unchanged. Dated notes were added to the rows of R-55 in "Update 2026-12-15: att
 - `docs/NET-MESSAGING.md:2508` says the contact's device "would wait for the OPEN for good"; by R-99 above that wait ends
   once the prekeys of the old handshake are gone. The document is not changed here.
 - Of PRs #422 to #425, merged since the previous section's snapshot, nothing is recorded here.
+
+---
+
+## Update 2027-01-02: background receive after a reboot (R-100, 1.2 A-6) (`main` @ `82b8916`)
+
+**Snapshot:** `main` @ `82b891699250bba5e2928ecd24ca2fb16ce6eb73`, the merge of PR #431 (parents `84f8d01`, the merge
+of PR #430, and `1a78465`). This section records what PR #431 changes for the 1.2 A-6 item, and the new row R-100. It
+is not a reconciliation. Every `path:line` in this section was read at `82b8916`. Nothing was run for this section
+beyond reading, `grep`, `git`, and reading check runs and job logs through the GitHub REST API.
+
+**Sources other than the code.** The PR's description. The owner's first run on two real devices on 2027-01-01 (a debug
+build of `400a5e0`) showed that nothing arrived after a reboot until the app was opened, as the 1.2 A-6 item says. One
+fresh-context agent (model Opus) read `b26db1b`, the first of the PR's commits, and then the follow-up `9bb58ad`; R-100
+is its finding. The later head `1a78465` only merges the base. Arcium 2 was not run. Android's rules are from
+developer.android.com, read through a fetching agent ("Behavior changes: Apps targeting Android 15 or higher",
+"Restrictions on starting a foreground service from the background", "Support Direct Boot mode").
+
+**Runtime evidence.** Read through the GitHub REST API: 10 of 10 check runs `success` on `1a78465`, whose tree is the
+merge commit's. Restated from the PR's description, on `9bb58ad`: the two-device job restarts Bob's emulator with
+background receive on, and a text is delivered with nobody opening his app (`E2E steps=38 passed=38 failed=0`); the
+instrumentation tests, `tests=78 failures=0 errors=0 skipped=0`; eight mutations, each caught. All emulators are API 30
+without a screen lock. Nothing of this PR ran on a phone.
+
+**Status changes.** The 1.2 A-6 item: its reboot half no longer holds; its other half (`START_NOT_STICKY`) is unchanged.
+R-100: new, **OPEN**. Dated notes were added to the 1.2 A-6 item and to the row of R-18 in "Update 2026-11-14: option A
+(R-13), R-19 and background receive".
+
+| ID | Severity | Finding and status at `82b8916` | Evidence | Label |
+|----|----------|------------------------------|----------|-------|
+| **R-100** | LOW (this file's estimate; MEDIUM in #431's fresh review, for the wording it then corrected) | **On a phone with full-disk encryption, a reboot may start background receive before anyone unlocked it.** New with #431. The receiver relies on Android calling an app that is not `directBootAware` only after the first unlock. That stage exists with file-based encryption. Android's documentation says phones with full-disk encryption (`ro.crypto.type=block`) exist up to Android 12, and the app's `minSdk` is 26. On such a phone, with the switch on, someone who restarts it while it is locked may get the store opened, its key in the process's memory and the relay contacted with the lock screen never passed; before #431 the app had to be opened first. The store's contents are not shown, and neither notification appears on the lock screen. The identity is not at risk: a key is created only when neither the key blob nor the store exists. **Status: OPEN**, stated in `android/README.md` and the code's comments, not in Settings. A check of the lock state before the start would close it, as a separate task on the Owner's word. | `android/app/src/main/kotlin/com/arcium/messenger/messaging/BootReceiver.kt:9-12`, `:17`; `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:162-181`; `android/app/src/main/AndroidManifest.xml:56-63`; `android/app/build.gradle.kts` (`minSdk`); `android/app/src/main/kotlin/com/arcium/messenger/security/MasterKeyProvider.kt` (`load`); `android/README.md:128-131`; `android/app/src/main/kotlin/com/arcium/messenger/ui/settings/SettingsScreen.kt:173-174` | `SOURCE_VERIFIED` (the code and texts); what such a phone does `INFERRED`, no such phone was tried |
+
+### Notes on rows above
+
+| ID | Note | Evidence (`main` @ `82b8916`) | Label |
+|----|------|----------------------------|-------|
+| **1.2 A-6** (background receive does not start after a reboot) | Closed for a reboot, by #431. While the user has background receive on, a `BOOT_COMPLETED` receiver starts the same service under the same conditions (the switch, a relay, notifications allowed, start-up Ready). The receiver is disabled in the manifest and enabled only with the switch, so with the switch off a reboot does not start the app (the component's state is tested, a reboot with the switch off is not). If the store cannot be opened then, nothing is started, created or retried until the user opens the app. **Remaining:** after Android ends the process, or the user forces the app to stop, nothing runs until the app is opened (after the first, also until a restart); Android's "Restricted" battery setting or a manufacturer's settings can prevent the start. | `android/app/src/main/kotlin/com/arcium/messenger/messaging/BootReceiver.kt:17`; `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundSettings.kt:31-50`; `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:74`, `:162-181`; `android/README.md:124-134`, `:169-178`; tests `android/app/src/test/kotlin/com/arcium/messenger/messaging/BootStartTest.kt:33`, `android/app/src/androidTest/kotlin/com/arcium/messenger/messaging/BootReceiveInstrumentationTest.kt:71`, `:81`, `:93`, `:102`; `android/e2e/two_devices.py:242`, `:388` | `SOURCE_VERIFIED`; `RUNTIME_VERIFIED` (the tests, API 30, restated); phones `NOT_VERIFIED` |
+| **R-18** (Android hardening) | Status unchanged (**PARTIAL**; (b) deferred). The note of 2026-11-14 said the service does not start the process without the user. Since #431 a reboot does, for a user who turned background receive on: from the first unlock the store is open with its key in memory, with the app not opened (Settings says so). An unlocked-device or user-authentication requirement for the wrapping key, item (b), would now bear on that start. | `android/app/src/main/kotlin/com/arcium/messenger/messaging/BackgroundReceiveService.kt:162-181`; `android/app/src/main/kotlin/com/arcium/messenger/ArciumApp.kt` (`onCreate`); `android/app/src/main/kotlin/com/arcium/messenger/ui/settings/SettingsScreen.kt:173-175`; `android/README.md:188-193` | `SOURCE_VERIFIED` |
+| **1.2 A-4** (`targetSdk` 34 with a `dataSync` foreground service) | Unchanged. What the pass stated from memory about Android 15 is now read in Android's documentation: for an app that targets SDK 35 or later a `dataSync` service may run 6 hours in 24 in the background, and may not be started from `BOOT_COMPLETED`. `BootStartTest` fails if the target is raised while the service type is one barred at boot. Google Play's target rule is still `NOT_VERIFIED`. | `android/app/build.gradle.kts:14`; `android/app/src/test/kotlin/com/arcium/messenger/messaging/BootStartTest.kt:57` | `SOURCE_VERIFIED`; the rule from Android's documentation |
+
+**What this section does not change or establish.**
+
+- The severity of R-100 is this file's estimate, and the Owner's to change.
+- A green check run is not a proof of correctness, and the review is analysis, not proof.
+- Waiting for the first unlock was not run anywhere: the emulators have no screen lock.
+- PR #430 (button colours, the message field above the navigation bar, no icon badge for the permanent notice) was
+  merged between the snapshots; its review found no security finding, and nothing of it is recorded here. Of the other
+  PRs merged since the previous section's snapshot (#427 to #429), nothing is recorded here either.
 
 ---
 

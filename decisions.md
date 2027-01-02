@@ -3387,3 +3387,8 @@ D-557 (2027-01-02, session `013Fd9w4ELYJRpxySEVGqPPi`, AGENT record of "Arcium 1
 - Left, on the Owner's word: a tracker PR after the merge of #431 (1.2 A-6, the note on R-18 (b)); status-bar icons may be dark on dark when the phone is in light mode. Not touched: the slow receive with the screen off (the Owner runs a night test first).
 - Never merge, for the Owner to delete: `claude/android-first-device-fixes-mut-*` (6), `claude/android-receive-after-reboot-mut-*` (8).
 - Next, on the Owner's word: «Мерж 430», then «Мерж 431».
+
+D-558 (2027-01-02, OWNER «Мнрж430», read as «Мерж 430»; session `013Fd9w4ELYJRpxySEVGqPPi`; AGENT record of "Arcium 1.51").
+- Fresh read before the merge: head `2eb9061f2aa009d75a828a66afb22a1582e49ebb`, 10 of 10 check runs success, `clean`, no comments. Marked ready, merge commit pinned to the head: `main` = `84f8d018d186445636b80a05b607bfee126249c6`, parents `400a5e0`, `2eb9061`; its tree equals the head's. Branch kept.
+- PR #431 updated by a merge of the base only (§7 step 3): head `1a78465684da5feab03d7c982385f2b714ed4ddf`, parents `9bb58ad`, `84f8d01`; same 13 files, 391 insertions, 22 deletions. Its checks run again.
+- Next, on the Owner's word, once they are green: «Мерж 431».

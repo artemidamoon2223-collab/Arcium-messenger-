@@ -56,6 +56,7 @@
         <receiver
             android:name=".messaging.BootReceiver"
             android:enabled="false"
+            android:directBootAware="true"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

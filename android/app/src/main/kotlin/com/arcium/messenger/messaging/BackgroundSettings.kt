@@ -35,7 +35,6 @@ class BackgroundSettings(context: Context) {
     fun set(enabled: Boolean) {
         prefs.edit().putBoolean(KEY, enabled).apply()
         _enabled.value = enabled
-        startAtBoot(enabled)
     }
 
     private fun startAtBoot(enabled: Boolean) {

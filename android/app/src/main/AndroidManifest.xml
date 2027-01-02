@@ -58,7 +58,7 @@
             android:enabled="false"
             android:exported="false">
             <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.NEVER" />
             </intent-filter>
         </receiver>
     </application>

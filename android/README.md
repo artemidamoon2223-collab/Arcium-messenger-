@@ -136,7 +136,8 @@ server of its own: the service runs the app's sync loop
   connected to the relay in the background. When a round records a text from
   a contact while the app is not visible, a notification says "New message":
   no sender and no text, and neither notification is shown on the lock screen
-  (`VISIBILITY_SECRET`); tapping it opens the app. A new text is found from
+  (`VISIBILITY_SECRET`); tapping it opens the app. Only "New message" may
+  light the badge on the app's icon (the other's channel turns it off). A new text is found from
   each conversation's newest entry (`notifyAfterRound`), not from the unread
   count. A chat screen marks texts seen only while the app is visible, so
   texts that arrive in the background stay unread until the user returns.

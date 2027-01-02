@@ -29,7 +29,6 @@ class BackgroundSettings(context: Context) {
     private val bootReceiver = ComponentName(context, BootReceiver::class.java)
 
     init {
-        startAtBoot(_enabled.value)
     }
 
     fun set(enabled: Boolean) {
